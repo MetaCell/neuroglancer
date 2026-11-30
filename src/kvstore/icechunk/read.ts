@@ -21,7 +21,10 @@ import {
 } from "#src/kvstore/byte_range/file_handle.js";
 import type { ChunkId } from "#src/kvstore/icechunk/decode_utils.js";
 import type { ChunkPayload } from "#src/kvstore/icechunk/manifest.js";
-import { getManifest } from "#src/kvstore/icechunk/metadata_cache.js";
+import {
+  getManifest,
+  getRepoInfo,
+} from "#src/kvstore/icechunk/metadata_cache.js";
 import type {
   ArrayNode,
   ManifestExtents,
@@ -163,17 +166,14 @@ async function readFromChunkPayload(
     );
   }
   const { offset, length } = payload;
-  if (
-    payload.kind === "virtual" &&
-    payload.location.startsWith(VIRTUAL_CHUNK_CONTAINER_SCHEME)
-  ) {
-    throw new Error(
-      `Virtual chunk locations relative to a virtual chunk container are not supported: ${payload.location}`,
-    );
-  }
   const url =
     payload.kind === "virtual"
-      ? payload.location
+      ? await getVirtualChunkUrl(
+          sharedKvStoreContext,
+          baseUrl,
+          payload.location,
+          options,
+        )
       : getChunkUrl(baseUrl, payload.chunkId);
   return new FileByteRangeHandle(
     sharedKvStoreContext.kvStoreContext.getFileHandle(url),
@@ -181,8 +181,29 @@ async function readFromChunkPayload(
   ).read(options);
 }
 
-// The container's URL prefix is in the repository config, which is not read.
 const VIRTUAL_CHUNK_CONTAINER_SCHEME = "vcc://";
+
+// Expands `vcc://{name}/{path}` to the URL prefix of the container named
+// `name` followed by `path`, as Icechunk does.
+async function getVirtualChunkUrl(
+  sharedKvStoreContext: SharedKvStoreContextCounterpart,
+  baseUrl: string,
+  location: string,
+  options: DriverReadOptions,
+): Promise<string> {
+  if (!location.startsWith(VIRTUAL_CHUNK_CONTAINER_SCHEME)) return location;
+  const containerPath = location.slice(VIRTUAL_CHUNK_CONTAINER_SCHEME.length);
+  const slash = containerPath.indexOf("/");
+  const name = slash === -1 ? containerPath : containerPath.slice(0, slash);
+  const repoInfo = await getRepoInfo(sharedKvStoreContext, baseUrl, options);
+  const urlPrefix = repoInfo?.virtualChunkContainerUrlPrefixes.get(name);
+  if (slash === -1 || urlPrefix === undefined) {
+    throw new Error(
+      `No virtual chunk container named ${JSON.stringify(name)} for ${location}`,
+    );
+  }
+  return urlPrefix + containerPath.slice(slash + 1);
+}
 
 function getChunkUrl(baseUrl: string, id: ChunkId) {
   return pipelineUrlJoin(baseUrl, `chunks/${id}`);

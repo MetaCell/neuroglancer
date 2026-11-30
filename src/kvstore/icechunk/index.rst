@@ -32,8 +32,10 @@ The :file:`{base-kvstore-url/}` must refer to a directory.
 Repositories written by Icechunk 0.1 and later are supported, including
 repositories migrated to the Icechunk 2 format.
 
-Virtual chunks are read from their absolute URLs. Virtual chunk locations
-relative to a virtual chunk container (:file:`vcc://`) are not supported.
+Virtual chunks are read from their absolute URLs. A location relative to a
+named virtual chunk container, :file:`vcc://{name}/{path}`, is read from that
+container's URL prefix in the repository config followed by :file:`{path}`.
+Only Icechunk 2 repositories have named containers.
 
 Currently, icechunk can only store Zarr v3 hierarchies. Therefore, it is always
 used in conjunction with the :ref:`Zarr data format driver<zarr-datasource>`.

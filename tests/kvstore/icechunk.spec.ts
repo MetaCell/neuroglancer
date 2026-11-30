@@ -336,6 +336,21 @@ test("reads a virtual chunk of an Icechunk 2 repository whose location is dictio
   );
 });
 
+test("reads a virtual chunk of an Icechunk 2 repository whose location is relative to a named container", async () => {
+  const content = Uint8Array.from({ length: 25 }, (_, i) => i);
+  await createBucket(fakeS3Server, "mybucket");
+  await writeObject(fakeS3Server, "mybucket", "prefix/myobject", content);
+  const context = await sharedKvStoreContext();
+  // vcc://data/myobject, where container "data" is s3://mybucket/prefix/.
+  const { response } = await context.kvStoreContext.read(
+    `${TEST_DATA_SERVER}kvstore/icechunk/v2/relative_virtual_ref.icechunk/|icechunk:c/0/0`,
+    { throwIfMissing: true },
+  );
+  expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+    content.slice(5, 25),
+  );
+});
+
 describe("bucket that denies reading missing objects", () => {
   const isolatedKvStoreContext = sharedKvStoreContextFixture();
 

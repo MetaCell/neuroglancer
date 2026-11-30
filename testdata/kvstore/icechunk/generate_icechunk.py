@@ -181,6 +181,33 @@ def write_compressed_virtual_ref_test(path):
     session.commit("first commit")
 
 
+# Its chunk location is relative to the container named "data".
+def write_relative_virtual_ref_test(path):
+    shutil.rmtree(path, ignore_errors=True)
+    storage = icechunk.local_filesystem_storage(path)
+    config = icechunk.RepositoryConfig.default()
+    config.set_virtual_chunk_container(
+        icechunk.VirtualChunkContainer(
+            "s3://mybucket/prefix/",
+            icechunk.s3_store(region="us-east-1"),
+            name="data",
+        )
+    )
+    repo = icechunk.Repository.create(storage, config=config)
+    session = repo.writable_session("main")
+
+    zarr.create_array(
+        shape=[4, 5],
+        chunks=[4, 5],
+        dtype="uint8",
+        store=session.store,
+        compressors=None,
+    )
+    session.store.set_virtual_ref("c/0/0", "vcc://data/myobject", offset=5, length=20)
+
+    session.commit("first commit")
+
+
 # After the migration, the stale `refs/` files still name the first commit,
 # while `repo` names a second commit with an "after_migration" attribute.
 def migrate_with_v1_files(v1_path, path):
@@ -219,6 +246,7 @@ def main():
         write_compressed_virtual_ref_test(
             output_path("compressed_virtual_ref.icechunk")
         )
+        write_relative_virtual_ref_test(output_path("relative_virtual_ref.icechunk"))
         migrate_with_v1_files(
             os.path.join(SCRIPT_DIR, FORMAT_DIRECTORIES["1"], "single_array.icechunk"),
             output_path("migrated_single_array.icechunk"),

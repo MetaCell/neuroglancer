@@ -29,6 +29,7 @@ import {
   decodeIcechunkFile,
   PayloadEncoding,
 } from "#src/kvstore/icechunk/decode_utils.js";
+import { FlexBuffersValue } from "#src/kvstore/icechunk/flexbuffers.js";
 import type { ChunkPayload, Manifest } from "#src/kvstore/icechunk/manifest.js";
 import type { RepoInfo } from "#src/kvstore/icechunk/repo_info.js";
 import type {
@@ -430,6 +431,7 @@ const REPO_TAGS = 1;
 const REPO_BRANCHES = 2;
 const REPO_DELETED_TAGS = 3;
 const REPO_SNAPSHOTS = 4;
+const REPO_CONFIG = 9;
 const REF_NAME = 0;
 const REF_SNAPSHOT_INDEX = 1;
 const SNAPSHOT_INFO_ID = 0;
@@ -468,6 +470,29 @@ export async function decodeRepoInfo(
     branches: decodeRefs(REPO_BRANCHES),
     tags: decodeRefs(REPO_TAGS),
     deletedTags: new Set(reader.strings(root, REPO_DELETED_TAGS)),
+    virtualChunkContainerUrlPrefixes: decodeVirtualChunkContainerUrlPrefixes(
+      reader.bytes(root, REPO_CONFIG),
+    ),
     estimatedSize: file.estimatedSize,
   };
+}
+
+function decodeVirtualChunkContainerUrlPrefixes(
+  config: Uint8Array<ArrayBuffer> | undefined,
+): Map<string, string> {
+  const urlPrefixes = new Map<string, string>();
+  if (config === undefined || config.length === 0) return urlPrefixes;
+  const containers = FlexBuffersValue.root(config).get(
+    "virtual_chunk_containers",
+  );
+  if (containers === undefined || containers.isNull) return urlPrefixes;
+  for (const [, container] of containers.entries()) {
+    const name = container.get("name");
+    if (name === undefined || name.isNull) continue;
+    urlPrefixes.set(
+      name.string(),
+      required(container.get("url_prefix"), "url_prefix").string(),
+    );
+  }
+  return urlPrefixes;
 }

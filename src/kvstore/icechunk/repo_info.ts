@@ -20,5 +20,7 @@ export interface RepoInfo {
   readonly branches: ReadonlyMap<string, SnapshotId>;
   readonly tags: ReadonlyMap<string, SnapshotId>;
   readonly deletedTags: ReadonlySet<string>;
+  // Keyed by container name. Unnamed containers are absent.
+  readonly virtualChunkContainerUrlPrefixes: ReadonlyMap<string, string>;
   readonly estimatedSize: number;
 }
