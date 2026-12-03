@@ -259,12 +259,10 @@ function resolveSpatialSkeletonPreviewUiHints(
         segmentId,
         visible,
         unlessHiddenSegmentsDrawn: hint.unlessHiddenSegmentsDrawn,
-        ...(hint.temporaryVisible === undefined
-          ? {}
-          : { temporaryVisible: hint.temporaryVisible }),
-        ...(hint.starred === undefined ? {} : { starred: hint.starred }),
+        temporaryVisible: hint.temporaryVisible,
+        starred: hint.starred,
         deselect: hint.deselect ?? !visible,
-        ...(hint.select === undefined ? {} : { select: hint.select }),
+        select: hint.select,
       }),
     ];
   });
