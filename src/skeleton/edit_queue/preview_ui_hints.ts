@@ -51,6 +51,7 @@ export interface SpatialSkeletonPreviewUiHints {
     readonly visible: boolean;
     /** Restore this segment's visibility and star state from before the preview. */
     readonly restoreVisibilityState?: true;
+    readonly unlessHiddenSegmentsDrawn?: true;
     readonly temporaryVisible?: boolean;
     readonly starred?: boolean;
     readonly deselect?: boolean;
@@ -84,6 +85,7 @@ export interface SpatialSkeletonResolvedPreviewUiHints {
   readonly segmentVisibility: readonly {
     readonly segmentId: bigint;
     readonly visible: boolean;
+    readonly unlessHiddenSegmentsDrawn?: true;
     readonly temporaryVisible?: boolean;
     readonly starred?: boolean;
     readonly deselect: boolean;
@@ -256,6 +258,7 @@ function resolveSpatialSkeletonPreviewUiHints(
       Object.freeze({
         segmentId,
         visible,
+        unlessHiddenSegmentsDrawn: hint.unlessHiddenSegmentsDrawn,
         ...(hint.temporaryVisible === undefined
           ? {}
           : { temporaryVisible: hint.temporaryVisible }),

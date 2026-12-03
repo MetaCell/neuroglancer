@@ -1905,6 +1905,15 @@ export class CatmaidEditPlanner
         }),
       );
     };
+    const reveal = (segment: SpatialSkeletonStableSegmentHandle) => {
+      segmentVisibility.push(
+        Object.freeze({
+          segment,
+          visible: true,
+          unlessHiddenSegmentsDrawn: true as const,
+        }),
+      );
+    };
     const hide = (segment: SpatialSkeletonStableSegmentHandle | bigint) => {
       segmentVisibility.push(
         Object.freeze({ segment, visible: false, deselect: true }),
@@ -1993,9 +2002,22 @@ export class CatmaidEditPlanner
         break;
       }
       case "split":
-        if (direction === "forward") {
-          show(semantic.sourceSegment);
-          show(semantic.downstreamSegment, "pin");
+        if (direction === "forward" && rollback === undefined) {
+          show(semantic.sourceSegment, "pin");
+          reveal(semantic.downstreamSegment);
+          select(
+            semantic.formerParent,
+            semantic.sourceSegment,
+            this.getCapturedNodeForHint(semantic, semantic.formerParent)
+              ?.position,
+          );
+          retainSegments.push(
+            semantic.sourceSegment,
+            semantic.downstreamSegment,
+          );
+        } else if (direction === "forward") {
+          show(semantic.sourceSegment, undefined, true);
+          show(semantic.downstreamSegment, undefined, true);
           select(semantic.node, semantic.downstreamSegment);
           retainSegments.push(
             semantic.sourceSegment,
@@ -2023,6 +2045,10 @@ export class CatmaidEditPlanner
           semantic.inverseOrientation === "second-from-first"
             ? semantic.secondSegment
             : semantic.firstSegment;
+        const forwardFirstNode =
+          semantic.inverseOrientation === "second-from-first"
+            ? semantic.firstNode
+            : semantic.secondNode;
         const forwardSecondNode =
           semantic.inverseOrientation === "second-from-first"
             ? semantic.secondNode
@@ -2045,6 +2071,15 @@ export class CatmaidEditPlanner
           }
           select(forwardSecondNode, semantic.mergedSegment);
           retainSegments.push(semantic.mergedSegment);
+        } else if (rollback === undefined) {
+          show(forwardFirstSegment);
+          reveal(forwardSecondSegment);
+          select(
+            forwardFirstNode,
+            forwardFirstSegment,
+            this.getCapturedNodeForHint(semantic, forwardFirstNode)?.position,
+          );
+          retainSegments.push(forwardFirstSegment, forwardSecondSegment);
         } else {
           show(forwardFirstSegment, undefined, restoreVisibilityState);
           show(forwardSecondSegment, undefined, restoreVisibilityState);
