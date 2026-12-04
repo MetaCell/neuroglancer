@@ -2002,23 +2002,20 @@ export class CatmaidEditPlanner
         break;
       }
       case "split":
-        if (direction === "forward" && rollback === undefined) {
-          show(semantic.sourceSegment, "pin");
-          reveal(semantic.downstreamSegment);
+        if (direction === "forward") {
+          if (rollback === undefined) {
+            show(semantic.sourceSegment, "pin");
+            reveal(semantic.downstreamSegment);
+          } else {
+            show(semantic.sourceSegment, undefined, true);
+            show(semantic.downstreamSegment, undefined, true);
+          }
           select(
             semantic.formerParent,
             semantic.sourceSegment,
             this.getCapturedNodeForHint(semantic, semantic.formerParent)
               ?.position,
           );
-          retainSegments.push(
-            semantic.sourceSegment,
-            semantic.downstreamSegment,
-          );
-        } else if (direction === "forward") {
-          show(semantic.sourceSegment, undefined, true);
-          show(semantic.downstreamSegment, undefined, true);
-          select(semantic.node, semantic.downstreamSegment);
           retainSegments.push(
             semantic.sourceSegment,
             semantic.downstreamSegment,
@@ -2071,19 +2068,19 @@ export class CatmaidEditPlanner
           }
           select(forwardSecondNode, semantic.mergedSegment);
           retainSegments.push(semantic.mergedSegment);
-        } else if (rollback === undefined) {
-          show(forwardFirstSegment);
-          reveal(forwardSecondSegment);
+        } else {
+          if (rollback === undefined) {
+            show(forwardFirstSegment);
+            reveal(forwardSecondSegment);
+          } else {
+            show(forwardFirstSegment, undefined, restoreVisibilityState);
+            show(forwardSecondSegment, undefined, restoreVisibilityState);
+          }
           select(
             forwardFirstNode,
             forwardFirstSegment,
             this.getCapturedNodeForHint(semantic, forwardFirstNode)?.position,
           );
-          retainSegments.push(forwardFirstSegment, forwardSecondSegment);
-        } else {
-          show(forwardFirstSegment, undefined, restoreVisibilityState);
-          show(forwardSecondSegment, undefined, restoreVisibilityState);
-          select(forwardSecondNode, forwardSecondSegment);
           retainSegments.push(forwardFirstSegment, forwardSecondSegment);
         }
         break;

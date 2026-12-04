@@ -1078,7 +1078,7 @@ describe("CatmaidEditPlanner", () => {
     });
   });
 
-  it("a failed Undo of a split restores how both skeletons were shown before the Undo", () => {
+  it("a failed Undo of a split restores how both skeletons were shown and selects the former parent again", () => {
     const { planner } = makePlanner(
       new Map([[23n, [node(1, 23), node(2, 23, 1), node(3, 23, 2)]]]),
     );
@@ -1120,6 +1120,11 @@ describe("CatmaidEditPlanner", () => {
           restoreVisibilityState: true,
         },
       ],
+      selectedNode: {
+        kind: "select",
+        node: { stableId: "authority:1" },
+        segment: { stableId: "authority:23" },
+      },
     });
   });
 
@@ -1425,7 +1430,7 @@ describe("CatmaidEditPlanner", () => {
       },
     );
 
-    it("Undo of a merge selects and shows the same as a manual split at the merged node", () => {
+    it("Undo of a merge selects and shows the same as a manual split at the merged node, and a failed Redo selects that node again", () => {
       const { planner } = makePlanner(
         new Map([
           [11n, [node(101, 11)]],
@@ -1482,6 +1487,21 @@ describe("CatmaidEditPlanner", () => {
           node: { stableId: "authority:101" },
           segment: { stableId: "authority:11" },
         },
+      });
+
+      const redo = planner.planIntent(
+        descriptor,
+        context(3, "redo", {
+          plan: execute.plan,
+          preview: execute.preview,
+          inversePreview,
+        }),
+      );
+
+      expect(redo.preview.rollbackUiHints?.selectedNode).toMatchObject({
+        kind: "select",
+        node: { stableId: "authority:101" },
+        segment: { stableId: "authority:11" },
       });
     });
 
