@@ -16,25 +16,31 @@
 
 #neuroglancer-status-container {
   position: absolute;
-  bottom: 0px;
+  bottom: 0.5rem;
+  left: 0.5rem;
+  right: 0.5rem;
   z-index: 100;
-  background-color: #808080;
   color: white;
   margin: 0px;
   padding: 0px;
-  font: 10pt sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
+  font-size: 0.875rem;
 }
 
 #neuroglancer-status-container li {
-  width: 100vw;
-  /* Keep content clear of the window's rounded bottom-left corner (e.g. the
-     Chrome/macOS window frame), which would otherwise clip the first status /
-     tool message. */
+  display: flex;
+  align-items: center;
+  gap: 3rem;
+  width: 100%;
   box-sizing: border-box;
-  padding-left: 10px;
-  padding-bottom: 5px;
+  padding: 0.5rem 1rem;
   max-height: 25vh;
   overflow-y: auto;
+  background-color: #1f1f1f;
+  border: 1px solid #383838;
+  border-radius: 0.75rem;
 }
 
 .neuroglancer-status-header {
@@ -52,7 +58,10 @@
   color: white;
   margin: 0px;
   padding: 0px;
-  font: 10pt sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
+  font-size: 0.875rem;
 
   display: grid;
   align-content: center;
@@ -66,18 +75,23 @@
 #neuroglancer-status-container-modal > div {
   pointer-events: initial;
   position: relative;
-  background-color: #808080;
-  padding: 20px;
-  padding-top: 30px;
-  border: 1px solid white;
+  max-width: 47rem;
+  background-color: #1f1f1f;
+  color: #999ca0;
+  padding: 2.5rem 1rem 0.75rem 1rem;
+  border: 1px solid #2b2b2b;
+  border-radius: 2px;
 }
 
-#neuroglancer-status-container-modal > div > div:first-child {
+#neuroglancer-status-container-modal .neuroglancer-dismiss-modal {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 0;
+  right: 0;
+  width: 2rem;
+  height: 2rem;
+  padding: 0.5rem;
+  box-sizing: border-box;
   margin: 0;
-  padding: 0;
 }
 
 #neuroglancer-status-container-modal li {

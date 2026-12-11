@@ -19,7 +19,9 @@
   flex: 1;
   height: 0px;
   min-height: 0px;
-  font-family: sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
   display: flex;
   flex-direction: column;
 }
@@ -29,6 +31,7 @@
   flex-basis: 0px;
   position: relative;
   overflow: auto;
+  padding: 0 0.75rem;
 }
 
 .neuroglancer-help-scroll-container div + h2 {
@@ -36,23 +39,25 @@
 }
 
 .neuroglancer-help-scroll-container h2 {
-  font-size: 10pt;
-  padding: 4px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.125rem;
+  padding: 0.375rem 0.75rem;
   position: sticky;
   top: 0;
-  background-color: #333;
-  margin-top: 0px;
+  background-color: #141414;
+  margin: 0 -0.75rem 0.75rem;
 }
 
 .neuroglancer-help-scroll-container .dt {
   font-family: monospace;
-  font-weight: bold;
-  color: yellow;
+  font-size: 0.75rem;
+  color: #c1915d;
 }
 
 .neuroglancer-help-scroll-container .dd {
-  font-size: 10pt;
-  margin-left: 4ex;
+  font-size: 0.75rem;
+  margin: 0.5rem 0 1rem 4ex;
 }
 
 .neuroglancer-build-info {

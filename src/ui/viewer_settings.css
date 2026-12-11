@@ -19,17 +19,13 @@
   flex: 1;
   height: 0px;
   min-height: 0px;
-  font-family: sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
   display: flex;
   flex-direction: column;
-  font-size: 10pt;
-}
-
-.neuroglancer-settings-body input[type="text"],
-.neuroglancer-settings-body input[type="number"] {
-  background-color: #333;
-  color: #fff;
-  border: 0px;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 
 .neuroglancer-settings-scroll-container {
@@ -39,20 +35,38 @@
   overflow: auto;
   display: flex;
   flex-direction: column;
+  padding-bottom: 0.75rem;
 }
 
 .neuroglancer-settings-scroll-container > * {
-  margin-top: 3px;
+  margin-top: 0.75rem;
 }
 
 .neuroglancer-settings-title {
   align-self: stretch;
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  background-color: #141414;
+  color: white;
+  font: inherit;
+  font-weight: 500;
+}
+
+.neuroglancer-settings-title::placeholder {
+  color: white;
 }
 
 .neuroglancer-settings-scroll-container > label {
   display: flex;
   flex-direction: row;
   justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 0 0.75rem;
+  color: #999ca0;
 }
 
 .neuroglancer-settings-scroll-container > label > input::before {
@@ -61,10 +75,27 @@
 }
 
 .neuroglancer-settings-scroll-container > label > input {
-  margin-left: 5px;
-  width: 11ch;
+  margin: 0;
+}
+
+.neuroglancer-settings-scroll-container .neuroglancer-color-widget {
+  width: 4rem;
+  height: 1.5rem;
 }
 
 .neuroglancer-settings-limit-widget > input {
-  width: 11ch;
+  width: 15ch;
+  height: 2.25rem;
+  box-sizing: border-box;
+  padding: 0 0.5rem;
+  border: 1px solid #383838;
+  border-radius: 2px;
+  background-color: #292929;
+  color: white;
+  font: inherit;
+  outline: none;
+}
+
+.neuroglancer-settings-limit-widget > input:focus {
+  border-color: #1652f0;
 }
