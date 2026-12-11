@@ -34,6 +34,22 @@
   flex: 1;
   height: 0;
   z-index: 2;
+  overflow-x: auto;
+  padding: 0.5rem;
+}
+
+.neuroglancer-layer-data-source {
+  display: flex;
+  flex-direction: column;
+}
+
+.neuroglancer-layer-data-source-subsource {
+  margin: 1.75rem 0 0.5rem;
+}
+
+.neuroglancer-layer-data-source-url-input:focus-within {
+  border-color: #1652f0;
+  box-shadow: 0 0 0 2px rgba(22, 82, 240, 0.2);
 }
 
 .neuroglancer-layer-data-source-url-input input.autocomplete-input {
@@ -49,7 +65,7 @@
 }
 
 .neuroglancer-layer-data-sources-source-id {
-  font-weight: bold;
+  order: 1;
 }
 
 .neuroglancer-layer-data-sources-source-id:not(:empty)::before {
@@ -62,7 +78,8 @@
 
 .neuroglancer-layer-data-sources-source-id:not(:empty) {
   margin-right: 4px;
-  color: #0ff;
+  color: #1652f0;
+  text-transform: capitalize;
 }
 
 .neuroglancer-layer-data-sources-source-type {
@@ -73,9 +90,9 @@
 }
 
 .neuroglancer-layer-data-sources-source-messages {
-  margin-top: 0px;
+  margin: 0.25rem 0 0;
   list-style: none;
-  padding-left: 0px;
+  padding: 0 0.5rem;
 }
 
 li.neuroglancer-message {
@@ -84,7 +101,8 @@ li.neuroglancer-message {
 }
 
 li.neuroglancer-message-error {
-  color: red;
+  color: #d33030;
+  font-size: 0.75rem;
 }
 
 li.neuroglancer-message-warning {
@@ -96,8 +114,28 @@ li.neuroglancer-message-info {
 }
 
 .neuroglancer-layer-data-sources-source-default {
-  display: block;
-  margin-bottom: 4px;
+  padding-top: 0.5rem;
+}
+
+.neuroglancer-layer-data-sources-source-default,
+.neuroglancer-layer-data-sources-info-line {
+  display: flex;
+  flex-direction: row-reverse;
+  gap: 0.5rem;
+  color: #999ca0;
+}
+
+.neuroglancer-layer-data-sources-source-default > input,
+.neuroglancer-layer-data-sources-info-line > input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0 0 0 auto;
+  outline: none;
+}
+
+.neuroglancer-layer-data-sources-source-default > input:checked:focus,
+.neuroglancer-layer-data-sources-info-line > input:checked:focus {
+  box-shadow: 0 0 0 4px rgba(22, 82, 240, 0.15);
 }
 
 .neuroglancer-layer-data-sources-info-line[data-is-active="false"] {
@@ -107,18 +145,24 @@ li.neuroglancer-message-info {
 .neuroglancer-layer-data-sources-tab-type-detection {
   position: sticky;
   bottom: 0px;
-  background-color: #ff9;
-  color: black;
+  margin: 0 0.75rem 0.5rem;
+  padding: 0.5rem;
+  border-radius: 0.125rem;
+  background-color: #1652f0;
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1rem;
   text-align: center;
   cursor: pointer;
 }
 
 .neuroglancer-layer-data-sources-tab-type-detection:hover {
-  background-color: #ffc;
+  background-color: #5d89ff;
 }
 
-.neuroglancer-layer-data-sources-tab-type-detection-type {
-  font-weight: bold;
+.neuroglancer-layer-data-sources-tab-type-detection:active {
+  background-color: #002fac;
 }
 
 .neuroglancer-layer-data-sources-tab .neuroglancer-progress {

@@ -225,7 +225,6 @@ function makeSelectedLayerSidePanelCheckboxIcon(layer: ManagedUserLayer) {
       changed: selectedLayer.changed,
     },
     {
-      backgroundScheme: "dark",
       enableTitle: "Show layer side panel",
       disableTitle: "Hide layer side panel",
       svg: svg_controls_alt,
@@ -329,7 +328,7 @@ export class LayerListPanel extends SidePanel {
   private items = new Map<ManagedUserLayer, LayerListItem>();
   itemContainer = document.createElement("div");
   layerDropZone = document.createElement("div");
-  titleElement: HTMLElement;
+  private readonly titleCountsElement = document.createElement("span");
   get layerManager() {
     return this.manager.layerManager;
   }
@@ -348,14 +347,16 @@ export class LayerListPanel extends SidePanel {
   ) {
     super(sidePanelManager, state.location);
     const { itemContainer, layerDropZone } = this;
-    const { titleElement, titleBar } = this.addTitleBar({ title: "" });
-    this.titleElement = titleElement!;
+    const { titleElement, titleBar } = this.addTitleBar({ title: "Layers" });
+    this.titleCountsElement.classList.add(
+      "neuroglancer-layer-list-panel-title-counts",
+    );
+    titleElement!.appendChild(this.titleCountsElement);
 
     // Add layer panel toggle button to title bar.
     if (showLayerPanel !== undefined) {
       const toggleButton = new CheckboxIcon(this.layerPanelVisibility, {
         svg: svg_eye,
-        backgroundScheme: "dark",
         enableTitle: "Show layer panel",
         disableTitle: "Hide layer panel",
       });
@@ -446,20 +447,20 @@ export class LayerListPanel extends SidePanel {
       yield self.layerDropZone;
     }
     updateChildren(this.itemContainer, getItems());
-    let title = "Layers";
+    let counts = "";
     if (numVisible || numHidden || numArchived) {
-      title += " (";
+      counts += " (";
       let sep = "";
       if (numVisible + numHidden) {
-        title += `${numVisible}/${numHidden + numVisible} visible`;
+        counts += `${numVisible}/${numHidden + numVisible} visible`;
         sep = ", ";
       }
       if (numArchived) {
-        title += `${sep}${numArchived} archived`;
+        counts += `${sep}${numArchived} archived`;
       }
-      title += ")";
+      counts += ")";
     }
-    this.titleElement.textContent = title;
+    this.titleCountsElement.textContent = counts;
   }
 }
 

@@ -129,7 +129,7 @@ float cdf2 = cumSumEnd / total;
 emitLine(getVertex(cdf1, lineNumber), getVertex(cdf2, lineNumber + 1), 1.0);
 `);
   builder.setFragmentMain(`
-out_color = vec4(0.0, 1.0, 1.0, getLineAlpha());
+out_color = vec4(0.365, 0.537, 1.0, getLineAlpha());
 `);
   return builder.build();
 }

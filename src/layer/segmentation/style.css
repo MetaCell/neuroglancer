@@ -31,8 +31,8 @@
   flex-direction: row;
   width: min-content;
   min-width: 100%;
-  background-color: black;
-  align-items: start;
+  background-color: #141414;
+  align-items: center;
 }
 
 .neuroglancer-segment-list-entry.neuroglancer-segment-list-entry-double-line {
@@ -54,6 +54,7 @@
 .neuroglancer-segment-list-entry-id-container {
   order: 1;
   align-self: center;
+  margin-left: 0.25rem;
 }
 
 .neuroglancer-segment-list-entry-id,
@@ -69,6 +70,24 @@
   width: var(--neuroglancer-segment-list-width);
 }
 
+.neuroglancer-segment-list-entry-id {
+  text-align: left;
+}
+
+.neuroglancer-selection-details-segment {
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.neuroglancer-selection-details-segment .neuroglancer-segment-list-entry-copy {
+  visibility: visible;
+}
+
+.neuroglancer-segment-list-entry .neuroglancer-eye-icon svg,
+.neuroglancer-segment-list-entry-star:not(.neuroglancer-starred) svg {
+  stroke: #999ca0;
+}
+
 .neuroglancer-segment-list-entry-id.stated-color {
   border: 1px solid white;
 }
@@ -81,9 +100,10 @@
 .neuroglancer-segment-list-entry-sticky {
   white-space: nowrap;
   flex-direction: row;
-  align-items: start;
+  align-items: center;
   background-color: inherit;
   display: flex;
+  gap: 0.25rem;
 }
 
 .neuroglancer-segment-list-entry.neuroglancer-segment-list-header

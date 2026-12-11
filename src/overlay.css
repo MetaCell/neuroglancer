@@ -21,7 +21,7 @@
   z-index: 100;
   top: 0;
   left: 0;
-  background-color: rgba(0, 0, 0, 0.8);
+  background-color: rgba(20, 20, 21, 0.5);
 }
 
 .neuroglancer-overlay-content {
@@ -30,10 +30,16 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  background-color: #222;
+  background-color: #1f1f1f;
+  border: 1px solid #2b2b2b;
+  border-radius: 2px;
   z-index: 100;
   color: white;
-  font-family: sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
 }
 
 .neuroglancer-framed-dialog:focus-within,
@@ -45,16 +51,16 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.5rem 1.5rem;
-  border-bottom: 1px solid #444;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid #2b2b2b;
   height: 2rem;
   margin-bottom: 1px;
 }
 
 .neuroglancer-framed-dialog-title {
   margin-right: auto;
-  font-size: large;
-  font-weight: bold;
+  font-size: 1rem;
+  font-weight: 500;
   color: inherit;
 }
 
@@ -64,18 +70,9 @@
   padding: 0;
 }
 
-.neuroglancer-framed-dialog-close-icon svg {
-  stroke: white;
-  opacity: 0.6;
-}
-
-.neuroglancer-framed-dialog-close-icon:hover svg {
-  opacity: 1;
-}
-
 .neuroglancer-framed-dialog-body {
   display: flex;
-  padding: 0 1.5rem;
+  padding: 0 1rem;
   overflow: auto;
 }
 
@@ -83,11 +80,58 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 1.5rem;
-  border-top: 1px solid #444;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-top: 1px solid #2b2b2b;
   margin-top: 1px;
+}
+
+.neuroglancer-framed-dialog-primary-button,
+.neuroglancer-framed-dialog-secondary-button,
+.neuroglancer-framed-dialog-danger-button {
+  height: 2rem;
+  padding: 0 0.75rem;
+  border: none;
+  border-radius: 2px;
+  color: white;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.neuroglancer-framed-dialog-primary-button:disabled,
+.neuroglancer-framed-dialog-secondary-button:disabled,
+.neuroglancer-framed-dialog-danger-button:disabled {
+  opacity: 0.3;
+  cursor: default;
 }
 
 .neuroglancer-framed-dialog-primary-button {
   margin-left: auto;
+  background-color: #1652f0;
+}
+
+.neuroglancer-framed-dialog-primary-button:enabled:hover {
+  background-color: #5d89ff;
+}
+
+.neuroglancer-framed-dialog-primary-button:enabled:active {
+  background-color: #002fac;
+}
+
+.neuroglancer-framed-dialog-secondary-button {
+  background-color: #292929;
+}
+
+.neuroglancer-framed-dialog-secondary-button:enabled:hover {
+  background-color: #383838;
+}
+
+.neuroglancer-framed-dialog-danger-button {
+  background-color: #d33030;
+}
+
+.neuroglancer-framed-dialog-danger-button:enabled:hover {
+  background-color: #db4e4e;
 }
