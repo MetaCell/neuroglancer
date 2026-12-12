@@ -50,7 +50,10 @@ export class StateEditorDialog extends FramedDialog {
       "neuroglancer-state-editor-save-container",
     );
     const applyButton = (this.applyButton = document.createElement("button"));
-    applyButton.classList.add("neuroglancer-state-editor-apply-button");
+    applyButton.classList.add(
+      "neuroglancer-state-editor-apply-button",
+      "neuroglancer-framed-dialog-secondary-button",
+    );
     applyButton.textContent = "Apply changes";
     saveAndCloseWrapper.appendChild(applyButton);
     applyButton.addEventListener("click", () => this.applyChanges());
@@ -60,6 +63,7 @@ export class StateEditorDialog extends FramedDialog {
 
     const downloadButton = (this.downloadButton =
       document.createElement("button"));
+    downloadButton.classList.add("neuroglancer-framed-dialog-secondary-button");
     downloadButton.textContent = "Download";
     downloadButton.title = "Download state as a JSON file";
     downloadButton.addEventListener("click", () => this.downloadState());

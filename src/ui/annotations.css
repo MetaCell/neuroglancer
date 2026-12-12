@@ -38,6 +38,15 @@
   grid-auto-rows: min-content;
   cursor: pointer;
   justify-content: start;
+  padding: 0.25rem;
+  border: 1px solid transparent;
+  border-top-width: calc(0.25rem + 1px);
+  border-radius: 0.125rem;
+  background-clip: padding-box;
+}
+
+.neuroglancer-annotation-list-entry:hover {
+  background-color: #1f1f1f;
 }
 
 .neuroglancer-annotation-position {
@@ -74,21 +83,27 @@
 .neuroglancer-annotation-list-header {
   grid-auto-rows: min-content;
   display: grid;
-  padding-bottom: 2px;
+  margin-top: 1.25rem;
+  padding: 0 calc(0.25rem + 1px) 2px;
   justify-content: start;
 }
 
 .neuroglancer-annotation-coordinate {
   font-family: monospace;
-  text-align: right;
+  font-size: 0.75rem;
+  text-align: left;
 }
 
 .neuroglancer-annotation-icon {
+  font-size: 1rem;
   grid-column: symbol;
   padding-right: 5px;
 }
 
 .neuroglancer-annotation-description {
+  margin-top: 0.5rem;
+  color: #999ca0;
+  font-size: 0.75rem;
   grid-column: dim / -1;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -100,6 +115,11 @@
   margin-left: 1ch;
   align-self: start;
   visibility: hidden;
+}
+
+.neuroglancer-annotation-list-entry-delete
+  ~ .neuroglancer-annotation-description {
+  margin-top: 0;
 }
 
 .neuroglancer-annotation-list-entry:hover
@@ -121,15 +141,16 @@
 }
 
 .neuroglancer-annotation-hover {
-  background-color: #333;
+  background-color: #1f1f1f;
 }
 
 .neuroglancer-annotation-selected {
-  background-color: #939;
+  background-color: #1f1f1f;
+  box-shadow: inset 0 0 0 1px #1652f0;
 }
 
 .neuroglancer-annotation-hover.neuroglancer-annotation-selected {
-  background-color: #969;
+  background-color: #292929;
 }
 
 .neuroglancer-annotation-dragging {
@@ -186,10 +207,15 @@
 
 textarea.neuroglancer-annotation-details-description {
   align-self: stretch;
-  background-color: #222;
-  color: white;
-  font: 10pt sans-serif;
-  border: 0px;
+  margin-top: 0.75rem;
+  padding: 0.5rem;
+  height: 3.25rem;
+  box-sizing: border-box;
+  background-color: #1f1f1f;
+  color: #999ca0;
+  font-family: inherit;
+  font-size: 0.875rem;
+  border: 1px solid #2b2b2b;
   outline: 0px;
   resize: none;
   overflow-y: scroll;
@@ -197,13 +223,16 @@ textarea.neuroglancer-annotation-details-description {
 
 div.neuroglancer-annotation-details-description {
   align-self: stretch;
-  color: white;
-  font: 10pt sans-serif;
+  margin-top: 0.75rem;
+  color: #999ca0;
+  font-size: 0.875rem;
 }
 
 .neuroglancer-annotation-toolbox {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 .neuroglancer-annotation-segment-item {
@@ -212,12 +241,12 @@ div.neuroglancer-annotation-details-description {
 }
 
 .neuroglancer-annotations-view-dimension {
-  font-family: monospace;
-  text-align: right;
+  font-size: 0.75rem;
+  text-align: left;
 }
 
 .neuroglancer-annotations-view-dimension-name {
-  color: #ff6;
+  color: #c1915d;
 }
 
 .neuroglancer-annotations-view-dimension-scale {
@@ -241,9 +270,10 @@ div.neuroglancer-annotation-details-description {
 .neuroglancer-selected-annotation-details-position-grid {
   display: grid;
   grid-auto-rows: auto;
-  font-family: monospace;
-  font-size: medium;
+  font-size: 0.75rem;
   grid-auto-flow: dense;
+  row-gap: 0.5rem;
+  margin-bottom: 0.5rem;
 }
 
 .neuroglancer-selected-annotation-details-icon {
@@ -260,25 +290,28 @@ div.neuroglancer-annotation-details-description {
 }
 
 .neuroglancer-selected-annotation-details-position-dim {
-  color: #ff6;
+  color: #c1915d;
   margin-left: 1ch;
 }
 
 .neuroglancer-selected-annotation-details-position-coord {
+  font-family: monospace;
+  color: #ffffff;
   text-align: right;
   margin-left: 0.5ch;
 }
 
 .neuroglancer-related-segment-list-title {
-  font-family: sans-serif;
-  font-size: small;
-  background-color: #333;
+  flex: 1;
+  font-size: 0.875rem;
+  font-weight: 500;
 }
 
 .neuroglancer-related-segment-list-header {
   display: flex;
   flex-direction: row;
   align-items: center;
+  gap: 0.25rem;
 }
 
 .neuroglancer-related-segment-list {
@@ -289,12 +322,13 @@ div.neuroglancer-annotation-details-description {
   display: flex;
   flex-direction: row;
   align-items: center;
-  font-family: sans-serif;
-  font-size: small;
+  min-width: 7.5rem;
+  color: #999ca0;
+  font-size: 0.75rem;
   user-select: text;
-  gap: 12px;
-  padding: 2px;
-  border-bottom: 1px solid #222;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid #1f1f1f;
 }
 
 .neuroglancer-annotation-property:hover {
@@ -314,9 +348,13 @@ div.neuroglancer-annotation-details-description {
 }
 
 .neuroglancer-annotation-property-value {
+  flex: 1;
+  min-width: 0;
+  color: #ffffff;
   font-family: monospace;
   text-overflow: ellipsis;
   overflow: hidden;
+  white-space: nowrap;
 }
 
 .neuroglancer-annotation-property-id .neuroglancer-annotation-property-value {
@@ -331,6 +369,7 @@ div.neuroglancer-annotation-details-description {
 }
 
 .neuroglancer-annotation-property-label {
+  flex-shrink: 0;
   color: white;
 }
 
@@ -341,11 +380,19 @@ div.neuroglancer-annotation-details-description {
 }
 
 .neuroglancer-annotation-property-select {
-  padding: 2px 4px;
-  border-radius: 2px;
+  padding: 2px 0;
+  border: 1px solid #383838;
+  border-radius: 0.125rem;
+  background-color: #292929;
+  color: #ffffff;
   width: 100%;
   font-size: 12px;
   font-weight: 510;
+}
+
+.neuroglancer-annotation-property-select:focus {
+  border-color: #1652f0;
+  outline: none;
 }
 
 input.neuroglancer-segment-list-entry-id {
@@ -383,39 +430,31 @@ input.neuroglancer-segment-list-entry-id {
   width: 100%;
 }
 
-/* Each option is a "pill" on a dark panel background (like the rest of the UI)
-   so the cyan key and light label read clearly, rather than floating on the
-   mid-gray status bar. Colors follow app conventions: cyan #0ff for the key
-   (as everywhere keys are shown), and the annotation-list "selected" purple
-   (#939) to fill the option currently set on the annotation. */
 .neuroglancer-annotation-entry-tool-chip {
   display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 1px 6px;
-  background-color: #333;
-  border: 1px solid #555;
-  border-radius: 3px;
+  align-items: center;
+  gap: 0.5rem;
   white-space: nowrap;
-}
-
-.neuroglancer-annotation-entry-tool-chip-active {
-  background-color: #939;
-  border-color: #969;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 
 .neuroglancer-annotation-entry-tool-chip-key {
-  color: #0ff;
-  font: 9pt monospace;
+  padding: 2px 4px;
+  border-radius: 0.25rem;
+  background-color: #333;
+  color: #999ca0;
 }
 
 .neuroglancer-annotation-entry-tool-chip-label {
-  color: #ccc;
+  order: -1;
+  color: #ffffff;
 }
 
 .neuroglancer-annotation-entry-tool-chip-active
-  .neuroglancer-annotation-entry-tool-chip-label {
-  color: #fff;
+  .neuroglancer-annotation-entry-tool-chip-key {
+  background-color: #1652f0;
+  color: #ffffff;
 }
 
 /* Numeric entry box. Not a real <input> — only number keys are routed to the

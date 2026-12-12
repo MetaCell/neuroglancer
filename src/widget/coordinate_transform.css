@@ -17,14 +17,26 @@
 .neuroglancer-coordinate-space-transform-widget {
   display: grid;
   justify-items: stretch;
+  width: 100%;
+  overflow: auto;
+  margin-top: 0.5rem;
 }
 
 .neuroglancer-coordinate-space-transform-widget input {
   font-family: monospace;
+  font-size: 0.875rem;
   justify-self: stretch;
-  background-color: black;
-  color: white;
-  padding: 2px;
+  margin: 2px;
+  background-color: #1f1f1f;
+  border: 1px solid #2b2b2b;
+  color: #999ca0;
+  padding: 0.5rem;
+  text-align: left;
+  outline: 0;
+}
+
+.neuroglancer-coordinate-space-transform-widget input:focus {
+  border-color: #1652f0;
 }
 
 .neuroglancer-coordinate-space-transform-widget *[data-will-be-deleted="true"] {
@@ -32,8 +44,8 @@
 }
 
 .neuroglancer-coordinate-space-transform-label {
-  font-style: italic;
-  color: #fcc;
+  font-size: 0.75rem;
+  color: #ffffff;
   align-self: center;
 }
 
@@ -92,22 +104,18 @@
 .neuroglancer-coordinate-space-transform-input-name,
 input.neuroglancer-coordinate-space-transform-output-name {
   font-family: monospace;
-  color: #ff6;
-}
-
-.neuroglancer-coordinate-space-transform-scale {
-  text-align: right;
+  color: #c1915d;
 }
 
 .neuroglancer-coordinate-space-transform-input-bounds,
 .neuroglancer-coordinate-space-transform-output-bounds {
   white-space: nowrap;
   font-family: monospace;
-  font-size: small;
+  font-size: 0.75rem;
   text-align: right;
   padding-left: 2px;
   padding-right: 2px;
-  color: #aff;
+  color: #ffc652;
 }
 
 .neuroglancer-coordinate-space-transform-input-bounds.neuroglancer-coordinate-space-transform-singleton:not(
@@ -127,6 +135,8 @@ input.neuroglancer-coordinate-space-transform-output-name {
   grid-column: outputNames;
   display: flex;
   flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
 }
 
 .neuroglancer-coordinate-space-transform-output-extend input {
@@ -145,14 +155,32 @@ input.neuroglancer-coordinate-space-transform-output-name {
 
 .neuroglancer-coordinate-space-transform-output-extend .neuroglancer-icon {
   align-self: start;
+  gap: 0.125rem;
+  padding: 0 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 400;
+  color: #999ca0;
+}
+
+.neuroglancer-coordinate-space-transform-output-extend .neuroglancer-icon svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  stroke: #999ca0;
+}
+
+.neuroglancer-coordinate-space-transform-output-extend
+  .neuroglancer-icon:hover {
+  color: #ffffff;
+}
+
+.neuroglancer-coordinate-space-transform-output-extend
+  .neuroglancer-icon:hover
+  svg {
+  stroke: #ffffff;
 }
 
 .neuroglancer-coordinate-space-transform-translation-coeff {
   margin-left: 3px;
-}
-
-.neuroglancer-coordinate-space-transform-output-scale-container {
-  margin-right: 3px;
 }
 
 .neuroglancer-coordinate-space-transform-input-scale-container,
@@ -160,24 +188,10 @@ input.neuroglancer-coordinate-space-transform-output-name {
   margin-bottom: 3px;
 }
 
-.neuroglancer-coordinate-space-transform-widget input,
-.neuroglancer-coordinate-space-transform-output-name-container,
-.neuroglancer-coordinate-space-transform-scale-container {
-  border: 1px solid #333;
-}
-
-.neuroglancer-coordinate-space-transform-widget
-  .neuroglancer-coordinate-space-transform-output-name,
-.neuroglancer-coordinate-space-transform-widget
-  .neuroglancer-coordinate-space-transform-scale {
-  border: 0px;
-}
-
 .neuroglancer-coordinate-space-transform-output-name-container {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  margin-right: 3px;
 }
 
 .neuroglancer-coordinate-space-transform-scale-container {
@@ -187,29 +201,33 @@ input.neuroglancer-coordinate-space-transform-output-name {
 }
 
 .neuroglancer-coordinate-space-transform-scale-suggestion {
+  display: flex;
+  align-items: center;
   font-family: monospace;
+  font-size: 0.75rem;
   cursor: pointer;
-  border-radius: 20%;
-  border: 1px solid #333;
+  border-radius: 0.125rem;
+  border: 1px solid #2b2b2b;
+  background-color: #1f1f1f;
   align-self: flex-end;
-  margin: 2px;
-  color: #aaa;
+  margin: 0.1875rem;
+  padding: 0.125rem 0.5rem 0.125rem 0.25rem;
+  color: #999ca0;
 }
 
 .neuroglancer-coordinate-space-transform-scale-suggestion svg {
-  width: 16px;
-  height: 16px;
+  width: 0.625rem;
+  height: 0.625rem;
   fill: transparent;
-  stroke: #aaa;
+  stroke: #999ca0;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
 
 .neuroglancer-coordinate-space-transform-scale-suggestion:hover {
-  background-color: #db4437;
-  border: 1px solid transparent;
-  color: white;
+  background-color: #292929;
+  color: #ffffff;
 }
 
 .neuroglancer-coordinate-space-transform-scale-suggestion:hover svg {
@@ -220,4 +238,18 @@ input.neuroglancer-coordinate-space-transform-output-name {
   grid-row: outputDim -1;
   grid-column: headerEnd / -1;
   justify-self: start;
+}
+
+.neuroglancer-coordinate-space-transform-widget-reset-buttons
+  .neuroglancer-icon {
+  margin-top: 0.25rem;
+  padding: 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #999ca0;
+}
+
+.neuroglancer-coordinate-space-transform-widget-reset-buttons
+  .neuroglancer-icon:hover {
+  color: #ffffff;
 }

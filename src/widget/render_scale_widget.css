@@ -35,7 +35,9 @@
 
 .neuroglancer-render-scale-widget-legend {
   width: 15ch;
-  font-size: 11px;
+  color: #999ca0;
+  font-size: 0.75rem;
+  line-height: 1;
   text-align: right;
 }
 

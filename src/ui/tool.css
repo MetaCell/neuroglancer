@@ -16,13 +16,16 @@
 
 .neuroglancer-tool-key-binding {
   display: inline-block;
-  color: #0ff;
-  font: 9pt monospace;
+  flex: none;
+  margin-right: 0.5rem;
+  color: #1652f0;
+  font: 0.75rem monospace;
   white-space: pre;
 }
 
-.neuroglancer-tool-key-binding:hover {
-  outline: 1px solid #fff;
+.neuroglancer-tool-key-binding:hover,
+.neuroglancer-tool-key-binding:focus {
+  outline: 1px solid #1652f0;
 }
 
 .neuroglancer-tool-key-binding::before {
@@ -35,43 +38,65 @@
 
 .neuroglancer-tool-key-binding::before,
 .neuroglancer-tool-key-binding::after {
-  color: #999;
+  color: #383838;
+}
+
+.neuroglancer-tool-key-binding:hover::before,
+.neuroglancer-tool-key-binding:hover::after {
+  color: #999ca0;
 }
 
 .neuroglancer-tool-button {
   display: inline-flex;
   flex-direction: row;
-  align-items: baseline;
+  align-items: center;
+  margin: 0.25rem 0;
+}
+
+.neuroglancer-tool-button-label {
+  color: #999ca0;
 }
 
 #statusContainer li.neuroglancer-tool-status {
   max-height: 50vh;
 }
 
+.neuroglancer-tool-status {
+  justify-content: space-between;
+}
+
 .neuroglancer-tool-status-bindings {
-  background-color: #333;
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  width: max-content;
+  max-width: 15.625rem;
+  color: #999ca0;
+  font-size: 0.75rem;
+  text-align: end;
   user-select: none;
 }
 
 .neuroglancer-tool-status-content {
   display: flex;
   flex-direction: row;
+  gap: 1rem;
+  width: 100%;
 }
 
 .neuroglancer-tool-status-header-container {
-  background-color: #555;
   width: min-content;
-  padding: 3px;
   display: flex;
   flex-direction: row;
   align-items: center;
+  white-space: nowrap;
 }
 
 .neuroglancer-tool-status-header {
   align-self: center;
+  line-height: 1.25rem;
 }
 
 .neuroglancer-tool-status-body {
   flex: 1;
-  padding: 2px;
 }
