@@ -18,6 +18,7 @@
   display: flex;
   flex-direction: row;
   align-items: center;
+  margin-right: 0.5rem;
   overflow-x: scroll;
   scrollbar-width: none;
 }
@@ -26,32 +27,37 @@
   display: none;
 }
 
-.neuroglancer-annotation-tool-status-widget
-  + .neuroglancer-annotation-tool-status-widget {
-  margin-left: 3px;
-}
-
-.neuroglancer-annotation-tool-status-widget:hover {
-  outline: 1px solid #fff;
-}
-
 .neuroglancer-annotation-tool-status-widget {
   display: flex;
   flex-direction: row;
   align-items: center;
+  gap: 0.25rem;
+  margin-left: 1rem;
 }
 
 .neuroglancer-annotation-tool-status-widget-layer-number {
   display: inline-block;
-  font: 10pt sans-serif;
-  font-weight: bold;
-  background-color: #9a7518;
+  color: #999ca0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.125rem;
 }
 
 .neuroglancer-annotation-tool-status-widget-key {
-  display: inline-block;
-  font: 9pt monospace;
-  color: #0ff;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 1.125rem;
+  margin-right: 0.5rem;
+  border-radius: 0.25rem;
+  font: 0.75rem monospace;
+  color: #1652f0;
+  transition: background-color 0.15s ease;
+}
+
+.neuroglancer-annotation-tool-status-widget-key:hover {
+  background-color: #242424;
 }
 
 .neuroglancer-annotation-tool-status-widget-key::before {
@@ -64,13 +70,20 @@
 
 .neuroglancer-annotation-tool-status-widget-key::before,
 .neuroglancer-annotation-tool-status-widget-key::after {
-  color: #999;
+  color: #383838;
+  transition: color 0.15s ease;
+}
+
+.neuroglancer-annotation-tool-status-widget-key:hover::before,
+.neuroglancer-annotation-tool-status-widget-key:hover::after {
+  color: #999ca0;
 }
 
 .neuroglancer-annotation-tool-status-widget-description {
   display: inline-block;
-  color: #3c3;
-  font: 10pt sans-serif;
+  color: #999ca0;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
   white-space: nowrap;
 }
 
