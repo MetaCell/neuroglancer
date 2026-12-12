@@ -364,12 +364,18 @@ export class ScreenshotDialog extends FramedDialog {
       () => this.cancelScreenshot(),
       "neuroglancer-screenshot-footer-button",
     );
+    this.cancelScreenshotButton.classList.add(
+      "neuroglancer-framed-dialog-secondary-button",
+    );
     const takeScreenshotButton = this.primaryButton;
     takeScreenshotButton.classList.add("neuroglancer-screenshot-footer-button");
     this.forceScreenshotButton = this.createButton(
       "Force screenshot",
       () => this.forceScreenshot(),
       "neuroglancer-screenshot-footer-button",
+    );
+    this.forceScreenshotButton.classList.add(
+      "neuroglancer-framed-dialog-danger-button",
     );
     this.filenameInputContainer = document.createElement("div");
     this.filenameInputContainer.classList.add(

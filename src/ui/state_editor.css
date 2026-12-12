@@ -23,13 +23,59 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
+  gap: 0.5rem;
 }
 
 .neuroglancer-state-editor .CodeMirror-foldgutter {
-  color: #aaa;
+  color: #999ca0;
 }
 
 .neuroglancer-state-editor .CodeMirror-foldmarker {
-  color: #82aaff;
+  color: #5d89ff;
   text-shadow: none;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker {
+  border: 1px solid #2b2b2b;
+  border-radius: 2px;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker
+  .CodeMirror-gutters {
+  background-color: #1f1f1f;
+  border-right: 1px solid #2b2b2b;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker
+  .CodeMirror-linenumber {
+  color: #999ca0;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .CodeMirror-cursor {
+  border-left-color: white;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker
+  div.CodeMirror-selected,
+.neuroglancer-state-editor-text-editor.cm-s-material-darker.CodeMirror-focused
+  div.CodeMirror-selected {
+  background-color: #002fac;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker [class^="cm-"] {
+  color: inherit;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .cm-keyword,
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .cm-atom {
+  color: #9271ef;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .cm-number {
+  color: #00875a;
+}
+
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .cm-string,
+.neuroglancer-state-editor-text-editor.cm-s-material-darker .cm-comment {
+  color: #db4e4e;
 }
