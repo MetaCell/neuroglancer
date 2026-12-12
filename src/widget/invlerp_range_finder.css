@@ -21,7 +21,21 @@
 }
 
 .neuroglancer-invlerp-range-finder-button {
-  font-size: 11pt;
+  min-width: 3rem;
+  background-color: #141414;
+  border: 1px solid #1f1f1f;
+  padding: 0.25rem;
+  color: #ffffff;
+  outline: 0;
+  font-size: 0.75rem;
   cursor: pointer;
   margin-right: 2px;
+}
+
+.neuroglancer-invlerp-range-finder-button:hover {
+  background-color: #1f1f1f;
+}
+
+.neuroglancer-invlerp-range-finder-button:active {
+  color: #5d89ff;
 }
