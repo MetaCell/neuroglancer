@@ -14,14 +14,20 @@
  * limitations under the License.
  */
 
+.neuroglancer-invlerp-widget {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 .neuroglancer-invlerp-cdfpanel {
-  height: 50px;
+  height: 3.125rem;
   cursor: ew-resize;
 }
 
 .neuroglancer-invlerp-cdfpanel,
 .neuroglancer-invlerp-legend-panel {
-  border: 1px solid #666;
+  border: 1px solid #383838;
 }
 
 .neuroglancer-invlerp-legend-panel {
@@ -29,21 +35,31 @@
 }
 
 .neuroglancer-invlerp-widget-bound {
-  background-color: transparent;
-  border-color: transparent;
+  min-width: 3rem;
+  background-color: #292929;
+  border: 1px solid #383838;
   box-shadow: none;
-  border: 0;
   margin: 0;
+  padding: 0.25rem;
+  outline: 0;
   font-family: monospace;
-  font-size: medium;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-invlerp-widget-window-bound {
-  color: cyan;
+  color: #5d89ff;
 }
 
 .neuroglancer-invlerp-widget-range-bound {
-  color: white;
+  color: #ffffff;
+}
+
+.neuroglancer-invlerp-widget-bound:last-of-type {
+  text-align: right;
+}
+
+.neuroglancer-invlerp-widget-bound:focus {
+  border-color: #1652f0;
 }
 
 .neuroglancer-invlerp-widget-bounds {
