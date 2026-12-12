@@ -20,12 +20,13 @@
 
 .neuroglancer-show-panel-borders .neuroglancer-panel {
   border-style: solid;
-  border-color: black;
-  border-width: 2px;
+  border-color: #1f1f1f;
+  border-width: 1px;
+  border-radius: 0.125rem;
 }
 
 .neuroglancer-panel:focus-within {
-  border-color: white;
+  border-color: #1652f0;
 }
 
 .neuroglancer-layer-group-viewer {
