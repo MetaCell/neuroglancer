@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import "#src/widget/layer_reference.css";
 import { debounce } from "lodash-es";
 import type { LayerReference } from "#src/layer/index.js";
 import type { Owned } from "#src/util/disposable.js";

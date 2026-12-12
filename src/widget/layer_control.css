@@ -27,12 +27,16 @@
   display: flex;
   flex-direction: row;
   align-items: center;
+  min-height: 2.25rem;
 }
 
 .neuroglancer-layer-control-label-text-container {
   display: flex;
   flex-direction: row;
   align-items: start;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  color: #999ca0;
 }
 
 .neuroglancer-layer-control-container {
@@ -53,4 +57,28 @@ select.neuroglancer-layer-control-control,
 input[type="checkbox"].neuroglancer-layer-control-control,
 input[type="color"].neuroglancer-layer-control-control {
   flex: initial;
+}
+
+input[type="checkbox"].neuroglancer-layer-control-control {
+  margin: 0 0 0 auto;
+}
+
+select.neuroglancer-layer-control-control {
+  margin-left: 0;
+  height: 2.25rem;
+  padding: 0.5rem;
+  box-sizing: border-box;
+  border: 1px solid #2b2b2b;
+  background-color: #1f1f1f;
+  color: #ffffff;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+select.neuroglancer-layer-control-control:focus {
+  outline: none;
+  border-color: #1652f0;
 }

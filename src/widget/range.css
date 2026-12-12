@@ -24,14 +24,12 @@
 .range-slider input[type="range"] {
   background: transparent;
   flex-basis: 0px;
+  accent-color: #1652f0;
 }
 
 .range-slider input[type="number"] {
-  background-color: rgba(255, 255, 255, 0.3);
+  background-color: #292929;
   color: #fff;
-  border: 0px;
-}
-
-.range-slider input[type="range"]::-moz-range-track {
-  background-color: white;
+  border: 1px solid #383838;
+  border-radius: 2px;
 }

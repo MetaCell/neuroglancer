@@ -17,6 +17,7 @@
 import CodeMirror from "codemirror";
 import svgCode from "ikonate/icons/code-alt.svg?raw";
 import "codemirror/addon/lint/lint.js";
+import "#src/widget/code_editor_theme.css";
 import "#src/widget/shader_code_widget.css";
 import "codemirror/lib/codemirror.css";
 import "codemirror/theme/material-darker.css";
@@ -100,7 +101,10 @@ export class ShaderCodeWidget extends RefCounted {
         }
       }),
     );
-    this.element.classList.add("neuroglancer-shader-code-widget");
+    this.element.classList.add(
+      "neuroglancer-shader-code-widget",
+      "neuroglancer-code-editor",
+    );
     this.registerDisposer(
       this.state.shaderError.changed.add(() => {
         this.updateErrorState();

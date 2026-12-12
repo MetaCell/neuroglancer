@@ -15,7 +15,7 @@
  */
 
 .neuroglancer-accordion-item {
-  border-bottom: 1px solid #ddd;
+  border-bottom: 1px solid #2b2b2b;
 }
 
 .neuroglancer-accordion-item[data-expanded="true"]
@@ -40,6 +40,7 @@
 }
 
 .neuroglancer-accordion-chevron {
+  color: #999ca0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -63,20 +64,30 @@
 .neuroglancer-accordion-header {
   box-sizing: border-box;
   min-height: 24px;
-  padding: 8px 2px;
+  padding: 0.5rem 0.75rem;
   cursor: pointer;
-  gap: 4px;
+  gap: 0.5rem;
   align-items: center;
   display: flex;
   flex-shrink: 0;
-  color: rgba(255, 255, 255, 0.8);
-  line-height: 16px;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
   user-select: none;
 }
 
+.neuroglancer-accordion-item[data-expanded="true"]
+  .neuroglancer-accordion-header {
+  padding-bottom: 0.25rem;
+}
+
 .neuroglancer-accordion-header:hover {
-  background-color: #222;
-  color: white;
+  background-color: #1f1f1f;
+}
+
+.neuroglancer-accordion-header:hover .neuroglancer-accordion-chevron {
+  color: #ffffff;
 }
 
 .neuroglancer-accordion-header-text {
@@ -85,7 +96,7 @@
 }
 
 .neuroglancer-accordion-body {
-  padding: 0 4px 2px;
+  padding: 0 0.75rem 0.5rem;
   overflow-x: visible;
   overflow-y: visible;
   flex-direction: column;

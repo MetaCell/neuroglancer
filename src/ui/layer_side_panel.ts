@@ -216,11 +216,6 @@ class LayerSidePanel extends SidePanel {
     ).element;
     pinIcon.classList.add("neuroglancer-pin-icon");
     titleBar.appendChild(pinIcon);
-    this.registerDisposer(
-      observeWatchable((pinned) => {
-        element.dataset.neuroglancerLayerPanelPinned = pinned.toString();
-      }, pinWatchable),
-    );
     titleBar.appendChild(
       makeDeleteButton({
         title: "Delete layer",
