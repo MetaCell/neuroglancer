@@ -23,13 +23,14 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
+  gap: 0.5rem;
 }
 
 .neuroglancer-state-editor .CodeMirror-foldgutter {
-  color: #aaa;
+  color: #999ca0;
 }
 
 .neuroglancer-state-editor .CodeMirror-foldmarker {
-  color: #82aaff;
+  color: #5d89ff;
   text-shadow: none;
 }
