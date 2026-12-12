@@ -225,7 +225,6 @@ function makeSelectedLayerSidePanelCheckboxIcon(layer: ManagedUserLayer) {
       changed: selectedLayer.changed,
     },
     {
-      backgroundScheme: "dark",
       enableTitle: "Show layer side panel",
       disableTitle: "Hide layer side panel",
       svg: svg_controls_alt,
@@ -358,7 +357,6 @@ export class LayerListPanel extends SidePanel {
     if (showLayerPanel !== undefined) {
       const toggleButton = new CheckboxIcon(this.layerPanelVisibility, {
         svg: svg_eye,
-        backgroundScheme: "dark",
         enableTitle: "Show layer panel",
         disableTitle: "Hide layer panel",
       });

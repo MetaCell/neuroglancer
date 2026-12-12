@@ -1049,7 +1049,6 @@ function renderTagSummary(
             disableTitle: `Remove tag from ${
               include ? "required" : "exclusion"
             } set`,
-            backgroundScheme: "dark",
           },
         ).element,
       );

@@ -1280,7 +1280,6 @@ export class MultiToolPaletteDropdownButton extends RefCounted {
         svg: svg_tool,
         enableTitle: `Show tool palette list (${commandOrControlLabel()}+click to create new)`,
         disableTitle: "Hide tool palette list",
-        backgroundScheme: "dark",
       }),
     ).element;
     checkbox.addEventListener(

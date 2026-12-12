@@ -244,7 +244,6 @@ export function makeShaderCodeWidgetTopRow<
   const codeVisibilityControl = new CheckboxIcon(codeVisible, {
     enableTitle: "Show code",
     disableTitle: "Hide code",
-    backgroundScheme: "dark",
     svg: svgCode,
   });
   topRow.appendChild(codeVisibilityControl.element);

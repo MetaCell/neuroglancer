@@ -369,7 +369,6 @@ export class PositionWidget extends RefCounted {
             svg: svg_video,
             enableTitle: "Enable playback/velocity",
             disableTitle: "Disable playback/velocity",
-            backgroundScheme: "dark",
           }),
         ).element,
       );
@@ -1604,7 +1603,6 @@ class DimensionTool<Viewer extends object> extends Tool<Viewer> {
           svg: svg_video,
           enableTitle: "Enable playback/velocity",
           disableTitle: "Disable playback/velocity",
-          backgroundScheme: "dark",
         }),
       ).element,
     );

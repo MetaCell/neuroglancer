@@ -168,7 +168,6 @@ export class ViewerChrome extends RefCounted {
       const button = this.registerDisposer(
         new CheckboxIcon(layerListPanelState.location.watchableVisible, {
           svg: svg_layers,
-          backgroundScheme: "dark",
           enableTitle: "Show layer list panel",
           disableTitle: "Hide layer list panel",
         }),
@@ -192,7 +191,6 @@ export class ViewerChrome extends RefCounted {
       const button = this.registerDisposer(
         new CheckboxIcon(selectionDetailsState.location.watchableVisible, {
           svg: svg_list,
-          backgroundScheme: "dark",
           enableTitle: "Show selection details panel",
           disableTitle: "Hide selection details panel",
         }),
@@ -221,7 +219,6 @@ export class ViewerChrome extends RefCounted {
           },
           {
             svg: svg_controls_alt,
-            backgroundScheme: "dark",
             enableTitle: "Show layer side panel",
             disableTitle: "Hide layer side panel",
           },
@@ -281,7 +278,6 @@ export class ViewerChrome extends RefCounted {
       const button = this.registerDisposer(
         new CheckboxIcon(helpPanelState.location.watchableVisible, {
           text: "?",
-          backgroundScheme: "dark",
           enableTitle: "Show help panel",
           disableTitle: "Hide help panel",
         }),
@@ -300,7 +296,6 @@ export class ViewerChrome extends RefCounted {
       const button = this.registerDisposer(
         new CheckboxIcon(settingsPanelState.location.watchableVisible, {
           svg: svg_settings,
-          backgroundScheme: "dark",
           enableTitle: "Show settings panel",
           disableTitle: "Hide settings panel",
         }),
