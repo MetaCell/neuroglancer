@@ -206,7 +206,10 @@ class DimensionWidget {
 
     if (showPlayback) {
       playButton.classList.add("neuroglancer-icon");
-      pauseButton.classList.add("neuroglancer-icon");
+      pauseButton.classList.add(
+        "neuroglancer-icon",
+        "neuroglancer-position-dimension-pause-button",
+      );
       playButton.innerHTML = svg_play;
       pauseButton.innerHTML = svg_pause;
       container.appendChild(playButton);
@@ -1325,8 +1328,15 @@ export class PositionWidget extends RefCounted {
   }
 }
 
+interface MousePositionDimensionEntry {
+  readonly separator: Text;
+  readonly nameElement: HTMLSpanElement;
+  readonly coordinate: Text;
+}
+
 export class MousePositionWidget extends RefCounted {
   tempPosition = vec3.create();
+  private readonly dimensionEntries: MousePositionDimensionEntry[] = [];
   constructor(
     public element: HTMLElement,
     public mouseState: MouseSelectionState,
@@ -1342,8 +1352,21 @@ export class MousePositionWidget extends RefCounted {
     this.registerDisposer(mouseState.changed.add(updateViewFunction));
     this.registerDisposer(coordinateSpace.changed.add(updateViewFunction));
   }
+  private getDimensionEntry(dimensionIndex: number) {
+    const { dimensionEntries } = this;
+    while (dimensionEntries.length <= dimensionIndex) {
+      const nameElement = document.createElement("span");
+      nameElement.classList.add("neuroglancer-mouse-position-dimension-name");
+      dimensionEntries.push({
+        separator: document.createTextNode("  "),
+        nameElement,
+        coordinate: document.createTextNode(""),
+      });
+    }
+    return dimensionEntries[dimensionIndex];
+  }
   updateView() {
-    let text = "";
+    const children: Node[] = [];
     const {
       mouseState,
       coordinateSpace: { value: coordinateSpace },
@@ -1352,11 +1375,14 @@ export class MousePositionWidget extends RefCounted {
       const p = mouseState.position;
       const { rank, names } = coordinateSpace;
       for (let i = 0; i < rank; ++i) {
-        if (i !== 0) text += "  ";
-        text += `${names[i]} ${Math.floor(p[i])}`;
+        const entry = this.getDimensionEntry(i);
+        entry.nameElement.textContent = names[i];
+        entry.coordinate.textContent = ` ${Math.floor(p[i])}`;
+        if (i !== 0) children.push(entry.separator);
+        children.push(entry.nameElement, entry.coordinate);
       }
     }
-    this.element.textContent = text;
+    this.element.replaceChildren(...children);
   }
   disposed() {
     removeFromParent(this.element);

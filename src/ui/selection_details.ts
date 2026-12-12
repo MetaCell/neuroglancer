@@ -75,17 +75,17 @@ export class SelectionDetailsPanel extends SidePanel {
     titleBar.appendChild(backButton);
     titleBar.appendChild(forwardButton);
     const modifierKeyLabel = commandOrControlLabel();
-    titleBar.appendChild(
-      this.registerDisposer(
-        new CheckboxIcon(state.pin, {
-          // Note: \ufe0e forces text display, as otherwise the pin icon may as an emoji with
-          // color.
-          text: "📌\ufe0e",
-          enableTitle: `Pin selection\n${modifierKeyLabel}+rightclick to select and pin`,
-          disableTitle: `Unpin selection\n${modifierKeyLabel}+shift+rightclick to select on hover`,
-        }),
-      ).element,
-    );
+    const pinIcon = this.registerDisposer(
+      new CheckboxIcon(state.pin, {
+        // Note: \ufe0e forces text display, as otherwise the pin icon may as an emoji with
+        // color.
+        text: "📌\ufe0e",
+        enableTitle: `Pin selection\n${modifierKeyLabel}+rightclick to select and pin`,
+        disableTitle: `Unpin selection\n${modifierKeyLabel}+shift+rightclick to select on hover`,
+      }),
+    ).element;
+    pinIcon.classList.add("neuroglancer-pin-icon");
+    titleBar.appendChild(pinIcon);
     body.classList.add("neuroglancer-selection-details-body");
     this.addBody(body);
     body.appendChild(
