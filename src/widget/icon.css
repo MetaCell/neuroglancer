@@ -18,27 +18,24 @@
   text-decoration: none;
   align-self: center;
   white-space: nowrap;
-  padding-left: 2px;
-  padding-right: 2px;
-  min-width: 18px;
-  min-height: 18px;
-  border-radius: 20%;
+  gap: 0.25rem;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  border-radius: 0.125rem;
   align-items: center;
   justify-content: center;
-  color: white;
-  font: 12px sans-serif;
+  color: #999ca0;
+  font-size: 0.75rem;
   cursor: pointer;
   font-weight: 900;
-  margin-left: 1px;
-  margin-right: 1px;
   user-select: none;
 }
 
 .neuroglancer-icon svg {
-  width: 16px;
-  height: 16px;
+  width: 1rem;
+  height: 1rem;
   fill: transparent;
-  stroke: white;
+  stroke: currentColor;
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -46,7 +43,8 @@
 }
 
 .neuroglancer-icon:hover {
-  background-color: #db4437;
+  background-color: #292929;
+  color: #ffffff;
 }
 
 .neuroglancer-icon.neuroglancer-info-icon:hover {
