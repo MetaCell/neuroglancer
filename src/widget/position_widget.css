@@ -38,7 +38,7 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
   border: 0;
   margin: 0;
   font-family: monospace;
-  font-size: medium;
+  font-size: 0.875rem;
 }
 
 .neuroglancer-position-dimension[data-coordinate-array="valid"]
@@ -54,8 +54,22 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
 }
 
 .neuroglancer-position-dimension-coordinate {
-  color: white;
-  text-align: right;
+  color: #ffffff;
+  text-align: left;
+  margin-left: 2px;
+  padding: 3px;
+  border: 1px solid transparent;
+  line-height: 1rem;
+}
+
+.neuroglancer-position-dimension-coordinate:hover {
+  border-color: #383838;
+  background-color: #1f1f1f;
+}
+
+.neuroglancer-position-dimension-coordinate:focus {
+  border-color: #1652f0;
+  box-shadow: 0 0 0 2px rgba(22, 82, 240, 0.2);
 }
 
 .neuroglancer-position-widget input:invalid,
@@ -68,37 +82,24 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
   outline: 0px;
 }
 
-.neuroglancer-position-dimension + .neuroglancer-position-dimension {
-  margin-left: 1ch;
-}
-
-.neuroglancer-position-dimension[data-dropdown-visible="true"]::after {
-  content: "";
-  display: block;
-  left: 0px;
-  right: 0px;
-  bottom: -1px;
-  position: absolute;
-  border-bottom: 1px solid black;
-  z-index: 100;
-  height: 0px;
-}
-
 .neuroglancer-position-dimension-dropdown,
 .neuroglancer-position-dimension-coordinate-dropdown {
   position: absolute;
+  top: 100%;
   min-width: calc(100% + 2px);
-  border: 1px solid #aaa;
+  border: 1px solid #2b2b2b;
+  border-top: none;
   box-sizing: border-box;
   padding: 2px;
   left: -1px;
   z-index: 100;
-  background-color: black;
+  background-color: #0b0b0b;
 }
 
 .neuroglancer-position-dimension-coordinate-dropdown {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   overflow-y: auto;
 }
 
@@ -106,15 +107,16 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
   display: flex;
   flex-direction: row;
   justify-content: space-between;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-dimension-dropdown-coordinate-entry:hover {
-  background-color: #333;
+  background-color: #1f1f1f;
 }
 
 .neuroglancer-dimension-dropdown-coordinate-label {
   width: var(--neuroglancer-coordinate-label-width);
-  color: #0ff;
+  color: #ffc652;
 }
 
 .neuroglancer-position-dimension-dropdown:focus,
@@ -124,94 +126,126 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
 
 .neuroglancer-position-dimension:focus-within,
 .neuroglancer-position-dimension[data-dropdown-visible="true"] {
-  border: 1px solid #aaa;
-  background-color: black;
+  border: 1px solid #2b2b2b;
+  border-bottom-color: transparent;
+  background-color: #0b0b0b;
 }
 
 .neuroglancer-position-dimension {
   border: 1px solid transparent;
   position: relative;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 4px;
+  max-height: 1.875rem;
+  box-sizing: border-box;
   white-space: nowrap;
 }
 
 .neuroglancer-position-dimension-name {
-  color: #ff6;
-  padding-left: 2px;
+  color: #c1915d;
+  line-height: 0.875rem;
 }
 
 .neuroglancer-position-dimension-scale-container[data-is-empty="false"]::before {
   content: "(";
-  color: #aaa;
 }
 
 .neuroglancer-position-dimension-scale-container[data-is-empty="false"]::after {
   content: ")";
-  color: #aaa;
-}
-
-.neuroglancer-position-dimension-scale-container[data-is-empty="false"] {
-  margin-right: 5px;
 }
 
 .neuroglancer-position-dimension-scale {
-  color: #bbb;
+  color: inherit;
+  padding: 0 0.125rem;
+  line-height: 0.875rem;
+  text-align: center;
 }
 
 .neuroglancer-position-dimension-scale-container {
-  margin-right: 2px;
-  margin-left: 4px;
+  font-size: 0.875rem;
+  line-height: 0.875rem;
+  color: #999ca0;
 }
 
 .neuroglancer-mouse-position-widget {
-  margin-left: 1ch;
+  margin-left: 0.75rem;
   vertical-align: center;
   font-family: monospace;
-  font-size: medium;
-  color: orange;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  color: #ffc652;
   white-space: pre;
+}
+
+.neuroglancer-mouse-position-dimension-name {
+  color: #c1915d;
 }
 
 .neuroglancer-position-dimension-coordinate-label {
   display: inline-block;
-  color: #0ff;
+  font-size: 0.75rem;
+  color: #ffc652;
 }
 
 .neuroglancer-position-dimension-coordinate-label:not(:empty)::before {
   content: "[";
-  color: #aaa;
 }
 
 .neuroglancer-position-dimension-coordinate-label:not(:empty)::after {
   content: "]";
-  color: #aaa;
 }
 
 .neuroglancer-position-dimension-playback {
-  font-family: sans-serif;
-  font-size: 10pt;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    system-ui, sans-serif;
+  font-size: 0.75rem;
   display: flex;
   flex-direction: column;
+  padding: 0.75rem 0.5rem;
+  margin-bottom: 4px;
 }
 
 .neuroglancer-position-dimension-playback .neuroglancer-number-input {
   display: flex;
   flex-direction: row;
   align-items: center;
-  margin-bottom: 2px;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  color: #999ca0;
 }
 
 .neuroglancer-position-dimension-playback input[type="text"] {
-  background-color: rgba(255, 255, 255, 0.3);
-  color: #fff;
-  border: 0px;
+  background-color: #1f1f1f;
+  color: #ffffff;
+  border: 1px solid #2b2b2b;
+  padding: 0.5rem;
   font-family: monospace;
+  font-size: 0.75rem;
   width: 8ch;
+  min-width: 4.5ch;
   text-align: right;
+}
+
+.neuroglancer-position-dimension-playback input[type="text"]:hover {
+  border-color: #383838;
+}
+
+.neuroglancer-position-dimension-playback input[type="text"]:focus {
+  border-color: #1652f0;
+  box-shadow: 0 0 0 2px rgba(22, 82, 240, 0.2);
 }
 
 .neuroglancer-position-dimension-playback select {
   align-self: center;
+  min-width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #2b2b2b;
+  background-color: #1f1f1f;
+  color: #ffffff;
+  font-size: 0.75rem;
+  line-height: 1rem;
 }
 
 .neuroglancer-position-dimension > .neuroglancer-icon {
@@ -219,11 +253,13 @@ interferes with our click handling.  Setting `pointer-events: none;` avoids that
   min-height: 14px;
   position: relative;
   top: 1px;
+  margin-left: 0.25rem;
+  padding: 2px;
 }
 
-.neuroglancer-position-dimension > .neuroglancer-icon svg {
-  width: 12px;
-  height: 12px;
+.neuroglancer-position-dimension-pause-button {
+  background-color: #292929;
+  color: #ffffff;
 }
 
 .neuroglancer-position-tool-in-palette {
