@@ -28,19 +28,20 @@
 .neuroglancer-segment-display-tab {
   display: flex;
   flex-direction: column;
+  padding: 0.75rem;
 }
 
 .neuroglancer-segment-query-errors {
   margin: 0px;
   list-style-type: none;
-  padding: 0px;
-  padding-left: 3px;
-  background-color: #333;
+  padding: 0 0.5rem;
 }
 
 .neuroglancer-segment-query-errors > li {
   display: block;
-  color: red;
+  margin-top: 0.25rem;
+  color: #d33030;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-segment-list-entry:not(
@@ -72,12 +73,12 @@
 }
 
 .neuroglancer-segment-list-query {
-  background-color: #151515;
+  background-color: #1f1f1f;
   color: white;
   font-family: monospace;
   font-size: medium;
-  border: 2px solid #333;
-  padding: 2px;
+  border: 1px solid #2b2b2b;
+  padding: 0.5rem;
   outline: 0px;
 }
 
@@ -89,7 +90,8 @@
   display: flex;
   flex-direction: row;
   align-items: center;
-  background-color: #333;
+  gap: 0.25rem;
+  margin: 0.5rem 0;
 }
 
 .neuroglancer-segment-list-entry-copy {
@@ -291,7 +293,10 @@
 }
 
 .neuroglancer-segment-list-entry.neuroglancer-segment-list-header {
-  background-color: #666;
+  align-items: center;
+  background-color: #1f1f1f;
+  color: #999ca0;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-segment-list-header .neuroglancer-segment-list-entry-id {
@@ -302,7 +307,8 @@
 
 .neuroglancer-segment-list-header-label {
   cursor: pointer;
-  font: 10pt sans-serif;
+  color: #999ca0;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-segment-list-header
@@ -313,4 +319,6 @@
 .neuroglancer-segment-list-status-message {
   overflow: hidden;
   white-space: nowrap;
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
 }

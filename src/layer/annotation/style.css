@@ -25,6 +25,10 @@
 }
 
 .neuroglancer-annotation-shader-property-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem;
   max-height: 8em;
   overflow: auto;
   flex-shrink: 0;
@@ -33,15 +37,16 @@
 .neuroglancer-annotation-shader-property {
   white-space: pre;
   font-family: monospace;
-  font-size: medium;
+  font-size: 0.75rem;
 }
 
 .neuroglancer-annotation-shader-property-type {
-  color: #c6c;
+  color: #db4e4e;
   margin-right: 1ch;
 }
 
 .neuroglancer-annotation-shader-property-identifier {
+  color: rgba(255, 255, 255, 0.6);
   user-select: text;
 }
 
