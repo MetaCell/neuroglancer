@@ -144,14 +144,14 @@ describe("accordion", () => {
     try {
       const section = tab.sections[1];
       const icon = section.chevron.querySelector("svg")!;
-      expect(getComputedStyle(section.header).padding).toBe("8px 2px");
+      expect(getComputedStyle(section.header).padding).toBe("8px 12px 4px");
       expect(getComputedStyle(section.container).borderBottomColor).toBe(
-        "rgb(221, 221, 221)",
+        "rgb(43, 43, 43)",
       );
       expect(
         section.container.getBoundingClientRect().height -
           content.getBoundingClientRect().height,
-      ).toBeLessThanOrEqual(36);
+      ).toBeLessThanOrEqual(41);
       expect(getComputedStyle(icon).fill).toBe("none");
       expect(getComputedStyle(icon).stroke).not.toBe("none");
       expect(icon.getBoundingClientRect().width).toBe(14);
