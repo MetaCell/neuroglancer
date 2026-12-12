@@ -40,6 +40,8 @@ export class LinkedLayerGroupWidget extends RefCounted {
       linkedLayers,
       unlinkButton,
     } = this;
+    topRow.classList.add("neuroglancer-linked-layer-widget-top-row");
+    label.classList.add("neuroglancer-linked-layer-widget-label");
     topRow.appendChild(label);
     topRow.appendChild(selectElement);
     topRow.appendChild(unlinkButton);

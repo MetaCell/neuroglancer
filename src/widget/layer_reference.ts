@@ -27,6 +27,7 @@ export class LayerReferenceWidget extends RefCounted {
     super();
     this.registerDisposer(ref);
     const { element, selectElement } = this;
+    selectElement.classList.add("neuroglancer-layer-reference-select");
     element.appendChild(selectElement);
 
     this.updateView();
