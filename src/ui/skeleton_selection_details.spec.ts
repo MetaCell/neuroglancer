@@ -25,8 +25,12 @@ import type {
 import { TrackableDataSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
+import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { displaySkeletonNodeSelection } from "#src/ui/skeleton_selection_details.js";
 import { NullarySignal } from "#src/util/signal.js";
@@ -36,21 +40,24 @@ function makeNode(
   nodeId: bigint,
   options: {
     parentNodeId?: bigint;
+    position?: [number, number, number];
   } = {},
 ): SkeletonNode {
   return {
     nodeId,
     segmentId: 5n,
-    position: new Float32Array([1, 2, 3]),
+    position: new Float32Array(options.position ?? [1, 2, 3]),
     parentNodeId: options.parentNodeId,
   };
 }
 
 function makeDetailsLayer(
   options: {
+    layerDimensionNames?: string[];
     loadedSegmentNodes?: SkeletonNode[];
   } = {},
 ) {
+  const spatialSkeletonEditSession = new SpatialSkeletonEditSession();
   const layerSelectedValues = {
     changed: new NullarySignal(),
     mouseState: { active: false },
@@ -74,20 +81,48 @@ function makeDetailsLayer(
     },
     setLayerPosition: vi.fn(),
   } as unknown as UserLayer;
+  const transform =
+    options.layerDimensionNames === undefined
+      ? undefined
+      : {
+          rank: 3,
+          modelToRenderLayerTransform: new Float32Array([
+            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+          ]),
+          layerDimensionNames: options.layerDimensionNames,
+        };
   const skeletonNodeAccess = new WatchableValue<SkeletonNodeAccess | undefined>(
     {
       getSegmentNodes: () => options.loadedSegmentNodes ?? [],
       parentsInferred: false,
       nodesChanged: new NullarySignal(),
       hasPickableNodes: false,
-      displayState: { transform: new WatchableValue(undefined as any) },
+      displayState: { transform: new WatchableValue(transform as any) },
     },
   );
+  const spatiallyIndexedSkeletonLayer = new WatchableValue<
+    SpatiallyIndexedSkeletonLayer | undefined
+  >({
+    getNode: () => undefined,
+  } as unknown as SpatiallyIndexedSkeletonLayer);
   const skeletonNodeSelection = new SkeletonNodeSelection({
     layer: userLayer,
     skeletonNodeAccess,
+    spatiallyIndexedSkeletonLayer,
+    spatialSkeletonEditSession,
+  });
+  const skeletonSourceConnection = new SkeletonSourceConnection({
+    spatialSkeletonEditSession,
+    overlaySegments: new SkeletonOverlaySegments({
+      segmentationGroupState: new WatchableValue({} as any),
+      editSession: spatialSkeletonEditSession,
+    }),
+    skeletonNodeAccess,
+    spatiallyIndexedSkeletonLayer,
   });
   return {
+    spatialSkeletonEditSession,
+    skeletonSourceConnection,
     skeletonNodeSelection,
     skeletonNodeAccess,
   };
@@ -122,7 +157,30 @@ afterEach(() => {
 });
 
 describe("skeleton selection details", () => {
-  it("lists the node id, then the node type, of a loaded node", () => {
+  it("shows the node position in the layer's own dimension names", () => {
+    const layer = makeDetailsLayer({
+      layerDimensionNames: ["a", "b", "c"],
+    });
+    layer.spatialSkeletonEditSession.replaceCachedSegmentSnapshots([
+      [5n, [makeNode(1n, { position: [10.4, 20.6, 30] })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const coordinates = parent.querySelector<HTMLElement>(
+      ".neuroglancer-selection-details-skeleton-summary-coordinates",
+    )!;
+    expect(coordinates.textContent).toBe("10 21 30");
+    expect(coordinates.title).toBe("a: 10 b: 21 c: 30");
+  });
+
+  it("lists the node id before the node type, for a cached node and for a node only on screen", () => {
+    const fullLayer = makeDetailsLayer();
+    fullLayer.spatialSkeletonEditSession.replaceCachedSegmentSnapshots([
+      [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
+    ]);
+    expect(
+      getPropertyLabels(showSelectedNode(fullLayer, 2n)).slice(0, 2),
+    ).toEqual(["Node ID", "Node type"]);
+
     const outlineLayer = makeDetailsLayer({
       loadedSegmentNodes: [makeNode(1n), makeNode(2n, { parentNodeId: 1n })],
     });
