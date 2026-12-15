@@ -15,9 +15,9 @@
  */
 
 /**
- * @file Reads the true end attribute of a skeleton node. Classifies nodes by
- * display type and matches them against the node filter that
- * `SkeletonBrowseState` saves.
+ * @file Reads the radius, confidence and true end attributes of a skeleton
+ * node. Classifies nodes by display type and matches them against the node
+ * filter that `SkeletonBrowseState` saves.
  */
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
@@ -26,6 +26,16 @@ import { TrackableValue } from "#src/trackable_value.js";
 import { verifyString } from "#src/util/json.js";
 import { CompoundTrackable } from "#src/util/trackable.js";
 import { TrackableEnum } from "#src/util/trackable_enum.js";
+
+export function getSkeletonNodeRadius(node: SkeletonNode): number | undefined {
+  return node.attributes?.[KnownSkeletonNodeAttribute.RADIUS]?.[0];
+}
+
+export function getSkeletonNodeConfidence(
+  node: SkeletonNode,
+): number | undefined {
+  return node.attributes?.[KnownSkeletonNodeAttribute.CONFIDENCE_PERCENT]?.[0];
+}
 
 export function isSkeletonNodeTrueEnd(node: SkeletonNode): boolean {
   const value = node.attributes?.[KnownSkeletonNodeAttribute.IS_TRUE_END]?.[0];

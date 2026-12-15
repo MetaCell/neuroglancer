@@ -15,8 +15,8 @@
  */
 
 /**
- * @file Shows the nodes of the selected skeleton in the Skeleton tab, with
- * controls that filter, select and navigate them.
+ * @file Shows the nodes of the hovered or selected skeleton in the Skeleton
+ * tab, with controls that filter, select and navigate them.
  */
 
 import "#src/ui/skeleton_tab.css";
@@ -29,7 +29,10 @@ import svg_origin from "ikonate/icons/origin.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import { getSegmentIdFromLayerSelectionValue } from "#src/layer/segmentation/skeleton_node_selection.js";
-import { getSegmentEquivalences } from "#src/segmentation_display_state/base.js";
+import {
+  getSegmentEquivalences,
+  getVisibleSegments,
+} from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
@@ -171,8 +174,10 @@ export class SkeletonTab extends Tab {
     let scrollRetriesRemaining = 0;
     let scrollRetryNodeId: bigint | undefined;
     let loadedNodeSummarySuffix = "";
+    let hoveredViewerNodeId: bigint | undefined;
     let hoveredListNodeId: bigint | undefined;
     const listIndexByNodeId = new Map<bigint, number>();
+    const skeletonState = layer.spatialSkeletonEditSession;
     const segmentColorScratch = new Float32Array(4);
 
     const getSkeletonTransform = () => {
@@ -319,12 +324,27 @@ export class SkeletonTab extends Tab {
     const getNodeDescriptionText = (node: SkeletonNode) =>
       node.description?.length ? node.description : undefined;
 
+    const getHoveredNodeIdFromViewer = () => {
+      return layer.skeletonNodeSelection.hovered.value?.nodeId;
+    };
+
     const getSelectedSegmentId = () => {
       const layerSelectionState =
         layer.manager.root.selectionState.value?.layers.find(
           (entry) => entry.layer === layer,
         )?.state;
       return getSegmentIdFromLayerSelectionValue(layerSelectionState);
+    };
+
+    const addVisibleSegmentIds = (segmentIds: Set<bigint>) => {
+      const visibleSegments = getVisibleSegments(
+        layer.displayState.segmentationGroupState.value,
+      );
+      for (const segmentId of visibleSegments.keys()) {
+        if (segmentId !== 0n) {
+          segmentIds.add(segmentId);
+        }
+      }
     };
 
     const cancelScrollRetry = () => {
@@ -466,13 +486,22 @@ export class SkeletonTab extends Tab {
         if (item?.kind !== "node") return;
         const { nodeId } = item.row.node;
         const isSelected = isSelectedNode(item.row.node);
+        const isHovered = nodeId === hoveredViewerNodeId;
         const isListHovered = nodeId === hoveredListNodeId;
         entry.dataset.selected = String(isSelected);
+        entry.dataset.viewerHovered = String(isHovered);
         entry.dataset.listHovered = String(isListHovered);
       });
       if (options.scrollSelectedIntoView) {
         scrollSelectedNodeIntoView();
       }
+    };
+
+    const updateHoveredViewerNode = () => {
+      const nextHoveredNodeId = getHoveredNodeIdFromViewer();
+      if (hoveredViewerNodeId === nextHoveredNodeId) return;
+      hoveredViewerNodeId = nextHoveredNodeId;
+      applyRowInteractionState();
     };
 
     const updateHoveredListNode = (nextHoveredNodeId: bigint | undefined) => {
@@ -678,6 +707,7 @@ export class SkeletonTab extends Tab {
       const entry = document.createElement("div");
       entry.className = "neuroglancer-skeleton-tree-entry";
       entry.dataset.selected = String(isSelectedNode(node));
+      entry.dataset.viewerHovered = String(node.nodeId === hoveredViewerNodeId);
       entry.dataset.listHovered = String(node.nodeId === hoveredListNodeId);
       entry.addEventListener("mouseenter", () => {
         updateHoveredListNode(node.nodeId);
@@ -920,6 +950,7 @@ export class SkeletonTab extends Tab {
     };
 
     const refreshNodes = () => {
+      const skeletonLayer = layer.spatiallyIndexedSkeletonLayer.value;
       const selectedSegmentId = getSelectedSegmentId();
       const cachedSelectedSegmentNodes =
         selectedSegmentId === undefined
@@ -947,6 +978,14 @@ export class SkeletonTab extends Tab {
       updateDisplay();
 
       const segmentId = activeSegmentId;
+      if (skeletonLayer !== undefined) {
+        const cachedSegmentIds = new Set<bigint>([segmentId]);
+        addVisibleSegmentIds(cachedSegmentIds);
+        for (const retainedSegmentId of layer.skeletonOverlaySegments.getRetainedSegmentIds()) {
+          cachedSegmentIds.add(retainedSegmentId);
+        }
+        skeletonState.evictInactiveSegmentNodes(cachedSegmentIds);
+      }
       applyNodesBySegment(
         new Map<bigint, readonly SkeletonNode[]>([
           [segmentId, cachedSelectedSegmentNodes],
@@ -1033,6 +1072,11 @@ export class SkeletonTab extends Tab {
       }),
     );
     this.registerDisposer(
+      layer.skeletonNodeSelection.hovered.changed.add(() => {
+        updateHoveredViewerNode();
+      }),
+    );
+    this.registerDisposer(
       layer.layersChanged.add(() => {
         refreshNodes();
       }),
@@ -1073,6 +1117,7 @@ export class SkeletonTab extends Tab {
     );
     updateGateStatus();
     refreshNodes();
+    updateHoveredViewerNode();
   }
 }
 

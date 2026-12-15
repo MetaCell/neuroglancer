@@ -19,21 +19,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyInvalidCoordinateSpace } from "#src/coordinate_transform.js";
 import type {
   LayerSelectedValues,
+  MouseSelectionState,
   UserLayer,
   UserLayerSelectionState,
 } from "#src/layer/index.js";
 import { TrackableDataSelectionState } from "#src/layer/index.js";
+import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import {
   getSegmentIdFromLayerSelectionValue,
+  SkeletonHoverState,
   SkeletonNodeSelection,
 } from "#src/layer/segmentation/skeleton_node_selection.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   SkeletonNavigation,
   type SkeletonNodeAccess,
 } from "#src/skeleton/navigation.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { StatusMessage } from "#src/status.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { NullarySignal } from "#src/util/signal.js";
@@ -53,6 +58,84 @@ describe("segment selection", () => {
         value: new Uint64MapEntry(7n, 3n),
       }),
     ).toBe(7n);
+  });
+
+  it("extracts the hovered node id only for matching render layers", () => {
+    // Create mock state, layers, and signal handlers
+    const renderLayerA = {};
+    const renderLayerB = {};
+    const layer = { renderLayers: [renderLayerA] };
+    let mouseState: {
+      active: boolean;
+      pickedRenderLayer: unknown;
+      pickedSpatialSkeleton?: { nodeId?: unknown; segmentId?: unknown };
+    } = {
+      active: false,
+      pickedRenderLayer: null,
+      pickedSpatialSkeleton: undefined,
+    };
+    const handlers: Array<() => void> = [];
+    const layerSelectedValues = {
+      changed: {
+        add: (cb: () => void) => {
+          handlers.push(cb);
+          return () => true as boolean;
+        },
+      },
+      get mouseState() {
+        return mouseState;
+      },
+    };
+    const hoverState = new SkeletonHoverState();
+    hoverState.bindTo(
+      layerSelectedValues as LayerSelectedValues,
+      layer as SegmentationUserLayer,
+    );
+    const trigger = () => handlers.forEach((h) => h());
+
+    // A node id alone is not a usable hover: consumers derive the outline colour from the hovered
+    // segment, so both ids have to resolve before a hover is reported.
+    mouseState = {
+      active: true,
+      pickedRenderLayer: renderLayerA,
+      pickedSpatialSkeleton: { nodeId: 31n },
+    };
+    trigger();
+    expect(hoverState.value).toBeUndefined();
+
+    mouseState = {
+      active: true,
+      pickedRenderLayer: renderLayerA,
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 7n },
+    };
+    trigger();
+    expect(hoverState.value).toEqual({ nodeId: 31n, segmentId: 7n });
+
+    mouseState = {
+      active: true,
+      pickedRenderLayer: renderLayerB,
+      pickedSpatialSkeleton: { nodeId: 31n },
+    };
+    trigger();
+    expect(hoverState.value).toBeUndefined();
+
+    mouseState = {
+      active: false,
+      pickedRenderLayer: renderLayerA,
+      pickedSpatialSkeleton: { nodeId: 31n },
+    };
+    trigger();
+    expect(hoverState.value).toBeUndefined();
+
+    mouseState = {
+      active: true,
+      pickedRenderLayer: renderLayerA,
+      pickedSpatialSkeleton: { nodeId: 0n },
+    };
+    trigger();
+    expect(hoverState.value).toBeUndefined();
+
+    hoverState.dispose();
   });
 });
 
@@ -109,9 +192,15 @@ function makeSelectionHarness(
       },
     },
   );
+  const spatiallyIndexedSkeletonLayer = new WatchableValue({
+    getNode: (nodeId: bigint) =>
+      loadedNodes.find((node) => node.nodeId === nodeId),
+  } as unknown as SpatiallyIndexedSkeletonLayer);
   const selection = new SkeletonNodeSelection({
     layer,
     skeletonNodeAccess,
+    spatiallyIndexedSkeletonLayer,
+    spatialSkeletonEditSession: new SpatialSkeletonEditSession(),
   });
   const readLayerEntry = () =>
     selectionState.value?.layers.find((entry) => entry.layer === layer)
@@ -127,6 +216,25 @@ function makeSelectionHarness(
 describe("SkeletonNodeSelection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("selecting a node shows it in the Selection panel with its skeleton and position", () => {
+    const { selection, selectionState, readLayerEntry } = makeSelectionHarness({
+      loadedNodes: [
+        { nodeId: 5n, segmentId: 1n, position: new Float32Array([4, 5, 6]) },
+      ],
+    });
+
+    selection.select(5n, true);
+
+    expect(readLayerEntry()).toMatchObject({ nodeId: 5n, value: 1n });
+    expect(selectionState.pin.value).toBe(true);
+    expect(selectionState.value?.position).toEqual(new Float32Array([4, 5, 6]));
+    expect(selection.selected.value).toEqual({
+      nodeId: 5n,
+      segmentId: 1n,
+      position: new Float32Array([4, 5, 6]),
+    });
   });
 
   it("selecting a node that is not loaded keeps the last known position for the same node", () => {
@@ -172,7 +280,7 @@ describe("SkeletonNodeSelection", () => {
         },
       ],
     });
-    selection.select(2n, true, { segmentId: 1n });
+    selection.select(2n, true);
 
     selection.navigate(SkeletonNavigation.PARENT);
 
@@ -222,5 +330,17 @@ describe("SkeletonNodeSelection", () => {
     selection.restoreSelectionState(restoredState, { nodeId: "not-a-node" });
 
     expect(restoredState.nodeId).toBeUndefined();
+  });
+
+  it("picking a node in another layer leaves this layer's selection alone", () => {
+    const { selection } = makeSelectionHarness();
+    const state = { nodeId: undefined, value: undefined };
+
+    selection.captureSelectionState(state, {
+      pickedRenderLayer: {},
+      pickedSpatialSkeleton: { nodeId: 5n, segmentId: 1n },
+    } as unknown as MouseSelectionState);
+
+    expect(state).toEqual({ nodeId: undefined, value: undefined });
   });
 });

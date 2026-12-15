@@ -15,12 +15,53 @@
  */
 
 /**
- * @file Resolves the parent of each skeleton node from edges that have no
- * direction. Lists the nodes of a precomputed chunk with the parents it
- * resolves.
+ * @file Resolves the parent of each skeleton node from edges that point either
+ * way or have no direction. Lists the nodes of a precomputed chunk with the
+ * parents it resolves.
  */
 
-import type { SkeletonEdge, SkeletonNode } from "#src/skeleton/api.js";
+import {
+  SkeletonEdgeDirection,
+  type SkeletonEdge,
+  type SkeletonFragmentNode,
+  type SkeletonNode,
+} from "#src/skeleton/api.js";
+
+function getDirectedParentIndices(
+  segmentId: bigint,
+  nodeIndexById: ReadonlyMap<bigint, number>,
+  edges: readonly SkeletonEdge[],
+  edgeDirection:
+    | SkeletonEdgeDirection.CHILD_TO_PARENT
+    | SkeletonEdgeDirection.PARENT_TO_CHILD,
+): Int32Array {
+  const getNodeIndex = (nodeId: bigint) => {
+    const nodeIndex = nodeIndexById.get(nodeId);
+    if (nodeIndex === undefined) {
+      throw new Error(
+        `Skeleton ${segmentId} has an edge to node ${nodeId}, which no fragment has.`,
+      );
+    }
+    return nodeIndex;
+  };
+  const parentIndexByNode = new Int32Array(nodeIndexById.size).fill(-1);
+  for (const { firstNodeId, secondNodeId } of edges) {
+    const [childNodeId, parentNodeId] =
+      edgeDirection === SkeletonEdgeDirection.CHILD_TO_PARENT
+        ? [firstNodeId, secondNodeId]
+        : [secondNodeId, firstNodeId];
+    const childIndex = getNodeIndex(childNodeId);
+    const parentIndex = getNodeIndex(parentNodeId);
+    const existingParentIndex = parentIndexByNode[childIndex];
+    if (existingParentIndex !== -1 && existingParentIndex !== parentIndex) {
+      throw new Error(
+        `Skeleton ${segmentId} gives node ${childNodeId} two parents.`,
+      );
+    }
+    parentIndexByNode[childIndex] = parentIndex;
+  }
+  return parentIndexByNode;
+}
 
 export interface InferredSkeletonTopology {
   // -1 for the root of each connected part.
@@ -169,6 +210,49 @@ export function inferSkeletonTopology(
   const parentIndexByNode = chooseParents(neighborLists, distanceByNode);
   const loopEdgeIndices = getLoopEdges(neighborLists, parentIndexByNode);
   return { parentIndexByNode, loopEdgeIndices };
+}
+
+function getKnownEndpointIndices(
+  nodeIndexById: ReadonlyMap<bigint, number>,
+  edges: readonly SkeletonEdge[],
+): number[] {
+  const endpointIndices: number[] = [];
+  for (const { firstNodeId, secondNodeId } of edges) {
+    const firstIndex = nodeIndexById.get(firstNodeId);
+    const secondIndex = nodeIndexById.get(secondNodeId);
+    if (firstIndex === undefined || secondIndex === undefined) continue;
+    endpointIndices.push(firstIndex, secondIndex);
+  }
+  return endpointIndices;
+}
+
+export function resolveSkeletonParents(
+  segmentId: bigint,
+  nodes: readonly SkeletonFragmentNode[],
+  edges: readonly SkeletonEdge[],
+  edgeDirection: SkeletonEdgeDirection,
+): SkeletonNode[] {
+  const nodeIndexById = new Map<bigint, number>();
+  nodes.forEach((node, nodeIndex) => nodeIndexById.set(node.nodeId, nodeIndex));
+  const parentIndexByNode =
+    edgeDirection === SkeletonEdgeDirection.UNDIRECTED
+      ? inferSkeletonTopology(
+          nodes.length,
+          getKnownEndpointIndices(nodeIndexById, edges),
+        ).parentIndexByNode
+      : getDirectedParentIndices(
+          segmentId,
+          nodeIndexById,
+          edges,
+          edgeDirection,
+        );
+  return nodes.map((node, nodeIndex) => {
+    const parentIndex = parentIndexByNode[nodeIndex];
+    return {
+      ...node,
+      parentNodeId: parentIndex === -1 ? undefined : nodes[parentIndex].nodeId,
+    };
+  });
 }
 
 export interface SkeletonChunkNodes {
