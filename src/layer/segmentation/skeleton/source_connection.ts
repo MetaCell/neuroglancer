@@ -14,20 +14,39 @@
  * limitations under the License.
  */
 
+import type { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
+import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
 export interface SkeletonSourceConnectionOptions {
+  readonly spatialSkeletonEditSession: SpatialSkeletonEditSession;
+  readonly overlaySegments: SkeletonOverlaySegments;
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
   readonly getSkeletonSourceCount: () => number;
+  readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
+    SpatiallyIndexedSkeletonLayer | undefined
+  >;
 }
 
 export class SkeletonSourceConnection extends RefCounted {
+  private activeSource: MultiscaleSpatiallyIndexedSkeletonSource | undefined;
+
   constructor(private readonly options: SkeletonSourceConnectionOptions) {
     super();
+  }
+
+  get spatialSkeletonEditSession() {
+    return this.options.spatialSkeletonEditSession;
+  }
+
+  getSpatiallyIndexedSkeletonLayer() {
+    return this.options.spatiallyIndexedSkeletonLayer.value;
   }
 
   getInspectionDisabledReason(): string | undefined {
@@ -36,5 +55,16 @@ export class SkeletonSourceConnection extends RefCounted {
     return sourceCount > 1
       ? `Skeleton nodes cannot be listed because this layer has ${sourceCount} skeleton sources. Keep only one enabled in the Source tab.`
       : "This layer has no loaded skeleton source.";
+  }
+
+  sourceChanged(
+    source: MultiscaleSpatiallyIndexedSkeletonSource | undefined,
+  ): void {
+    const previousSource = this.activeSource;
+    this.activeSource = source;
+    if (previousSource !== undefined && previousSource !== source) {
+      this.spatialSkeletonEditSession.clearRuntimeState();
+      this.options.overlaySegments.clear();
+    }
   }
 }

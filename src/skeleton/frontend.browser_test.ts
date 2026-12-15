@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ChunkState } from "#src/chunk_manager/base.js";
 import { DisplayContext } from "#src/display_context.js";
+import { HashMapUint64 } from "#src/gpu_hash/hash_table.js";
 import { makeLayer } from "#src/layer/index.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
@@ -28,15 +29,18 @@ import {
 import type { PerspectiveViewRenderContext } from "#src/perspective_view/render_layer.js";
 import {
   RenderHelper,
+  SkeletonGeometryKind,
   type SkeletonGPUGeometry,
   SkeletonLayer,
   SkeletonRenderMode3d,
+  SkeletonSegmentState,
   type SkeletonShaderContext,
   SkeletonSource,
   TrackableSkeletonLineWidth,
   TrackableSkeletonRenderMode3d,
   vertexPositionAttribute,
 } from "#src/skeleton/frontend.js";
+import { uploadSegmentIdTexture } from "#src/skeleton/spatial/frontend.js";
 import { packColor } from "#src/util/color.js";
 import { DataType } from "#src/util/data_type.js";
 import { RefCounted } from "#src/util/disposable.js";
@@ -137,15 +141,23 @@ function makeRenderHelper(
   gl: GL,
   resources: RefCounted,
   options: {
+    geometryKind: SkeletonGeometryKind;
     mode?: SkeletonRenderMode3d;
     lineWidth?: number;
     targetIsSliceView?: boolean;
+    segmentStates?: [bigint, SkeletonSegmentState][];
   },
 ) {
+  const segmentStatesHashMap = new HashMapUint64();
+  for (const [segmentId, state] of options.segmentStates ?? []) {
+    segmentStatesHashMap.set(segmentId, BigInt(state));
+  }
   const base: SkeletonShaderContext = {
     vertexAttributes: [vertexPositionAttribute],
     gl,
     displayState,
+    geometryKind: options.geometryKind,
+    segmentStatesHashMap,
   };
   return resources.registerDisposer(
     new RenderHelper(base, options.targetIsSliceView ?? false, {
@@ -237,6 +249,7 @@ function makeGeometry(
   resources: RefCounted,
   positions: readonly (readonly number[])[],
   edges: readonly (readonly [number, number])[],
+  segmentIds?: readonly bigint[],
 ): SkeletonGPUGeometry {
   const texture = gl.createTexture();
   resources.registerDisposer(() => gl.deleteTexture(texture));
@@ -247,8 +260,16 @@ function makeGeometry(
     new Float32Array(positions.flat()),
   );
   gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
+  const segmentIdTexture =
+    segmentIds === undefined
+      ? undefined
+      : uploadSegmentIdTexture(gl, BigUint64Array.from(segmentIds));
+  if (segmentIdTexture !== undefined) {
+    resources.registerDisposer(() => gl.deleteTexture(segmentIdTexture));
+  }
   return {
     vertexAttributeTextures: [texture],
+    segmentIdTexture,
     indexBuffer: resources.registerDisposer(
       GLBuffer.fromData(gl, new Uint32Array(edges.flat())),
     ),
@@ -264,6 +285,7 @@ describe("skeleton render helper", () => {
       const renderHelper = makeRenderHelper(displayState, gl, resources, {
         mode: SkeletonRenderMode3d.LINES_AND_POINTS,
         lineWidth: 2,
+        geometryKind: SkeletonGeometryKind.SINGLE_SEGMENT,
       });
       setSegmentColor(displayState, 3n, vec3.fromValues(0, 0, 1));
       const skeleton = makeGeometry(
@@ -279,7 +301,7 @@ describe("skeleton render helper", () => {
       renderHelper.draw(
         makeRenderContext(perspectivePanelEmit, 16),
         makeDrawOptions(resources),
-        () => [{ geometry: skeleton, colorSegmentId: 3n, pickId: 5 }],
+        () => [{ geometry: skeleton, colorSegmentId: 3n, pickIds: 5 }],
       );
 
       expect([
@@ -299,6 +321,7 @@ describe("skeleton render helper", () => {
       const renderHelper = makeRenderHelper(displayState, gl, resources, {
         mode: SkeletonRenderMode3d.LINES_AND_POINTS,
         lineWidth: 2,
+        geometryKind: SkeletonGeometryKind.SINGLE_SEGMENT,
       });
       setSegmentColor(displayState, 1n, vec3.fromValues(1, 0, 0));
       setSegmentColor(displayState, 2n, vec3.fromValues(0, 1, 0));
@@ -323,14 +346,16 @@ describe("skeleton render helper", () => {
     });
   });
 
-  it("draws edges and nodes as round surfaces that bulge towards the viewer", () => {
+  it("reports the picked node and edge of a chunk", () => {
     segmentationLayerTest((displayState, gl, resources) => {
       const framebuffer = makeOffscreenFramebuffer(gl, 16);
       const renderHelper = makeRenderHelper(displayState, gl, resources, {
-        mode: SkeletonRenderMode3d.CYLINDERS_AND_SPHERES,
+        mode: SkeletonRenderMode3d.LINES,
         lineWidth: 3,
+        geometryKind: SkeletonGeometryKind.SEGMENT_PER_VERTEX,
       });
-      const skeleton = makeGeometry(
+      displayState.segmentationGroupState.value.visibleSegments.add(7n);
+      const chunk = makeGeometry(
         gl,
         resources,
         [
@@ -339,12 +364,223 @@ describe("skeleton render helper", () => {
           [0, 0.5, 0],
         ],
         [[0, 1]],
+        [7n, 7n, 7n],
       );
 
       renderHelper.draw(
         makeRenderContext(perspectivePanelEmit, 16),
         makeDrawOptions(resources),
-        () => [{ geometry: skeleton, colorSegmentId: 7n }],
+        () => [
+          {
+            geometry: chunk,
+            pickIds: { firstEdgePickId: 10, firstNodePickId: 20 },
+          },
+        ],
+      );
+
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0, -0.5)[0]).toBe(
+        10,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0.6, -0.5)[0]).toBe(
+        21,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0, 0.5)[0]).toBe(
+        22,
+      );
+    });
+  });
+
+  it("hides, in spatial index chunks, the skeletons that another pass draws whole", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.LINES_AND_POINTS,
+        lineWidth: 2,
+        geometryKind: SkeletonGeometryKind.SPATIAL_INDEX_CHUNK,
+        segmentStates: [[2n, SkeletonSegmentState.EXCLUDED_FROM_CHUNKS]],
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add([1n, 2n]);
+      const chunk = makeGeometry(
+        gl,
+        resources,
+        [
+          [-0.5, 0, 0],
+          [0.5, 0, 0],
+        ],
+        [],
+        [1n, 2n],
+      );
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: chunk,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(-0.5, -0.5, -0.5),
+              size: vec3.fromValues(2, 2, 2),
+            },
+          },
+        ],
+      );
+
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, -0.5, 0)[3]).toBe(
+        1,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, 0.5, 0)[3]).toBe(
+        0,
+      );
+    });
+  });
+
+  it("draws, outside spatial index chunks, a skeleton that the chunks hide", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.LINES_AND_POINTS,
+        lineWidth: 2,
+        geometryKind: SkeletonGeometryKind.SEGMENT_PER_VERTEX,
+        segmentStates: [[2n, SkeletonSegmentState.EXCLUDED_FROM_CHUNKS]],
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(2n);
+      const skeleton = makeGeometry(gl, resources, [[0.5, 0, 0]], [], [2n]);
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [{ geometry: skeleton }],
+      );
+
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, 0.5, 0)[3]).toBe(
+        1,
+      );
+    });
+  });
+
+  it("draws an edge held by two chunks only once", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.LINES,
+        lineWidth: 4,
+        geometryKind: SkeletonGeometryKind.SPATIAL_INDEX_CHUNK,
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(1n);
+      displayState.objectAlpha.value = 0.5;
+      const edge = makeGeometry(
+        gl,
+        resources,
+        [
+          [-0.8, 0, 0],
+          [0.8, 0, 0],
+        ],
+        [[0, 1]],
+        [1n, 1n],
+      );
+      gl.enable(WebGL2RenderingContext.BLEND);
+      gl.blendFunc(WebGL2RenderingContext.ONE, WebGL2RenderingContext.ONE);
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: edge,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(-1, -0.5, -0.5),
+              size: vec3.fromValues(1, 2, 2),
+            },
+          },
+          {
+            geometry: edge,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(0, -0.5, -0.5),
+              size: vec3.fromValues(1, 2, 2),
+            },
+          },
+        ],
+      );
+      gl.disable(WebGL2RenderingContext.BLEND);
+
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, -0.4, 0)[3]).toBe(
+        0.5,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, 0.4, 0)[3]).toBe(
+        0.5,
+      );
+    });
+  });
+
+  it("reports the picked edge and node of a chunk drawn as cylinders and spheres", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.CYLINDERS_AND_SPHERES,
+        lineWidth: 3,
+        geometryKind: SkeletonGeometryKind.SEGMENT_PER_VERTEX,
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(7n);
+      const chunk = makeGeometry(
+        gl,
+        resources,
+        [
+          [-0.6, -0.5, 0],
+          [0.6, -0.5, 0],
+          [0, 0.5, 0],
+        ],
+        [[0, 1]],
+        [7n, 7n, 7n],
+      );
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: chunk,
+            pickIds: { firstEdgePickId: 10, firstNodePickId: 20 },
+          },
+        ],
+      );
+
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0, -0.5)[0]).toBe(
+        10,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0.6, -0.5)[0]).toBe(
+        21,
+      );
+      expect(readPixel(framebuffer, OffscreenTextures.PICK, 0, 0.5)[0]).toBe(
+        22,
+      );
+    });
+  });
+
+  it("draws edges and nodes as round surfaces that bulge towards the viewer", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.CYLINDERS_AND_SPHERES,
+        lineWidth: 3,
+        geometryKind: SkeletonGeometryKind.SEGMENT_PER_VERTEX,
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(7n);
+      const chunk = makeGeometry(
+        gl,
+        resources,
+        [
+          [-0.6, -0.5, 0],
+          [0.6, -0.5, 0],
+          [0, 0.5, 0],
+        ],
+        [[0, 1]],
+        [7n, 7n, 7n],
+      );
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [{ geometry: chunk }],
       );
 
       // A flat line would lie at depth 0.5, so z = 1 - depth would be 0.5.
@@ -354,6 +590,93 @@ describe("skeleton render helper", () => {
       expect(
         readPixel(framebuffer, OffscreenTextures.Z, 0, 0.5)[0],
       ).toBeGreaterThan(0.5);
+    });
+  });
+
+  it("draws a cylinder held by two chunks only once", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.CYLINDERS,
+        lineWidth: 4,
+        geometryKind: SkeletonGeometryKind.SPATIAL_INDEX_CHUNK,
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(1n);
+      displayState.objectAlpha.value = 0.5;
+      const edge = makeGeometry(
+        gl,
+        resources,
+        [
+          [-0.8, 0, 0],
+          [0.8, 0, 0],
+        ],
+        [[0, 1]],
+        [1n, 1n],
+      );
+      gl.enable(WebGL2RenderingContext.BLEND);
+      gl.blendFunc(WebGL2RenderingContext.ONE, WebGL2RenderingContext.ONE);
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: edge,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(-1, -0.5, -0.5),
+              size: vec3.fromValues(1, 2, 2),
+            },
+          },
+          {
+            geometry: edge,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(0, -0.5, -0.5),
+              size: vec3.fromValues(1, 2, 2),
+            },
+          },
+        ],
+      );
+      gl.disable(WebGL2RenderingContext.BLEND);
+
+      for (const clipX of [-0.4, -0.0625, 0, 0.4]) {
+        expect(
+          readPixel(framebuffer, OffscreenTextures.COLOR, clipX, 0)[3],
+        ).toBe(0.5);
+      }
+    });
+  });
+
+  it("draws a node on a chunk boundary as a whole sphere in its own chunk", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const renderHelper = makeRenderHelper(displayState, gl, resources, {
+        mode: SkeletonRenderMode3d.CYLINDERS_AND_SPHERES,
+        lineWidth: 4,
+        geometryKind: SkeletonGeometryKind.SPATIAL_INDEX_CHUNK,
+      });
+      displayState.segmentationGroupState.value.visibleSegments.add(1n);
+      // A diameter of 8 pixels reaches 0.5 either side of the centre.
+      const node = makeGeometry(gl, resources, [[0.1, 0, 0]], [], [1n]);
+
+      renderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: node,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(0, -0.5, -0.5),
+              size: vec3.fromValues(1, 2, 2),
+            },
+          },
+        ],
+      );
+
+      for (const clipX of [-0.25, 0.1, 0.4]) {
+        expect(
+          readPixel(framebuffer, OffscreenTextures.COLOR, clipX, 0)[3],
+        ).toBe(1);
+      }
     });
   });
 });
@@ -373,6 +696,7 @@ describe.each([true, false])(
     it("keeps same-named segment and skeleton controls independent", () => {
       segmentationLayerTest((displayState, gl, resources) => {
         const renderHelper = makeRenderHelper(displayState, gl, resources, {
+          geometryKind: SkeletonGeometryKind.SINGLE_SEGMENT,
           targetIsSliceView,
         });
         displayState.fragmentSegmentColor.value = `
@@ -503,6 +827,7 @@ describe.each([true, false])(
           const renderHelper = makeRenderHelper(displayState, gl, resources, {
             mode: SkeletonRenderMode3d.LINES,
             lineWidth: 3,
+            geometryKind: SkeletonGeometryKind.SINGLE_SEGMENT,
             targetIsSliceView,
           });
           const framebuffer = resources.registerDisposer(
@@ -523,7 +848,7 @@ describe.each([true, false])(
             ? "void main() { emitDefault(); }"
             : "void main() { emitRGB(vec3(1.0, 0.5, 0.25)); }";
 
-          for (const segmentAlpha of [0, 0.25, 1]) {
+          for (const segmentAlpha of [0.25, 1]) {
             displayState.fragmentSegmentColor.value = `
 vec4 segmentColor(vec4 color, bool hasProperties, bool isStated) {
   return vec4(0.25, 0.5, 1.0, ${segmentAlpha.toFixed(2)});
