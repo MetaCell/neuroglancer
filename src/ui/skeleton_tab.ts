@@ -28,7 +28,10 @@ import svg_origin from "ikonate/icons/origin.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import { getSegmentIdFromLayerSelectionValue } from "#src/layer/segmentation/skeleton_node_selection.js";
-import { getSegmentEquivalences } from "#src/segmentation_display_state/base.js";
+import {
+  getSegmentEquivalences,
+  getVisibleSegments,
+} from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
@@ -172,6 +175,7 @@ export class SkeletonTab extends Tab {
     let loadedNodeSummarySuffix = "";
     let hoveredListNodeId: bigint | undefined;
     const listIndexByNodeId = new Map<bigint, number>();
+    const skeletonState = layer.spatialSkeletonEditSession;
     const segmentColorScratch = new Float32Array(4);
 
     const getSkeletonTransform = () => {
@@ -324,6 +328,17 @@ export class SkeletonTab extends Tab {
           (entry) => entry.layer === layer,
         )?.state;
       return getSegmentIdFromLayerSelectionValue(layerSelectionState);
+    };
+
+    const addVisibleSegmentIds = (segmentIds: Set<bigint>) => {
+      const visibleSegments = getVisibleSegments(
+        layer.displayState.segmentationGroupState.value,
+      );
+      for (const segmentId of visibleSegments.keys()) {
+        if (segmentId !== 0n) {
+          segmentIds.add(segmentId);
+        }
+      }
     };
 
     const cancelScrollRetry = () => {
@@ -896,6 +911,7 @@ export class SkeletonTab extends Tab {
     };
 
     const refreshNodes = () => {
+      const skeletonLayer = layer.spatiallyIndexedSkeletonLayer.value;
       const selectedSegmentId = getSelectedSegmentId();
       const cachedSelectedSegmentNodes =
         selectedSegmentId === undefined
@@ -923,6 +939,14 @@ export class SkeletonTab extends Tab {
       updateDisplay();
 
       const segmentId = activeSegmentId;
+      if (skeletonLayer !== undefined) {
+        const cachedSegmentIds = new Set<bigint>([segmentId]);
+        addVisibleSegmentIds(cachedSegmentIds);
+        for (const retainedSegmentId of layer.skeletonOverlaySegments.getRetainedSegmentIds()) {
+          cachedSegmentIds.add(retainedSegmentId);
+        }
+        skeletonState.evictInactiveSegmentNodes(cachedSegmentIds);
+      }
       applyNodesBySegment(
         new Map<bigint, readonly SkeletonNode[]>([
           [segmentId, cachedSelectedSegmentNodes],

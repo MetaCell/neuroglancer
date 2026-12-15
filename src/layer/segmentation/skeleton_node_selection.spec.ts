@@ -30,10 +30,12 @@ import {
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   SkeletonNavigation,
   type SkeletonNodeAccess,
 } from "#src/skeleton/navigation.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { StatusMessage } from "#src/status.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { NullarySignal } from "#src/util/signal.js";
@@ -101,9 +103,15 @@ function makeSelectionHarness(
       },
     },
   );
+  const spatiallyIndexedSkeletonLayer = new WatchableValue({
+    getNode: (nodeId: bigint) =>
+      loadedNodes.find((node) => node.nodeId === nodeId),
+  } as unknown as SpatiallyIndexedSkeletonLayer);
   const selection = new SkeletonNodeSelection({
     layer,
     skeletonNodeAccess,
+    spatiallyIndexedSkeletonLayer,
+    spatialSkeletonEditSession: new SpatialSkeletonEditSession(),
   });
   const readLayerEntry = () =>
     selectionState.value?.layers.find((entry) => entry.layer === layer)
@@ -119,6 +127,25 @@ function makeSelectionHarness(
 describe("SkeletonNodeSelection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("selecting a node shows it in the Selection panel with its skeleton and position", () => {
+    const { selection, selectionState, readLayerEntry } = makeSelectionHarness({
+      loadedNodes: [
+        { nodeId: 5n, segmentId: 1n, position: new Float32Array([4, 5, 6]) },
+      ],
+    });
+
+    selection.select(5n, true);
+
+    expect(readLayerEntry()).toMatchObject({ nodeId: 5n, value: 1n });
+    expect(selectionState.pin.value).toBe(true);
+    expect(selectionState.value?.position).toEqual(new Float32Array([4, 5, 6]));
+    expect(selection.selected.value).toEqual({
+      nodeId: 5n,
+      segmentId: 1n,
+      position: new Float32Array([4, 5, 6]),
+    });
   });
 
   it("selecting a node that is not loaded keeps the last known position for the same node", () => {
@@ -164,7 +191,7 @@ describe("SkeletonNodeSelection", () => {
         },
       ],
     });
-    selection.select(2n, true, { segmentId: 1n });
+    selection.select(2n, true);
 
     selection.navigate(SkeletonNavigation.PARENT);
 
