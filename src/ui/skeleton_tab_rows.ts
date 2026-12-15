@@ -1,0 +1,261 @@
+/**
+ * @license
+ * Copyright 2026 Google Inc.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * @file Derives the rows, counts and messages of the Skeleton tab without the DOM.
+ */
+
+import type { SkeletonNode } from "#src/skeleton/api.js";
+import {
+  getFlatListNodeIds,
+  type SkeletonNavigationGraph,
+} from "#src/skeleton/navigation.js";
+import {
+  isSkeletonNodeTrueEnd,
+  classifySkeletonDisplayNodeType as classifyNodeType,
+  matchesSkeletonNodeFilter,
+  SkeletonDisplayNodeType,
+  SkeletonNodeFilterType,
+} from "#src/skeleton/node_attributes.js";
+
+type SkeletonNodeType = SkeletonDisplayNodeType;
+
+function nodeMatchesFilter(
+  node: SkeletonNode,
+  filterText: string,
+  description: string | undefined,
+) {
+  if (filterText.length === 0) return true;
+  if (String(node.nodeId).includes(filterText)) return true;
+  return description?.toLowerCase().includes(filterText) ?? false;
+}
+
+export interface SkeletonNodeRow {
+  node: SkeletonNode;
+  type: SkeletonNodeType;
+  isLeaf: boolean;
+  loopNeighbors: readonly SkeletonNode[];
+}
+
+export interface SkeletonSegmentRows {
+  segmentId: bigint;
+  totalNodeCount: number;
+  matchedNodeCount: number;
+  displayedNodeCount: number;
+  branchCount: number;
+  connectedPartCount: number;
+  rows: readonly SkeletonNodeRow[];
+}
+
+interface NodeClassification {
+  node: SkeletonNode;
+  type: SkeletonNodeType;
+  isLeaf: boolean;
+  description: string | undefined;
+}
+
+function getLoopNeighbors(
+  graph: SkeletonNavigationGraph,
+  node: SkeletonNode,
+): readonly SkeletonNode[] {
+  const loopNeighbors: SkeletonNode[] = [];
+  for (const neighborId of graph.loopNeighborIdsByNode.get(node.nodeId) ?? []) {
+    const neighbor = graph.nodeById.get(neighborId);
+    if (neighbor !== undefined) loopNeighbors.push(neighbor);
+  }
+  return loopNeighbors;
+}
+
+export function buildSkeletonSegmentRows(
+  segmentId: bigint,
+  graph: SkeletonNavigationGraph,
+  options: {
+    filterText: string;
+    nodeFilterType: SkeletonNodeFilterType;
+    getNodeDescription: (node: SkeletonNode) => string | undefined;
+  },
+): SkeletonSegmentRows {
+  const { nodeById, childrenByParent } = graph;
+  if (nodeById.size === 0) {
+    return {
+      segmentId,
+      totalNodeCount: 0,
+      matchedNodeCount: 0,
+      displayedNodeCount: 0,
+      branchCount: 0,
+      connectedPartCount: 0,
+      rows: [],
+    };
+  }
+
+  const classificationById = new Map<bigint, NodeClassification>();
+  for (const [nodeId, node] of nodeById) {
+    const children = childrenByParent.get(nodeId) ?? [];
+    const parentInTree =
+      node.parentNodeId !== undefined && nodeById.has(node.parentNodeId);
+    const type = classifyNodeType(node, children.length, parentInTree);
+    const description = options.getNodeDescription(node);
+    classificationById.set(nodeId, {
+      node,
+      type,
+      isLeaf: children.length === 0,
+      description,
+    });
+  }
+
+  const matchesSearchFilter = (nodeId: bigint): boolean => {
+    const info = classificationById.get(nodeId);
+    if (info === undefined) return false;
+    const { node, isLeaf, description } = info;
+    return (
+      matchesSkeletonNodeFilter(options.nodeFilterType, { isLeaf }) &&
+      nodeMatchesFilter(node, options.filterText, description)
+    );
+  };
+
+  const matchedNodeIds = getFlatListNodeIds(graph, {
+    collapseRegularNodesForOrdering: true,
+  }).filter(matchesSearchFilter);
+  const matchedNodeIdSet = new Set<bigint>(matchedNodeIds);
+
+  // Collapsed nodes count too, so branches follow the topology.
+  let branchCount = 0;
+  for (const nodeId of matchedNodeIds) {
+    const node = nodeById.get(nodeId)!;
+    const visibleParent =
+      node.parentNodeId !== undefined &&
+      matchedNodeIdSet.has(node.parentNodeId);
+    if (!visibleParent) {
+      branchCount++;
+    }
+    let visibleChildCount = 0;
+    for (const childNodeId of childrenByParent.get(nodeId) ?? []) {
+      if (matchedNodeIdSet.has(childNodeId)) {
+        visibleChildCount++;
+      }
+    }
+    if (visibleChildCount > 1) {
+      branchCount += visibleChildCount - 1;
+    }
+  }
+
+  // A narrowed view shows every match, including regular chain nodes.
+  const hasActiveFilter =
+    options.filterText.length > 0 ||
+    options.nodeFilterType !== SkeletonNodeFilterType.DEFAULT;
+
+  const isCollapsedFromDisplay = (nodeId: bigint): boolean => {
+    if (hasActiveFilter) return false;
+    const info = classificationById.get(nodeId);
+    if (info === undefined) return true;
+    return (
+      info.type === SkeletonDisplayNodeType.REGULAR &&
+      !isSkeletonNodeTrueEnd(info.node)
+    );
+  };
+
+  const rows: SkeletonNodeRow[] = [];
+  for (const nodeId of matchedNodeIds) {
+    if (isCollapsedFromDisplay(nodeId)) continue;
+    const { node, type, isLeaf } = classificationById.get(nodeId)!;
+    rows.push({
+      node,
+      type,
+      isLeaf,
+      loopNeighbors: getLoopNeighbors(graph, node),
+    });
+  }
+
+  return {
+    segmentId,
+    totalNodeCount: nodeById.size,
+    matchedNodeCount: matchedNodeIds.length,
+    displayedNodeCount: rows.length,
+    branchCount,
+    connectedPartCount: graph.rootNodeIds.length,
+    rows,
+  };
+}
+
+const SKELETON_DETAILS_UNAVAILABLE_LIST_MESSAGE =
+  "To view this skeleton's nodes, show it in Seg, then allow it to finish loading.";
+const PICKABLE_SKELETON_DETAILS_UNAVAILABLE_LIST_MESSAGE =
+  "To view this skeleton's nodes, show it in Seg or double-click one of its nodes, then allow its details to finish loading.";
+
+export type SegmentDisplayState = SkeletonSegmentRows & {
+  segmentLabel: string | undefined;
+};
+
+export type SkeletonListItem =
+  | { kind: "segment"; segmentState: SegmentDisplayState }
+  | { kind: "node"; row: SkeletonNodeRow }
+  | { kind: "empty"; text: string };
+
+export function buildSkeletonVirtualListItems(
+  segmentState: SegmentDisplayState | undefined,
+  emptyText: string,
+) {
+  const items: SkeletonListItem[] = [];
+  const listIndexByNodeId = new Map<bigint, number>();
+  if (segmentState !== undefined && segmentState.displayedNodeCount > 0) {
+    items.push({ kind: "segment", segmentState });
+    for (const row of segmentState.rows) {
+      listIndexByNodeId.set(row.node.nodeId, items.length);
+      items.push({ kind: "node", row });
+    }
+  } else {
+    items.push({ kind: "empty", text: emptyText });
+  }
+  return { items, listIndexByNodeId };
+}
+
+export function getSkeletonEmptyListText(options: {
+  activeSegmentId: bigint | undefined;
+  selectedSegmentDetailsUnavailable: boolean;
+  segmentState: SegmentDisplayState | undefined;
+  filterText: string;
+  nodeFilterType: SkeletonNodeFilterType;
+  hasPickableNodes: boolean;
+}): string {
+  const {
+    activeSegmentId,
+    selectedSegmentDetailsUnavailable,
+    segmentState,
+    filterText,
+    nodeFilterType,
+    hasPickableNodes,
+  } = options;
+  if (activeSegmentId === undefined) {
+    if (selectedSegmentDetailsUnavailable) {
+      return hasPickableNodes
+        ? PICKABLE_SKELETON_DETAILS_UNAVAILABLE_LIST_MESSAGE
+        : SKELETON_DETAILS_UNAVAILABLE_LIST_MESSAGE;
+    }
+    return hasPickableNodes
+      ? "Hover over or select a skeleton node to view its skeleton's nodes."
+      : "Select a skeleton to view its nodes.";
+  }
+  if (
+    segmentState === undefined ||
+    segmentState.totalNodeCount === 0 ||
+    (filterText.length === 0 &&
+      (nodeFilterType === SkeletonNodeFilterType.DEFAULT ||
+        nodeFilterType === SkeletonNodeFilterType.NONE))
+  ) {
+    return "No loaded nodes.";
+  }
+  return "No matching nodes.";
+}
