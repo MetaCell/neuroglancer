@@ -23,12 +23,12 @@ import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/in
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import type { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   type SkeletonNavigation,
   SkeletonNavigator,
   type SkeletonNodeAccess,
 } from "#src/skeleton/navigation.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { StatusMessage } from "#src/status.js";
 import {
@@ -97,7 +97,7 @@ export interface SkeletonNodeSelectionOptions {
   readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
     SpatiallyIndexedSkeletonLayer | undefined
   >;
-  readonly spatialSkeletonEditSession: SpatialSkeletonEditSession;
+  readonly skeletonStore: CompleteSkeletonStore;
 }
 
 export class SkeletonNodeSelection extends RefCounted {
@@ -114,15 +114,13 @@ export class SkeletonNodeSelection extends RefCounted {
 
   constructor(private readonly options: SkeletonNodeSelectionOptions) {
     super();
-    const { layer, spatialSkeletonEditSession } = options;
+    const { layer, skeletonStore } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
     const updateSelected = () => this.updateSelected();
     this.registerDisposer(
       layer.manager.root.selectionState.changed.add(updateSelected),
     );
-    this.registerDisposer(
-      spatialSkeletonEditSession.nodeDataVersion.changed.add(updateSelected),
-    );
+    this.registerDisposer(skeletonStore.changed.add(updateSelected));
     updateSelected();
   }
 
@@ -289,7 +287,7 @@ export class SkeletonNodeSelection extends RefCounted {
   private findNode(nodeId: bigint) {
     return (
       this.options.spatiallyIndexedSkeletonLayer.value?.getNode(nodeId) ??
-      this.options.spatialSkeletonEditSession.getCachedNode(nodeId)
+      this.options.skeletonStore.getNode(nodeId)
     );
   }
 

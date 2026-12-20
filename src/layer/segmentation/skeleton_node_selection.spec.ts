@@ -30,11 +30,11 @@ import {
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   SkeletonNavigation,
   type SkeletonNodeAccess,
 } from "#src/skeleton/navigation.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { StatusMessage } from "#src/status.js";
 import { WatchableValue } from "#src/trackable_value.js";
@@ -111,7 +111,7 @@ function makeSelectionHarness(
     layer,
     skeletonNodeAccess,
     spatiallyIndexedSkeletonLayer,
-    spatialSkeletonEditSession: new SpatialSkeletonEditSession(),
+    skeletonStore: new CompleteSkeletonStore(),
   });
   const readLayerEntry = () =>
     selectionState.value?.layers.find((entry) => entry.layer === layer)

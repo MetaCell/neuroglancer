@@ -175,7 +175,7 @@ export class SkeletonTab extends Tab {
     let loadedNodeSummarySuffix = "";
     let hoveredListNodeId: bigint | undefined;
     const listIndexByNodeId = new Map<bigint, number>();
-    const skeletonState = layer.spatialSkeletonEditSession;
+    const skeletonState = layer.skeletonStore;
     const segmentColorScratch = new Float32Array(4);
 
     const getSkeletonTransform = () => {
@@ -945,7 +945,7 @@ export class SkeletonTab extends Tab {
         for (const retainedSegmentId of layer.skeletonOverlaySegments.getRetainedSegmentIds()) {
           cachedSegmentIds.add(retainedSegmentId);
         }
-        skeletonState.evictInactiveSegmentNodes(cachedSegmentIds);
+        skeletonState.evictInactive(cachedSegmentIds);
       }
       applyNodesBySegment(
         new Map<bigint, readonly SkeletonNode[]>([

@@ -14,11 +14,6 @@
  * limitations under the License.
  */
 
-/**
- * @file Runs promise-returning tasks with at most a given number running at
- * once.
- */
-
 interface QueuedTask {
   start: () => void;
   reject: (reason: unknown) => void;
@@ -27,11 +22,9 @@ interface QueuedTask {
 }
 
 /**
- * Limits the number of concurrently running promise-returning tasks.
- *
- * Tasks submitted while under the limit start synchronously; the rest queue
- * in FIFO order and start as running tasks settle. The limit is re-read at
- * each dispatch, so it may change dynamically.
+ * A task under the limit starts synchronously.
+ * The rest start in the order they were queued, as running tasks settle.
+ * The limit is read again before each start.
  */
 export class PromiseConcurrencyLimiter {
   private runningCount = 0;

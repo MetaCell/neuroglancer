@@ -493,7 +493,7 @@ export class UserLayer extends RefCounted {
     const selectionState = (this.selectionState = {} as any);
     this.initializeSelectionState(selectionState);
     this.decrementLoadingCounter();
-    // Layers can be published before initialization, including while sources load.
+    // A layer can join the layer list before it initializes, while its sources load.
     this.layersChanged.dispatch();
   }
 

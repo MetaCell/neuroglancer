@@ -47,7 +47,7 @@ afterEach(() => {
 });
 
 describe("RenderScaleWidget", () => {
-  it("shows 0/0 when projection is inactive without subtracting indicator bars", () => {
+  it("shows 0/0 chunks for an inactive view", () => {
     const histogram = new RenderScaleHistogram();
     const visibility = new WatchableVisibilityPriority(
       Number.POSITIVE_INFINITY,
@@ -67,7 +67,7 @@ describe("RenderScaleWidget", () => {
     expect(target.value).toBe(8);
   });
 
-  it("preserves shared histogram data across hiding and reactivation", () => {
+  it("shows the same chunk counts after the view is hidden and shown again", () => {
     const histogram = new RenderScaleHistogram();
     const visibility = new WatchableVisibilityPriority(
       Number.POSITIVE_INFINITY,

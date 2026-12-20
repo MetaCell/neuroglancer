@@ -224,8 +224,7 @@ export class RenderScaleWidget extends RefCounted {
 
     const { histogram } = this;
     const { value: histogramData, spatialScales } = histogram;
-    // An inactive view has no displayed chunks. Do not clear shared bins while
-    // retaining their indicator count, which would produce a negative total.
+    // Other views share the bins, so an inactive view hides them rather than clearing them.
     const histogramVisible = histogram.visibility.visible;
     const sortedSpatialScales = histogramVisible
       ? Array.from(spatialScales.keys())

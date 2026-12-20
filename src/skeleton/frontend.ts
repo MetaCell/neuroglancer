@@ -165,7 +165,8 @@ export enum SkeletonGeometryKind {
   SINGLE_SEGMENT,
   // Each vertex names its segment.
   SEGMENT_PER_VERTEX,
-  // Each vertex names its segment, and each draw is culled to its chunk bounds.
+  // Each vertex names its segment.
+  // Each draw is culled to its chunk bounds.
   // Segments flagged EXCLUDED_FROM_CHUNKS are hidden.
   SPATIAL_INDEX_CHUNK,
 }
@@ -289,7 +290,7 @@ void emitRGBA(vec4 color) {
 }
 `;
 
-// A raycast silhouette is exact, so it needs no coverage alpha.
+// A raycast silhouette has a sharp edge, so it needs no coverage alpha.
 const glsl_raycastEmitter = `
 void emitRGBA(vec4 color) {
   color.a *= getSegmentAlpha();
@@ -1597,7 +1598,6 @@ export interface SkeletonChunkBase extends SkeletonGPUGeometry {
   source: { attributeTextureFormats: TextureFormat[] };
 }
 
-// Used by both SkeletonChunk and SpatiallyIndexedSkeletonChunk.
 export function uploadSkeletonChunkToGPU(gl: GL, chunk: SkeletonChunkBase) {
   const { attributeTextureFormats } = chunk.source;
   const { vertexAttributes, vertexAttributeOffsets } = chunk;

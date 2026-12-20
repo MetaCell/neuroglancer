@@ -40,7 +40,7 @@ function makeSpatialSkeletonChunk() {
   return chunk;
 }
 
-describe("skeleton/backend spatial chunk memory", () => {
+describe("spatial index chunk memory", () => {
   it("counts every array a spatial skeleton chunk sends to the frontend toward its memory budget", () => {
     const chunk = makeSpatialSkeletonChunk();
     chunk.vertexPositions = Float32Array.of(1, 2, 3, 4, 5, 6);
@@ -80,7 +80,7 @@ function makeChunk() {
   return chunk;
 }
 
-describe("skeleton/backend chunk download", () => {
+describe("spatial index chunk download", () => {
   it("draws an edge to a parent only when the parent is in the same chunk", async () => {
     const source = makeSpatialIndexSource([
       { nodeId: 1n, position: [1, 2, 3], segmentId: 10n },
@@ -113,7 +113,7 @@ describe("skeleton/backend chunk download", () => {
     expect(chunk.indices).toEqual(Uint32Array.of(1, 0, 3, 2));
   });
 
-  it("keeps skeleton and node IDs above 2^32 exact in a downloaded chunk", async () => {
+  it("keeps skeleton and node IDs above 2^32 intact in a downloaded chunk", async () => {
     const source = makeSpatialIndexSource([
       {
         nodeId: 2n ** 53n + 1n,

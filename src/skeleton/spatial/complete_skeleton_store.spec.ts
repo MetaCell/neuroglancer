@@ -23,7 +23,7 @@ import {
   type SkeletonFragmentNode,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 
 function makeWholeSkeletonReads(
   getSkeleton: (
@@ -55,13 +55,13 @@ function makeWholeSkeletonReads(
 }
 
 function getCachedSegmentGenerations(
-  state: SpatialSkeletonEditSession,
+  store: CompleteSkeletonStore,
   segmentIds: Iterable<bigint>,
 ) {
   return new Map(
     [...segmentIds].map((segmentId) => [
       segmentId,
-      state.getCachedSegmentRevision(segmentId),
+      store.getSegmentGeneration(segmentId),
     ]),
   );
 }
@@ -164,10 +164,10 @@ function makeLimiterTestLayer(itemLimit?: number) {
   return { skeletonLayer, getSkeleton, resolvers };
 }
 
-describe("skeleton edit session", () => {
+describe("complete skeleton store", () => {
   describe("cached skeletons", () => {
-    it("a split moves nodes to the new skeleton in one notification, and the caller's arrays cannot change the cache later", () => {
-      const state = new SpatialSkeletonEditSession();
+    it("a split moves nodes to the new skeleton in one notification, and replacing both skeletons moves them back", () => {
+      const store = new CompleteSkeletonStore();
       const originalNodes = [
         {
           nodeId: 1n,
@@ -188,139 +188,136 @@ describe("skeleton edit session", () => {
           parentNodeId: 2n,
         },
       ];
-      state.replaceCachedSegmentSnapshots([[11n, originalNodes] as const], {
-        notify: false,
-      });
-
-      // Replacement clones keep the caller's immutable input independent.
-      (state.getCachedNode(2n)!.position as Float32Array)[0] = 99;
-      expect(originalNodes[1].position).toEqual(new Float32Array([2, 2, 2]));
-
-      const splitRoot = {
-        ...state.getCachedNode(2n)!,
-        segmentId: 999n,
-        position: new Float32Array([2, 2, 2]),
-        parentNodeId: undefined,
-      };
-      const notificationSnapshots: unknown[] = [];
-      state.nodeDataVersion.changed.add(() => {
-        notificationSnapshots.push({
-          originalNodeIds: state
-            .getCachedSegmentNodes(11n)
+      store.replaceSegmentNodes([[11n, originalNodes] as const]);
+      const notifications: unknown[] = [];
+      store.changed.add(() => {
+        notifications.push({
+          originalNodeIds: store
+            .getSegmentNodes(11n)
             ?.map((node) => node.nodeId),
-          splitNodeIds: state
-            .getCachedSegmentNodes(17n)
-            ?.map((node) => node.nodeId),
-          splitRootSegmentId: state.getCachedNode(2n)?.segmentId,
+          splitNodeIds: store.getSegmentNodes(17n)?.map((node) => node.nodeId),
+          splitRootSegmentId: store.getNode(2n)?.segmentId,
         });
       });
 
       expect(
-        state.replaceCachedSegmentSnapshots([
-          [11n, [state.getCachedNode(1n)!]] as const,
+        store.replaceSegmentNodes([
+          [11n, [store.getNode(1n)!]] as const,
           [
             17n,
             [
-              splitRoot,
               {
-                ...state.getCachedNode(3n)!,
+                ...store.getNode(2n)!,
                 segmentId: 999n,
+                parentNodeId: undefined,
               },
+              { ...store.getNode(3n)!, segmentId: 999n },
             ],
           ] as const,
         ]),
       ).toBe(true);
 
-      expect(notificationSnapshots).toEqual([
+      expect(notifications).toEqual([
         {
           originalNodeIds: [1n],
           splitNodeIds: [2n, 3n],
           splitRootSegmentId: 17n,
         },
       ]);
-      expect(state.getCachedNode(3n)).toBe(
-        state.getCachedSegmentNodes(17n)?.[1],
-      );
-      expect(state.getCachedNode(2n)?.segmentId).toBe(17n);
-
-      // Replacement inputs are cloned and cannot mutate the live cache later.
-      splitRoot.position[0] = 123;
-      expect(state.getCachedNode(2n)?.position).toEqual(
-        new Float32Array([2, 2, 2]),
-      );
+      expect(store.getNode(3n)).toBe(store.getSegmentNodes(17n)?.[1]);
 
       expect(
-        state.replaceCachedSegmentSnapshots([
+        store.replaceSegmentNodes([
           [11n, originalNodes] as const,
           [17n, undefined] as const,
         ]),
       ).toBe(true);
-      expect(state.getCachedSegmentNodes(17n)).toBeUndefined();
-      expect(state.getCachedNode(2n)?.segmentId).toBe(11n);
-      expect(state.getCachedNode(2n)?.position).toEqual(
-        new Float32Array([2, 2, 2]),
-      );
+      expect(store.getSegmentNodes(17n)).toBeUndefined();
+      expect(store.getNode(2n)?.segmentId).toBe(11n);
+    });
+
+    it("the cache and the caller never share a node", () => {
+      const store = new CompleteSkeletonStore();
+      const originalNodes = [
+        {
+          nodeId: 1n,
+          segmentId: 11n,
+          position: new Float32Array([1, 1, 1]),
+          parentNodeId: undefined,
+        },
+        {
+          nodeId: 2n,
+          segmentId: 11n,
+          position: new Float32Array([2, 2, 2]),
+          parentNodeId: 1n,
+        },
+        {
+          nodeId: 3n,
+          segmentId: 11n,
+          position: new Float32Array([3, 3, 3]),
+          parentNodeId: 2n,
+        },
+      ];
+      store.replaceSegmentNodes([[11n, originalNodes] as const]);
+
+      (store.getNode(2n)!.position as Float32Array)[0] = 99;
+      expect(originalNodes[1].position).toEqual(new Float32Array([2, 2, 2]));
+
+      const replacementNode = {
+        ...originalNodes[1],
+        position: new Float32Array([5, 5, 5]),
+      };
+      store.replaceSegmentNodes([
+        [11n, [originalNodes[0], replacementNode]] as const,
+      ]);
+      replacementNode.position[0] = 123;
+      expect(store.getNode(2n)?.position).toEqual(new Float32Array([5, 5, 5]));
     });
 
     it("a skeleton known to have no nodes differs from one that is not loaded", () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
 
-      expect(state.getCachedSegmentNodes(21n)).toBeUndefined();
-      expect(
-        state.replaceCachedSegmentSnapshots([[21n, []] as const], {
-          notify: false,
-        }),
-      ).toBe(true);
-      expect(state.getCachedSegmentNodes(21n)).toEqual([]);
+      expect(store.getSegmentNodes(21n)).toBeUndefined();
+      expect(store.replaceSegmentNodes([[21n, []] as const])).toBe(true);
+      expect(store.getSegmentNodes(21n)).toEqual([]);
 
-      expect(
-        state.replaceCachedSegmentSnapshots([[21n, undefined]], {
-          notify: false,
-        }),
-      ).toBe(true);
-      expect(state.getCachedSegmentNodes(21n)).toBeUndefined();
-      expect(
-        state.replaceCachedSegmentSnapshots([[21n, undefined]], {
-          notify: false,
-        }),
-      ).toBe(false);
+      expect(store.replaceSegmentNodes([[21n, undefined]])).toBe(true);
+      expect(store.getSegmentNodes(21n)).toBeUndefined();
+      expect(store.replaceSegmentNodes([[21n, undefined]])).toBe(false);
     });
 
     it("replacing one skeleton does not walk the nodes of other cached skeletons", () => {
-      const state = new SpatialSkeletonEditSession();
-      state.replaceCachedSegmentSnapshots(
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
         [
+          11n,
           [
-            11n,
-            [
-              {
-                nodeId: 1n,
-                segmentId: 11n,
-                position: new Float32Array([1, 1, 1]),
-              },
-            ],
-          ] as const,
+            {
+              nodeId: 1n,
+              segmentId: 11n,
+              position: new Float32Array([1, 1, 1]),
+            },
+          ],
+        ] as const,
+        [
+          13n,
           [
-            13n,
-            [
-              {
-                nodeId: 2n,
-                segmentId: 13n,
-                position: new Float32Array([2, 2, 2]),
-              },
-              {
-                nodeId: 3n,
-                segmentId: 13n,
-                position: new Float32Array([3, 3, 3]),
-                parentNodeId: 2n,
-              },
-            ],
-          ] as const,
-        ],
-        { notify: false },
-      );
-      const unaffectedNodes = state.getCachedSegmentNodes(13n)!;
-      const unaffectedNode = state.getCachedNode(2n);
+            {
+              nodeId: 2n,
+              segmentId: 13n,
+              position: new Float32Array([2, 2, 2]),
+            },
+            {
+              nodeId: 3n,
+              segmentId: 13n,
+              position: new Float32Array([3, 3, 3]),
+              parentNodeId: 2n,
+            },
+          ],
+        ] as const,
+      ]);
+      const unaffectedNodes = store.getSegmentNodes(13n)!;
+      const unaffectedNode = store.getNode(2n);
       const iterateUnaffected = vi.fn((): IterableIterator<SkeletonNode> => {
         throw new Error("unaffected segment was iterated");
       });
@@ -330,7 +327,7 @@ describe("skeleton edit session", () => {
       });
 
       expect(
-        state.replaceCachedSegmentSnapshots([
+        store.replaceSegmentNodes([
           [
             11n,
             [
@@ -345,33 +342,28 @@ describe("skeleton edit session", () => {
       ).toBe(true);
 
       expect(iterateUnaffected).not.toHaveBeenCalled();
-      expect(state.getCachedNode(2n)).toBe(unaffectedNode);
-      expect(state.getCachedNode(3n)?.segmentId).toBe(13n);
-      expect(state.getCachedNode(1n)?.position).toEqual(
-        new Float32Array([4, 5, 6]),
-      );
+      expect(store.getNode(2n)).toBe(unaffectedNode);
+      expect(store.getNode(3n)?.segmentId).toBe(13n);
+      expect(store.getNode(1n)?.position).toEqual(new Float32Array([4, 5, 6]));
     });
 
-    it("a cache replacement based on an outdated skeleton is refused", () => {
-      const state = new SpatialSkeletonEditSession();
-      state.replaceCachedSegmentSnapshots(
+    it("a replacement made against an outdated generation is refused", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
         [
+          11n,
           [
-            11n,
-            [
-              {
-                nodeId: 5n,
-                segmentId: 11n,
-                position: new Float32Array([1, 2, 3]),
-              },
-            ],
-          ] as const,
-        ],
-        { notify: false },
-      );
-      const expectedGenerations = getCachedSegmentGenerations(state, [11n]);
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([1, 2, 3]),
+            },
+          ],
+        ] as const,
+      ]);
+      const expectedGenerations = getCachedSegmentGenerations(store, [11n]);
       expect(
-        state.replaceCachedSegmentSnapshots([
+        store.replaceSegmentNodes([
           [
             11n,
             [
@@ -384,10 +376,10 @@ describe("skeleton edit session", () => {
           ],
         ]),
       ).toBe(true);
-      const previewRevision = state.getCachedSegmentRevision(11n);
+      const currentGeneration = store.getSegmentGeneration(11n);
 
       expect(
-        state.replaceCachedSegmentSnapshots(
+        store.replaceSegmentNodes(
           [
             [
               11n,
@@ -403,41 +395,36 @@ describe("skeleton edit session", () => {
           { expectedGenerations },
         ),
       ).toBe(false);
-      expect(state.getCachedNode(5n)?.position).toEqual(
-        new Float32Array([4, 5, 6]),
-      );
-      expect(state.getCachedSegmentRevision(11n)).toBe(previewRevision);
+      expect(store.getNode(5n)?.position).toEqual(new Float32Array([4, 5, 6]));
+      expect(store.getSegmentGeneration(11n)).toBe(currentGeneration);
     });
 
     it("a source reset forgets loaded skeletons", () => {
-      const state = new SpatialSkeletonEditSession();
-      state.replaceCachedSegmentSnapshots(
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
         [
+          11n,
           [
-            11n,
-            [
-              {
-                nodeId: 5n,
-                segmentId: 11n,
-                position: new Float32Array([1, 2, 3]),
-              },
-            ],
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([1, 2, 3]),
+            },
           ],
         ],
-        { notify: false },
-      );
-      const nodeDataVersion = state.nodeDataVersion.value;
+      ]);
+      const generation = store.changed.count;
 
-      expect(state.clearRuntimeState()).toBe(true);
-      expect(state.getCachedSegmentNodes(11n)).toBeUndefined();
-      expect(state.getCachedNode(5n)).toBeUndefined();
-      expect(state.nodeDataVersion.value).toBe(nodeDataVersion + 1);
+      expect(store.clear()).toBe(true);
+      expect(store.getSegmentNodes(11n)).toBeUndefined();
+      expect(store.getNode(5n)).toBeUndefined();
+      expect(store.changed.count).toBe(generation + 1);
     });
   });
 
   describe("skeleton downloads", () => {
     it("evicting a skeleton cancels its pending download, and a late answer is not cached", async () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
       let receivedSignal: AbortSignal | undefined;
       let resolveFetch: ((nodes: SkeletonNode[]) => void) | undefined;
       const getSkeleton = vi.fn(
@@ -447,8 +434,8 @@ describe("skeleton edit session", () => {
             resolveFetch = resolve;
           }),
       );
-      const pending = state
-        .getFullSegmentNodes(
+      const pending = store
+        .fetchSegmentNodes(
           {
             fragmentSource: {
               ...makeWholeSkeletonReads(getSkeleton),
@@ -460,7 +447,7 @@ describe("skeleton edit session", () => {
       await flushMicrotasks();
 
       expect(receivedSignal?.aborted).toBe(false);
-      expect(state.evictInactiveSegmentNodes([])).toBe(false);
+      expect(store.evictInactive([])).toBe(false);
       expect(receivedSignal?.aborted).toBe(true);
       resolveFetch?.([
         {
@@ -471,8 +458,8 @@ describe("skeleton edit session", () => {
       ]);
       await expect(pending).resolves.toMatchObject({ name: "AbortError" });
       await flushMicrotasks();
-      expect(state.getCachedSegmentNodes(11n)).toBeUndefined();
-      expect(state.getCachedNode(5n)).toBeUndefined();
+      expect(store.getSegmentNodes(11n)).toBeUndefined();
+      expect(store.getNode(5n)).toBeUndefined();
     });
 
     it.each([
@@ -496,7 +483,7 @@ describe("skeleton edit session", () => {
       async (_failure, { failFirstRequest, expectedError }) => {
         vi.useFakeTimers();
         try {
-          const state = new SpatialSkeletonEditSession();
+          const store = new CompleteSkeletonStore();
           const getSkeleton = vi.fn((_segmentId: bigint) =>
             getSkeleton.mock.calls.length === 1
               ? failFirstRequest()
@@ -507,8 +494,8 @@ describe("skeleton edit session", () => {
               ...makeWholeSkeletonReads(getSkeleton),
             },
           } as any;
-          const failed = state
-            .getFullSegmentNodes(skeletonLayer, 11n)
+          const failed = store
+            .fetchSegmentNodes(skeletonLayer, 11n)
             .catch((error: unknown) => error);
 
           await vi.advanceTimersByTimeAsync(120_000);
@@ -516,7 +503,7 @@ describe("skeleton edit session", () => {
           expect(getSkeleton).toHaveBeenCalledTimes(1);
 
           await expect(
-            state.getFullSegmentNodes(skeletonLayer, 11n),
+            store.fetchSegmentNodes(skeletonLayer, 11n),
           ).resolves.toEqual([]);
           expect(getSkeleton).toHaveBeenCalledTimes(2);
         } finally {
@@ -526,7 +513,7 @@ describe("skeleton edit session", () => {
     );
 
     it("a source reset cancels pending skeleton downloads", async () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
       let receivedSignal: AbortSignal | undefined;
       const getSkeleton = vi.fn(
         (_segmentId: bigint, options?: { signal?: AbortSignal }) =>
@@ -540,7 +527,7 @@ describe("skeleton edit session", () => {
           }),
       );
 
-      const pending = state.getFullSegmentNodes(
+      const pending = store.fetchSegmentNodes(
         {
           fragmentSource: {
             ...makeWholeSkeletonReads(getSkeleton),
@@ -551,15 +538,15 @@ describe("skeleton edit session", () => {
       await flushMicrotasks();
 
       expect(receivedSignal?.aborted).toBe(false);
-      expect(state.clearRuntimeState()).toBe(true);
+      expect(store.clear()).toBe(true);
       expect(receivedSignal?.aborted).toBe(true);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-      expect(state.getCachedSegmentNodes(11n)).toBeUndefined();
-      expect(state.getCachedNode(11n)).toBeUndefined();
+      expect(store.getSegmentNodes(11n)).toBeUndefined();
+      expect(store.getNode(11n)).toBeUndefined();
     });
 
     it("replacing a skeleton cancels its pending download and notifies once", async () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
       let receivedSignal: AbortSignal | undefined;
       const getSkeleton = vi.fn(
         (_segmentId: bigint, options?: { signal?: AbortSignal }) =>
@@ -572,7 +559,7 @@ describe("skeleton edit session", () => {
             );
           }),
       );
-      const pending = state.getFullSegmentNodes(
+      const pending = store.fetchSegmentNodes(
         {
           fragmentSource: {
             ...makeWholeSkeletonReads(getSkeleton),
@@ -581,14 +568,14 @@ describe("skeleton edit session", () => {
         11n,
       );
       let notifications = 0;
-      state.nodeDataVersion.changed.add(() => {
+      store.changed.add(() => {
         notifications += 1;
       });
       await flushMicrotasks();
 
       expect(receivedSignal?.aborted).toBe(false);
       expect(
-        state.replaceCachedSegmentSnapshots([
+        store.replaceSegmentNodes([
           [
             11n,
             [
@@ -604,17 +591,15 @@ describe("skeleton edit session", () => {
 
       expect(receivedSignal?.aborted).toBe(true);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-      expect(
-        state.getCachedSegmentNodes(11n)?.map((node) => node.nodeId),
-      ).toEqual([5n]);
-      expect(state.getCachedNode(5n)).toBe(
-        state.getCachedSegmentNodes(11n)?.[0],
-      );
+      expect(store.getSegmentNodes(11n)?.map((node) => node.nodeId)).toEqual([
+        5n,
+      ]);
+      expect(store.getNode(5n)).toBe(store.getSegmentNodes(11n)?.[0]);
       expect(notifications).toBe(1);
     });
 
     it("a finished download caches the skeleton's nodes and notifies once", async () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
       const getSkeleton = vi.fn(async () => [
         {
           nodeId: 5n,
@@ -629,12 +614,12 @@ describe("skeleton edit session", () => {
         },
       } as any;
       let notifications = 0;
-      state.nodeDataVersion.changed.add(() => {
+      store.changed.add(() => {
         notifications += 1;
       });
 
       await expect(
-        state.getFullSegmentNodes(skeletonLayer, 11n),
+        store.fetchSegmentNodes(skeletonLayer, 11n),
       ).resolves.toEqual([
         {
           nodeId: 5n,
@@ -646,7 +631,7 @@ describe("skeleton edit session", () => {
       ]);
 
       expect(notifications).toBe(1);
-      expect(state.getCachedNode(5n)).toEqual({
+      expect(store.getNode(5n)).toEqual({
         nodeId: 5n,
         segmentId: 11n,
         position: new Float32Array([1, 2, 3]),
@@ -661,12 +646,12 @@ describe("skeleton edit session", () => {
     ])(
       "runs at most %i skeleton downloads at once %s",
       async (limit, _condition, itemLimit) => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { skeletonLayer, getSkeleton, resolvers } =
           makeLimiterTestLayer(itemLimit);
 
         const pending = Array.from({ length: limit + 2 }, (_, index) =>
-          state.getFullSegmentNodes(skeletonLayer, BigInt(index + 1)),
+          store.fetchSegmentNodes(skeletonLayer, BigInt(index + 1)),
         );
         await flushMicrotasks();
 
@@ -680,7 +665,7 @@ describe("skeleton edit session", () => {
     it("a download that never answers fails after two minutes, is cancelled, and lets the next download start", async () => {
       vi.useFakeTimers();
       try {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         let timedOutSignal: AbortSignal | undefined;
         const getSkeleton = vi.fn(
           (segmentId: bigint, options: { signal: AbortSignal }) => {
@@ -699,10 +684,10 @@ describe("skeleton edit session", () => {
             },
           },
         } as any;
-        const firstOutcome = state
-          .getFullSegmentNodes(skeletonLayer, 11n)
+        const firstOutcome = store
+          .fetchSegmentNodes(skeletonLayer, 11n)
           .catch((error) => error);
-        const second = state.getFullSegmentNodes(skeletonLayer, 12n);
+        const second = store.fetchSegmentNodes(skeletonLayer, 12n);
         await flushMicrotasks();
 
         expect(getSkeleton).toHaveBeenCalledTimes(1);
@@ -720,15 +705,15 @@ describe("skeleton edit session", () => {
     });
 
     it("a queued download whose skeleton is evicted never starts", async () => {
-      const state = new SpatialSkeletonEditSession();
+      const store = new CompleteSkeletonStore();
       const { skeletonLayer, getSkeleton, resolvers } = makeLimiterTestLayer(1);
 
-      const first = state.getFullSegmentNodes(skeletonLayer, 11n);
-      const queued = state.getFullSegmentNodes(skeletonLayer, 12n);
+      const first = store.fetchSegmentNodes(skeletonLayer, 11n);
+      const queued = store.fetchSegmentNodes(skeletonLayer, 12n);
       await flushMicrotasks();
       expect(getSkeleton).toHaveBeenCalledTimes(1);
 
-      expect(state.evictInactiveSegmentNodes([11n])).toBe(false);
+      expect(store.evictInactive([11n])).toBe(false);
       await expect(queued).rejects.toMatchObject({ name: "AbortError" });
 
       resolvers[0]([]);
@@ -738,7 +723,7 @@ describe("skeleton edit session", () => {
 
     describe("full skeleton read from a manifest", () => {
       it("returns the nodes of every fragment that the manifest lists", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           "0.0.0": {
             nodes: [makeFragmentNode(1n), makeFragmentNode(2n)],
@@ -747,51 +732,51 @@ describe("skeleton edit session", () => {
           "0.0.1": { nodes: [makeFragmentNode(3n)], edges: [makeEdge(3n, 2n)] },
         });
 
-        const nodes = await state.getFullSegmentNodes(layer, 7n);
+        const nodes = await store.fetchSegmentNodes(layer, 7n);
 
         expect(nodes.map((node) => node.nodeId)).toEqual([1n, 2n, 3n]);
         expect(nodes[2].parentNodeId).toBe(2n);
       });
 
       it("fails the whole read when one fragment fails", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           "0.0.0": { nodes: [makeFragmentNode(1n)], edges: [] },
           "0.0.1": new Error("fragment missing"),
         });
 
-        await expect(state.getFullSegmentNodes(layer, 7n)).rejects.toThrow(
+        await expect(store.fetchSegmentNodes(layer, 7n)).rejects.toThrow(
           "fragment missing",
         );
       });
 
       it("does not request the next fragment after one fails", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer, requestedFragmentKeys } = makeFragmentedSkeletonLayer({
           "0.0.0": new Error("fragment missing"),
           "0.0.1": { nodes: [makeFragmentNode(2n)], edges: [] },
         });
 
-        await expect(state.getFullSegmentNodes(layer, 7n)).rejects.toThrow(
+        await expect(store.fetchSegmentNodes(layer, 7n)).rejects.toThrow(
           "fragment missing",
         );
         expect(requestedFragmentKeys).toEqual(["0.0.0"]);
       });
 
       it("requests no fragment once the read is aborted", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const manifestReady = deferred<void>();
         const { layer, requestedFragmentKeys } = makeFragmentedSkeletonLayer(
           { "0.0.0": { nodes: [makeFragmentNode(1n)], edges: [] } },
           { manifestReady: manifestReady.promise },
         );
-        const read = state.getFullSegmentNodes(layer, 7n);
+        const read = store.fetchSegmentNodes(layer, 7n);
         const aborted = expect(read).rejects.toMatchObject({
           name: "AbortError",
         });
         await flushMicrotasks();
 
-        state.clearRuntimeState();
+        store.clear();
         manifestReady.resolve();
         await aborted;
         await flushMicrotasks();
@@ -800,7 +785,7 @@ describe("skeleton edit session", () => {
       });
 
       it("rejects a skeleton that has one node in two fragments", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           "0.0.0": {
             nodes: [makeFragmentNode(1n), makeFragmentNode(2n)],
@@ -812,13 +797,13 @@ describe("skeleton edit session", () => {
           },
         });
 
-        await expect(state.getFullSegmentNodes(layer, 7n)).rejects.toThrow(
+        await expect(store.fetchSegmentNodes(layer, 7n)).rejects.toThrow(
           "Skeleton 7 has node 2 in more than one fragment.",
         );
       });
 
       it("joins a node to a parent that another fragment links to it", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           "0.0.0": { nodes: [makeFragmentNode(3n)], edges: [] },
           "0.0.1": {
@@ -827,13 +812,13 @@ describe("skeleton edit session", () => {
           },
         });
 
-        const nodes = await state.getFullSegmentNodes(layer, 7n);
+        const nodes = await store.fetchSegmentNodes(layer, 7n);
 
         expect(nodes.find((node) => node.nodeId === 3n)?.parentNodeId).toBe(2n);
       });
 
       it("takes the first node of each edge as the parent when the source lists edges parent to child", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer(
           {
             skeleton: {
@@ -844,7 +829,7 @@ describe("skeleton edit session", () => {
           { edgeDirection: SkeletonEdgeDirection.PARENT_TO_CHILD },
         );
 
-        const nodes = await state.getFullSegmentNodes(layer, 7n);
+        const nodes = await store.fetchSegmentNodes(layer, 7n);
 
         expect(nodes.map((node) => [node.nodeId, node.parentNodeId])).toEqual([
           [1n, undefined],
@@ -853,7 +838,7 @@ describe("skeleton edit session", () => {
       });
 
       it("rejects a directed skeleton that gives one node two parents", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           "0.0.0": {
             nodes: [makeFragmentNode(1n), makeFragmentNode(2n)],
@@ -862,13 +847,13 @@ describe("skeleton edit session", () => {
           "0.0.1": { nodes: [makeFragmentNode(3n)], edges: [makeEdge(2n, 3n)] },
         });
 
-        await expect(state.getFullSegmentNodes(layer, 7n)).rejects.toThrow(
+        await expect(store.fetchSegmentNodes(layer, 7n)).rejects.toThrow(
           "Skeleton 7 gives node 2 two parents.",
         );
       });
 
       it("rejects a directed edge to a node that no fragment has", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({
           skeleton: {
             nodes: [makeFragmentNode(2n)],
@@ -876,13 +861,13 @@ describe("skeleton edit session", () => {
           },
         });
 
-        await expect(state.getFullSegmentNodes(layer, 7n)).rejects.toThrow(
+        await expect(store.fetchSegmentNodes(layer, 7n)).rejects.toThrow(
           "Skeleton 7 has an edge to node 1, which no fragment has.",
         );
       });
 
       it("infers parents from the first node of each part when the source's edges have no direction", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer(
           {
             "0.0.0": {
@@ -897,7 +882,7 @@ describe("skeleton edit session", () => {
           { edgeDirection: SkeletonEdgeDirection.UNDIRECTED },
         );
 
-        const nodes = await state.getFullSegmentNodes(layer, 7n);
+        const nodes = await store.fetchSegmentNodes(layer, 7n);
 
         expect(nodes.map((node) => [node.nodeId, node.parentNodeId])).toEqual([
           [1n, undefined],
@@ -908,10 +893,10 @@ describe("skeleton edit session", () => {
       });
 
       it("returns no nodes for a skeleton the source does not have", async () => {
-        const state = new SpatialSkeletonEditSession();
+        const store = new CompleteSkeletonStore();
         const { layer } = makeFragmentedSkeletonLayer({});
 
-        expect(await state.getFullSegmentNodes(layer, 7n)).toEqual([]);
+        expect(await store.fetchSegmentNodes(layer, 7n)).toEqual([]);
       });
     });
   });

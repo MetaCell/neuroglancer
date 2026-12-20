@@ -15,7 +15,7 @@
  */
 
 /**
- * @file Downloads complete skeletons and caches them under revision fences.
+ * @file Downloads and caches one layer's complete skeletons, and gives each a generation.
  */
 
 import type {
@@ -29,11 +29,9 @@ import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skelet
 import { resolveSkeletonParents } from "#src/skeleton/topology.js";
 import { bigintCompare } from "#src/util/bigint.js";
 import { PromiseConcurrencyLimiter } from "#src/util/promise_concurrency_limiter.js";
+import { NullarySignal } from "#src/util/signal.js";
 
-/**
- * A cloneable snapshot of a full cached segment.  `undefined` represents an
- * uncached segment, while an empty array represents a known empty segment.
- */
+/** `undefined` means not cached. `[]` means a skeleton known to have no nodes. */
 export type SpatialSkeletonCachedSegmentNodes =
   | readonly SkeletonNode[]
   | undefined;
@@ -142,38 +140,36 @@ interface SpatialSkeletonCachedSegmentReplacement {
   readonly nodes: readonly SkeletonNode[] | undefined;
 }
 
-/**
- * Full-segment skeleton fetches bypass the chunk queue manager, so they are
- * capped separately at min(this, the concurrentDownloads viewer setting).
- */
+// Complete skeleton downloads bypass the chunk queue, so this caps them alongside its download limit.
 const MAX_CONCURRENT_FULL_SEGMENT_NODE_FETCHES = 8;
 
-/**
- * Full-segment requests do not go through the chunk queue's request timeout.
- * Bound the underlying source request independently so a lost response cannot
- * retain a concurrency slot forever.
- */
+// Without the chunk queue's timeout, a lost response would hold a download slot forever.
 const FULL_SEGMENT_NODE_FETCH_TIMEOUT_MS = 120_000;
 
-/** Stores each finished download whose cache revision is still current. */
-export interface CompleteSkeletonDownloadTarget {
-  publishAuthoritativeReadSnapshots(
-    snapshots: ReadonlyMap<bigint, readonly SkeletonNode[] | undefined>,
-    options: { readonly expectedGenerations: ReadonlyMap<bigint, number> },
-  ): boolean;
+class SkeletonGenerations {
+  private latestGeneration = 0;
+  // Raising the floor makes every earlier generation stale, also for skeletons that are not in the map.
+  private floor = 0;
+  private readonly generationBySegment = new Map<bigint, number>();
+
+  get(segmentId: bigint) {
+    return Math.max(this.floor, this.generationBySegment.get(segmentId) ?? 0);
+  }
+
+  advance(segmentId: bigint) {
+    this.generationBySegment.set(segmentId, ++this.latestGeneration);
+  }
+
+  advanceAll() {
+    this.floor = ++this.latestGeneration;
+    this.generationBySegment.clear();
+  }
 }
 
-export class CompleteSkeletonCache {
-  /** Complete node arrays for the current cached versions of skeletons. */
+export class CompleteSkeletonStore {
+  readonly changed = new NullarySignal();
   private fullSegmentNodeCache = new Map<bigint, SkeletonNode[]>();
-  /**
-   * A monotonic revision fence for each complete segment cache entry.  The
-   * floor represents a global cache invalidation without having to enumerate
-   * every segment id that may have been captured by an outstanding read.
-   */
-  private fullSegmentNodeGenerationClock = 0;
-  private fullSegmentNodeGenerationFloor = 0;
-  private fullSegmentNodeGenerations = new Map<bigint, number>();
+  private readonly generations = new SkeletonGenerations();
   private pendingFullSegmentNodeFetches = new Map<
     bigint,
     {
@@ -195,11 +191,7 @@ export class CompleteSkeletonCache {
   });
   private cachedNodesById = new Map<bigint, SkeletonNode>();
 
-  constructor(
-    private readonly downloadTarget: CompleteSkeletonDownloadTarget,
-  ) {}
-
-  get isEmpty() {
+  private get isEmpty() {
     return (
       this.fullSegmentNodeCache.size === 0 &&
       this.pendingFullSegmentNodeFetches.size === 0 &&
@@ -211,44 +203,45 @@ export class CompleteSkeletonCache {
     return this.fullSegmentNodeCache.get(segmentId);
   }
 
-  /**
-   * Returns the current local revision of a complete cached segment.  The
-   * revision also changes when an uncached segment is explicitly invalidated,
-   * allowing callers to fence asynchronous work without relying on cache
-   * presence alone.
-   */
+  /** Advances when a skeleton changes or is invalidated, whether or not it is cached. */
   getSegmentGeneration(segmentId: bigint) {
     if (segmentId === 0n) {
       throw new RangeError(`Invalid spatial skeleton segment id: ${segmentId}`);
     }
-    return this.getCurrentCachedSegmentGeneration(segmentId);
+    return this.generations.get(segmentId);
   }
 
   getNode(nodeId: bigint) {
     return this.cachedNodesById.get(nodeId);
   }
 
-  /** Returns the segments whose snapshot changed. */
+  /**
+   * Replaces all of the given skeletons or none, and dispatches `changed` once if any changed.
+   * Input nodes are copied and take their entry's segment id.
+   * With `expectedGenerations`, nothing changes unless every given skeleton still has its expected generation.
+   */
   replaceSegmentNodes(
-    snapshots: Iterable<readonly [bigint, SpatialSkeletonCachedSegmentNodes]>,
-    options: { expectedGenerations?: ReadonlyMap<bigint, number> },
-  ): readonly bigint[] {
+    segmentNodes: Iterable<
+      readonly [bigint, SpatialSkeletonCachedSegmentNodes]
+    >,
+    options: { expectedGenerations?: ReadonlyMap<bigint, number> } = {},
+  ): boolean {
     const replacements = new Map<
       bigint,
       SpatialSkeletonCachedSegmentReplacement
     >();
-    for (const [segmentId, snapshot] of snapshots) {
+    for (const [segmentId, inputNodes] of segmentNodes) {
       if (segmentId === 0n) {
         throw new RangeError(
           `Invalid spatial skeleton segment id: ${segmentId}`,
         );
       }
-      if (snapshot === undefined) {
+      if (inputNodes === undefined) {
         replacements.set(segmentId, { nodes: undefined });
         continue;
       }
       const clonedNodes: SkeletonNode[] = [];
-      for (const node of snapshot) {
+      for (const node of inputNodes) {
         if (node.nodeId === 0n) {
           throw new RangeError(
             `Invalid spatial skeleton node id: ${node.nodeId}`,
@@ -258,7 +251,13 @@ export class CompleteSkeletonCache {
       }
       replacements.set(segmentId, { nodes: clonedNodes });
     }
-    return this.applyCachedSegmentNodeReplacements(replacements, options);
+    const changedSegmentIds = this.applyCachedSegmentNodeReplacements(
+      replacements,
+      options,
+    );
+    if (changedSegmentIds.length === 0) return false;
+    this.changed.dispatch();
+    return true;
   }
 
   private applyCachedSegmentNodeReplacements(
@@ -273,7 +272,7 @@ export class CompleteSkeletonCache {
       for (const segmentId of replacements.keys()) {
         if (
           options.expectedGenerations.get(segmentId) !==
-          this.getCurrentCachedSegmentGeneration(segmentId)
+          this.generations.get(segmentId)
         ) {
           return [];
         }
@@ -296,13 +295,7 @@ export class CompleteSkeletonCache {
     }
     const changedSegmentIdSet = new Set(changedSegmentIds);
 
-    // Validate the prospective reverse-index entries before mutating either
-    // cache.  The existing reverse index lets us check ownership against every
-    // unaffected segment without walking or rebuilding their complete
-    // snapshots.  Entries owned by changed segments are intentionally ignored:
-    // those old entries are removed below before the validated replacements
-    // are installed.  `nextChangedNodesById` additionally rejects duplicates
-    // between (or within) the replacements themselves.
+    // The reverse index checks node ownership against unchanged skeletons without walking their nodes.
     const nextChangedNodesById = new Map<bigint, SkeletonNode>();
     for (const [segmentId, replacement] of replacements) {
       if (
@@ -333,13 +326,10 @@ export class CompleteSkeletonCache {
     for (const segmentId of changedSegmentIds) {
       this.abortPendingFullSegmentNodeFetch(
         segmentId,
-        "spatial skeleton full-segment inspection request replaced by atomic local cache update",
+        "complete skeleton download replaced by a local change",
       );
     }
-    // Remove only reverse-index entries belonging to snapshots that are about
-    // to change.  Identity guards against deleting a newer/corrupt entry if an
-    // invariant was violated elsewhere, while the validation above still
-    // makes this entire publication all-or-nothing for expected input.
+    // The identity check keeps an entry that another skeleton owns.
     for (const segmentId of changedSegmentIds) {
       const previousNodes = this.fullSegmentNodeCache.get(segmentId);
       if (previousNodes === undefined) continue;
@@ -361,7 +351,7 @@ export class CompleteSkeletonCache {
       }
     }
     for (const segmentId of changedSegmentIds) {
-      this.advanceCachedSegmentGeneration(segmentId);
+      this.generations.advance(segmentId);
     }
     for (const [nodeId, node] of nextChangedNodesById) {
       this.cachedNodesById.set(nodeId, node);
@@ -379,7 +369,7 @@ export class CompleteSkeletonCache {
     }
 
     this.fullSegmentNodeCache.delete(segmentId);
-    this.advanceCachedSegmentGeneration(segmentId);
+    this.generations.advance(segmentId);
     return true;
   }
 
@@ -391,20 +381,9 @@ export class CompleteSkeletonCache {
     return true;
   }
 
-  private getCurrentCachedSegmentGeneration(segmentId: bigint) {
-    return Math.max(
-      this.fullSegmentNodeGenerationFloor,
-      this.fullSegmentNodeGenerations.get(segmentId) ?? 0,
-    );
-  }
-
-  private advanceCachedSegmentGeneration(segmentId: bigint) {
-    const revision = ++this.fullSegmentNodeGenerationClock;
-    this.fullSegmentNodeGenerations.set(segmentId, revision);
-    return revision;
-  }
-
-  evictInactive(activeSegmentIdSet: Set<bigint>) {
+  // Does not dispatch `changed`: evicted skeletons are not displayed.
+  evictInactive(activeSegmentIds: Iterable<bigint>) {
+    const activeSegmentIdSet = new Set(activeSegmentIds);
     let changed = false;
     for (const segmentId of this.fullSegmentNodeCache.keys()) {
       if (activeSegmentIdSet.has(segmentId)) continue;
@@ -415,12 +394,11 @@ export class CompleteSkeletonCache {
       if (
         this.abortPendingFullSegmentNodeFetch(
           segmentId,
-          "spatial skeleton full-segment inspection request evicted for inactive segment",
+          "complete skeleton download cancelled for a hidden skeleton",
         )
       ) {
-        // There may not have been a cache entry to delete, but eviction is
-        // still an explicit invalidation of this fetch's publication fence.
-        this.advanceCachedSegmentGeneration(segmentId);
+        // Eviction invalidates the download's expected generation even when nothing was cached.
+        this.generations.advance(segmentId);
       }
     }
     return changed;
@@ -460,7 +438,7 @@ export class CompleteSkeletonCache {
           const timeout = setTimeout(() => {
             abortController.abort(
               new DOMException(
-                `Spatial skeleton ${segmentId} full-segment request timed out.`,
+                `Complete skeleton ${segmentId} download timed out.`,
                 "TimeoutError",
               ),
             );
@@ -482,9 +460,7 @@ export class CompleteSkeletonCache {
             segmentId,
             abortController.signal,
           );
-          // If abort/deadline wins the race, the source may still resolve or
-          // reject later because not every implementation observes its
-          // signal. Keep that detached outcome observed.
+          // A source may ignore its signal and settle after the abort wins the race.
           void sourceRequest.catch(() => undefined);
           let fetchedNodes: SkeletonNode[];
           try {
@@ -504,18 +480,14 @@ export class CompleteSkeletonCache {
           }
           normalizedNodes.sort((a, b) => bigintCompare(a.nodeId, b.nodeId));
           if (
-            this.getCurrentCachedSegmentGeneration(segmentId) ===
-              fetchGeneration &&
+            this.generations.get(segmentId) === fetchGeneration &&
             pendingFetch.promise !== undefined &&
             this.pendingFullSegmentNodeFetches.get(segmentId)?.promise ===
               pendingFetch.promise
           ) {
-            this.downloadTarget.publishAuthoritativeReadSnapshots(
-              new Map([[segmentId, normalizedNodes]]),
-              {
-                expectedGenerations: new Map([[segmentId, fetchGeneration]]),
-              },
-            );
+            this.replaceSegmentNodes([[segmentId, normalizedNodes]], {
+              expectedGenerations: new Map([[segmentId, fetchGeneration]]),
+            });
           }
           return normalizedNodes;
         },
@@ -537,16 +509,19 @@ export class CompleteSkeletonCache {
     return fetchPromise;
   }
 
+  // Dispatches `changed` only if the store held a skeleton or a download.
   clear() {
-    this.fullSegmentNodeGenerationFloor = ++this.fullSegmentNodeGenerationClock;
-    this.fullSegmentNodeGenerations.clear();
+    const heldData = !this.isEmpty;
+    this.generations.advanceAll();
     for (const segmentId of this.pendingFullSegmentNodeFetches.keys()) {
       this.abortPendingFullSegmentNodeFetch(
         segmentId,
-        "stale spatial skeleton full-segment inspection request",
+        "complete skeleton download is out of date",
       );
     }
     this.fullSegmentNodeCache.clear();
     this.cachedNodesById.clear();
+    if (heldData) this.changed.dispatch();
+    return heldData;
   }
 }

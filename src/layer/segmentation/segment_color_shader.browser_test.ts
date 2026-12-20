@@ -661,7 +661,7 @@ ${declaration}(vec3 color, bool hasProperties, bool isStated) {
     );
   });
 
-  it("returns the colour of the requested segment while a panel is drawing", () => {
+  it("returns the colour of the requested segment while a panel is drawing, and keeps the panel's scissor and blend state", () => {
     const segmentationUserLayer = setupSegmentationLayer();
     const { displayState } = segmentationUserLayer;
     displayState.segmentStatedColors.value.set(
