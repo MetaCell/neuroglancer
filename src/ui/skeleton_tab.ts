@@ -15,7 +15,7 @@
  */
 
 /**
- * @file Shows the nodes of the selected skeleton in the Skeleton tab.
+ * @file Shows the nodes of the hovered or selected skeleton in the Skeleton tab.
  */
 
 import "#src/ui/skeleton_tab.css";
@@ -173,6 +173,7 @@ export class SkeletonTab extends Tab {
     let scrollRetriesRemaining = 0;
     let scrollRetryNodeId: bigint | undefined;
     let loadedNodeSummarySuffix = "";
+    let hoveredViewerNodeId: bigint | undefined;
     let hoveredListNodeId: bigint | undefined;
     const listIndexByNodeId = new Map<bigint, number>();
     const skeletonState = layer.skeletonStore;
@@ -322,6 +323,10 @@ export class SkeletonTab extends Tab {
     const getNodeDescriptionText = (node: SkeletonNode) =>
       node.description?.length ? node.description : undefined;
 
+    const getHoveredNodeIdFromViewer = () => {
+      return layer.skeletonNodeSelection.hovered.value?.nodeId;
+    };
+
     const getSelectedSegmentId = () => {
       const layerSelectionState =
         layer.manager.root.selectionState.value?.layers.find(
@@ -457,13 +462,22 @@ export class SkeletonTab extends Tab {
         if (item?.kind !== "node") return;
         const { nodeId } = item.row.node;
         const isSelected = isSelectedNode(item.row.node);
+        const isHovered = nodeId === hoveredViewerNodeId;
         const isListHovered = nodeId === hoveredListNodeId;
         entry.dataset.selected = String(isSelected);
+        entry.dataset.viewerHovered = String(isHovered);
         entry.dataset.listHovered = String(isListHovered);
       });
       if (options.scrollSelectedIntoView) {
         scrollSelectedNodeIntoView();
       }
+    };
+
+    const updateHoveredViewerNode = () => {
+      const nextHoveredNodeId = getHoveredNodeIdFromViewer();
+      if (hoveredViewerNodeId === nextHoveredNodeId) return;
+      hoveredViewerNodeId = nextHoveredNodeId;
+      applyRowInteractionState();
     };
 
     const updateHoveredListNode = (nextHoveredNodeId: bigint | undefined) => {
@@ -669,6 +683,7 @@ export class SkeletonTab extends Tab {
       const entry = document.createElement("div");
       entry.className = "neuroglancer-skeleton-tree-entry";
       entry.dataset.selected = String(isSelectedNode(node));
+      entry.dataset.viewerHovered = String(node.nodeId === hoveredViewerNodeId);
       entry.dataset.listHovered = String(node.nodeId === hoveredListNodeId);
       entry.addEventListener("mouseenter", () => {
         updateHoveredListNode(node.nodeId);
@@ -1033,6 +1048,11 @@ export class SkeletonTab extends Tab {
       }),
     );
     this.registerDisposer(
+      layer.skeletonNodeSelection.hovered.changed.add(() => {
+        updateHoveredViewerNode();
+      }),
+    );
+    this.registerDisposer(
       layer.layersChanged.add(() => {
         refreshNodes();
       }),
@@ -1073,6 +1093,7 @@ export class SkeletonTab extends Tab {
     );
     updateGateStatus();
     refreshNodes();
+    updateHoveredViewerNode();
   }
 }
 

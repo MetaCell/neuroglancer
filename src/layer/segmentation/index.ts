@@ -26,6 +26,7 @@ import {
 import type {
   LayerActionContext,
   ManagedUserLayer,
+  MouseSelectionState,
   UserLayerSelectionState,
 } from "#src/layer/index.js";
 import {
@@ -1239,6 +1240,7 @@ export class SegmentationUserLayer extends Base {
       multiscaleSource: source,
       displayState,
       skeletonStore: this.skeletonStore,
+      nodeSelection: this.skeletonNodeSelection,
       overlaySegments: this.skeletonOverlaySegments,
     });
     loadedSubsource.addRenderLayer(
@@ -1739,6 +1741,14 @@ export class SegmentationUserLayer extends Base {
     } catch {
       state.value = undefined;
     }
+  }
+
+  captureSelectionState(
+    state: this["selectionState"],
+    mouseState: MouseSelectionState,
+  ) {
+    super.captureSelectionState(state, mouseState);
+    this.skeletonNodeSelection.captureSelectionState(state, mouseState);
   }
 
   selectionStateToJson(state: this["selectionState"], forPython: boolean): any {

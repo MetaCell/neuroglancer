@@ -15,10 +15,16 @@
  */
 
 /**
- * @file Tracks the selected skeleton node through the viewer's selection state.
+ * @file Tracks the hovered and selected skeleton node through the viewer's selection state.
  */
 
-import type { UserLayer, UserLayerSelectionState } from "#src/layer/index.js";
+import type {
+  LayerSelectedValues,
+  MouseSelectionState,
+  PickedSpatialSkeletonState,
+  UserLayer,
+  UserLayerSelectionState,
+} from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
@@ -39,6 +45,24 @@ import { gatherUpdate } from "#src/util/array.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { parseUint64, verifyOptionalObjectProperty } from "#src/util/json.js";
 import * as matrix from "#src/util/matrix.js";
+import { NullarySignal } from "#src/util/signal.js";
+
+interface SkeletonViewerHoverMouseStateLike<TRenderLayer> {
+  active: boolean;
+  pickedRenderLayer: TRenderLayer | null | undefined;
+  pickedSpatialSkeleton?: PickedSpatialSkeletonState;
+}
+
+export interface SkeletonHoverInfo {
+  readonly nodeId: bigint;
+  readonly segmentId: bigint;
+  // In model coordinates, as picked, for a node whose skeleton is not loaded.
+  readonly position?: Float32Array;
+}
+
+interface SkeletonViewerHoverLayerLike<TRenderLayer> {
+  renderLayers: readonly TRenderLayer[];
+}
 
 function parseSelectionStateId(value: unknown) {
   try {
@@ -66,6 +90,28 @@ export function getSegmentIdFromLayerSelectionValue(
   return segmentId === 0n ? undefined : segmentId;
 }
 
+function getSkeletonHoverInfoFromViewerHover<TRenderLayer>(
+  mouseState: SkeletonViewerHoverMouseStateLike<TRenderLayer>,
+  layer: SkeletonViewerHoverLayerLike<TRenderLayer>,
+): SkeletonHoverInfo | undefined {
+  if (!mouseState.active) return undefined;
+  const { pickedRenderLayer } = mouseState;
+  if (pickedRenderLayer !== null) {
+    if (
+      pickedRenderLayer === undefined ||
+      !layer.renderLayers.includes(pickedRenderLayer)
+    ) {
+      return undefined;
+    }
+  }
+  const { pickedSpatialSkeleton } = mouseState;
+  const nodeId = pickedSpatialSkeleton?.nodeId;
+  if (nodeId === undefined) return undefined;
+  const segmentId = pickedSpatialSkeleton?.segmentId;
+  if (segmentId === undefined) return undefined;
+  return { nodeId, segmentId, position: pickedSpatialSkeleton?.position };
+}
+
 function positionsEqual(
   a: Float32Array | undefined,
   b: Float32Array | undefined,
@@ -74,6 +120,44 @@ function positionsEqual(
   if (a === undefined || b === undefined || a.length !== b.length) return false;
   for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function skeletonHoverInfoEqual(
+  a: SkeletonHoverInfo | undefined,
+  b: SkeletonHoverInfo | undefined,
+) {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.nodeId === b.nodeId &&
+    a.segmentId === b.segmentId &&
+    positionsEqual(a.position, b.position)
+  );
+}
+
+export class SkeletonHoverState extends RefCounted {
+  value: SkeletonHoverInfo | undefined = undefined;
+  readonly changed = new NullarySignal();
+
+  setValue(value: SkeletonHoverInfo | undefined) {
+    if (!skeletonHoverInfoEqual(this.value, value)) {
+      this.value = value;
+      this.changed.dispatch();
+    }
+  }
+
+  bindTo(layerSelectedValues: LayerSelectedValues, layer: UserLayer) {
+    this.registerDisposer(
+      layerSelectedValues.changed.add(() => {
+        this.setValue(
+          getSkeletonHoverInfoFromViewerHover(
+            layerSelectedValues.mouseState,
+            layer,
+          ),
+        );
+      }),
+    );
+  }
 }
 
 export type SkeletonSelectionPin = boolean | "toggle" | "force-unpin";
@@ -101,6 +185,7 @@ export interface SkeletonNodeSelectionOptions {
 }
 
 export class SkeletonNodeSelection extends RefCounted {
+  readonly hovered = this.registerDisposer(new SkeletonHoverState());
   readonly navigator: SkeletonNavigator;
   private readonly selectedValue = new WatchableValue<
     SelectedSkeletonNodeInfo | undefined
@@ -116,6 +201,7 @@ export class SkeletonNodeSelection extends RefCounted {
     super();
     const { layer, skeletonStore } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
+    this.hovered.bindTo(layer.manager.layerSelectedValues, layer);
     const updateSelected = () => this.updateSelected();
     this.registerDisposer(
       layer.manager.root.selectionState.changed.add(updateSelected),
@@ -226,6 +312,25 @@ export class SkeletonNodeSelection extends RefCounted {
   ) {
     if (state.nodeId !== undefined) {
       json.nodeId = state.nodeId.toString();
+    }
+  }
+
+  captureSelectionState(
+    state: SkeletonNodeSelectionState,
+    mouseState: MouseSelectionState,
+  ): void {
+    const { pickedSpatialSkeleton, pickedRenderLayer } = mouseState;
+    if (pickedSpatialSkeleton === undefined) return;
+    if (
+      pickedRenderLayer !== null &&
+      !this.options.layer.renderLayers.includes(pickedRenderLayer)
+    ) {
+      return;
+    }
+    state.nodeId = undefinedIfZero(pickedSpatialSkeleton.nodeId);
+    const segmentId = undefinedIfZero(pickedSpatialSkeleton.segmentId);
+    if (segmentId !== undefined) {
+      state.value = segmentId;
     }
   }
 

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SkeletonPickGeometry } from "#src/skeleton/spatial/frontend.js";
 
 export function resolveSpatiallyIndexedSkeletonSegmentPick(
@@ -40,4 +41,29 @@ export function resolveSpatiallyIndexedSkeletonSegmentPick(
       segmentIds[indices[indexOffset]] || segmentIds[indices[indexOffset + 1]];
   }
   return segmentId === 0n ? undefined : segmentId;
+}
+
+export function resolveSpatiallyIndexedSkeletonNodePick(
+  geometry: SkeletonPickGeometry,
+  pickedOffset: number,
+  skeletonStore: Pick<CompleteSkeletonStore, "getNode">,
+) {
+  const segmentId = resolveSpatiallyIndexedSkeletonSegmentPick(
+    geometry,
+    pickedOffset,
+    "node",
+  );
+  if (segmentId === undefined) return undefined;
+  const nodeId = geometry.nodeIds[pickedOffset];
+  // The pick buffer can be stale after an edit, so the store's node list wins.
+  const cachedNode = skeletonStore.getNode(nodeId);
+  const baseOffset = pickedOffset * 3;
+  return {
+    nodeId,
+    segmentId: cachedNode?.segmentId ?? segmentId,
+    position: new Float32Array(
+      cachedNode?.position ??
+        geometry.nodePositions.subarray(baseOffset, baseOffset + 3),
+    ),
+  };
 }
