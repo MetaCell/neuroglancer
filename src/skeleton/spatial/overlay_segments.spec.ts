@@ -17,7 +17,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import {
   buildSpatiallyIndexedSkeletonOverlayGeometry,
   SkeletonOverlaySegments,
@@ -77,7 +77,7 @@ function makeOverlaySegments(
     skeletonLayer?: SpatiallyIndexedSkeletonLayer;
   } = {},
 ) {
-  const state = new SpatialSkeletonEditSession();
+  const state = new CompleteSkeletonStore();
   const visibleSegments = new Uint64Set();
   visibleSegments.add([...(options.visible ?? [])]);
   const overlaySegments = new SkeletonOverlaySegments({
@@ -87,7 +87,7 @@ function makeOverlaySegments(
       useTemporaryVisibleSegments: new WatchableValue(false),
     } as unknown as VisibleSegmentsState),
     inspectedSegmentId: new WatchableValue(options.inspected),
-    editSession: state,
+    skeletonStore: state,
   });
   const skeletonLayer =
     options.skeletonLayer ?? ({} as SpatiallyIndexedSkeletonLayer);
@@ -119,15 +119,19 @@ function getExcludedSegmentIds(overlaySegments: SkeletonOverlaySegments) {
 }
 
 describe("SkeletonOverlaySegments", () => {
-  it("keeps the 24 most recently edited skeletons drawn from full data, dropping the oldest", () => {
+  it("keeps the 24 most recently edited skeletons drawn from full data, dropping the least recently edited", () => {
     const { overlaySegments } = makeOverlaySegments();
-    for (let segmentId = 1n; segmentId <= 25n; ++segmentId) {
+    for (let segmentId = 1n; segmentId <= 24n; ++segmentId) {
       overlaySegments.retain(segmentId);
     }
+    overlaySegments.retain(1n);
+
+    overlaySegments.retain(25n);
 
     const retained = overlaySegments.getRetainedSegmentIds();
     expect(retained).toHaveLength(24);
-    expect(retained).not.toContain(1n);
+    expect(retained).toContain(1n);
+    expect(retained).not.toContain(2n);
     expect(retained).toContain(25n);
   });
 
@@ -146,7 +150,7 @@ describe("SkeletonOverlaySegments", () => {
     const { overlaySegments, state } = makeOverlaySegments({ visible: [7n] });
     expect(getExcludedSegmentIds(overlaySegments)).toEqual([]);
 
-    state.replaceCachedSegmentSnapshots([[7n, [makeNode(1n, 7n)]]]);
+    state.replaceSegmentNodes([[7n, [makeNode(1n, 7n)]]]);
 
     expect(getExcludedSegmentIds(overlaySegments)).toEqual([7n]);
   });
@@ -155,13 +159,13 @@ describe("SkeletonOverlaySegments", () => {
     const { state, drawFrame } = makeOverlaySegments({
       visible: [11n, 17n],
     });
-    state.replaceCachedSegmentSnapshots([
+    state.replaceSegmentNodes([
       [11n, [makeNode(1n, 11n)]],
       [17n, [makeNode(2n, 17n)]],
     ]);
     const before = new Map(drawFrame());
 
-    state.replaceCachedSegmentSnapshots([[17n, [makeNode(3n, 17n)]]]);
+    state.replaceSegmentNodes([[17n, [makeNode(3n, 17n)]]]);
     const after = drawFrame();
 
     expect(after.get(11n)).toBe(before.get(11n));
@@ -175,13 +179,41 @@ describe("SkeletonOverlaySegments", () => {
       visible: [11n],
       skeletonLayer,
     });
-    state.replaceCachedSegmentSnapshots([[11n, [makeNode(1n, 11n)]]]);
+    state.replaceSegmentNodes([[11n, [makeNode(1n, 11n)]]]);
     const drawn = drawFrame().get(11n);
 
-    state.replaceCachedSegmentSnapshots([[11n, undefined]]);
+    state.replaceSegmentNodes([[11n, undefined]]);
 
     expect(drawFrame().get(11n)).toBe(drawn);
     expect(requestedSegmentIds).toEqual([11n]);
+  });
+
+  it("asks again for a skeleton that failed to load only once it is shown again", async () => {
+    const requestedSegmentIds: bigint[] = [];
+    const skeletonLayer = {
+      fragmentSource: {
+        async getSkeletonManifest(segmentId: bigint) {
+          requestedSegmentIds.push(segmentId);
+          throw new Error("403 Forbidden");
+        },
+      },
+    } as unknown as SpatiallyIndexedSkeletonLayer;
+    const { visibleSegments, drawFrame } = makeOverlaySegments({
+      visible: [11n],
+      skeletonLayer,
+    });
+
+    for (let frame = 0; frame < 5; ++frame) {
+      drawFrame();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(requestedSegmentIds).toEqual([11n]);
+
+    visibleSegments.delete(11n);
+    drawFrame();
+    visibleSegments.add(11n);
+    drawFrame();
+    expect(requestedSegmentIds).toEqual([11n, 11n]);
   });
 
   it("forgets edited skeletons and their drawn geometry when the source changes", () => {
@@ -189,11 +221,11 @@ describe("SkeletonOverlaySegments", () => {
       visible: [11n],
     });
     overlaySegments.retain(5n);
-    state.replaceCachedSegmentSnapshots([[11n, [makeNode(1n, 11n)]]]);
+    state.replaceSegmentNodes([[11n, [makeNode(1n, 11n)]]]);
     drawFrame();
 
     overlaySegments.clear();
-    state.replaceCachedSegmentSnapshots([[11n, undefined]]);
+    state.replaceSegmentNodes([[11n, undefined]]);
 
     expect(overlaySegments.getRetainedSegmentIds()).toEqual([]);
     expect(drawFrame().has(11n)).toBe(false);
@@ -203,7 +235,7 @@ describe("SkeletonOverlaySegments", () => {
     const { state, visibleSegments, drawFrame } = makeOverlaySegments({
       visible: [11n],
     });
-    state.replaceCachedSegmentSnapshots([[11n, [makeNode(1n, 11n)]]]);
+    state.replaceSegmentNodes([[11n, [makeNode(1n, 11n)]]]);
     expect(drawFrame().has(11n)).toBe(true);
 
     visibleSegments.delete(11n);
@@ -216,7 +248,7 @@ describe("SkeletonOverlaySegments", () => {
       visible: [11n, 17n],
       inspected: 17n,
     });
-    state.replaceCachedSegmentSnapshots([
+    state.replaceSegmentNodes([
       [11n, [makeNode(1n, 11n)]],
       [17n, [makeNode(2n, 17n)]],
     ]);
@@ -224,7 +256,7 @@ describe("SkeletonOverlaySegments", () => {
     visibleSegments.clear();
     drawFrame();
 
-    expect(state.getCachedSegmentNodes(11n)).toBeUndefined();
-    expect(state.getCachedSegmentNodes(17n)).toHaveLength(1);
+    expect(state.getSegmentNodes(11n)).toBeUndefined();
+    expect(state.getSegmentNodes(17n)).toHaveLength(1);
   });
 });

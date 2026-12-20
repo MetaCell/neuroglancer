@@ -15,17 +15,13 @@
  */
 
 /**
- * @file Chooses the skeletons drawn from all their nodes instead of from
- * spatial index chunks, and builds the geometry of each.
+ * @file Chooses the skeletons drawn from all their nodes instead of from spatial index chunks.
  */
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import type {
-  SpatialSkeletonDisplaySnapshot,
-  SpatialSkeletonEditSession,
-} from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { Uint64Set } from "#src/uint64_set.js";
@@ -48,8 +44,6 @@ export interface SpatiallyIndexedSkeletonOverlayGeometry {
   numVertices: number;
 }
 
-// Writes xyz node positions (one vertex per node, in `orderedNodes` order) into
-// `positions`.
 function writeSpatiallyIndexedSkeletonOverlayNodePositions(
   orderedNodes: readonly SpatiallyIndexedSkeletonOverlayNodeLike[],
   positions: Float32Array,
@@ -119,59 +113,20 @@ function mergeSpatiallyIndexedSkeletonOverlaySegmentIds(
   return [...mergedSegmentIds].sort(bigintCompare);
 }
 
-/**
- * Trims to `maxRetained` entries, evicting the oldest (smallest counter)
- * entries first.
- */
-function trimRetainedOverlaySegments(
-  retainedSegments: Map<bigint, number>,
-  maxRetained: number,
-): Map<bigint, number> {
-  const excess = retainedSegments.size - maxRetained;
-  if (excess <= 0) {
-    return retainedSegments;
-  }
-  const oldestSegmentIdsFirst = [...retainedSegments.entries()]
-    .sort((a, b) => a[1] - b[1])
-    .map(([candidateSegmentId]) => candidateSegmentId);
-  const nextRetainedSegments = new Map(retainedSegments);
-  for (const candidateSegmentId of oldestSegmentIdsFirst.slice(0, excess)) {
-    nextRetainedSegments.delete(candidateSegmentId);
-  }
-  return nextRetainedSegments;
-}
-
-/** Only the relative order of `touchCounter` values matters. */
-function retainSpatiallyIndexedSkeletonOverlaySegment(
-  retainedSegments: ReadonlyMap<bigint, number>,
-  segmentId: bigint,
-  touchCounter: number,
-): Map<bigint, number> {
-  if (segmentId === 0n) {
-    return new Map(retainedSegments);
-  }
-  const nextRetainedSegments = new Map(retainedSegments);
-  nextRetainedSegments.set(segmentId, touchCounter);
-  return trimRetainedOverlaySegments(
-    nextRetainedSegments,
-    MAX_RETAINED_OVERLAY_SEGMENTS,
-  );
-}
-
-export type SkeletonOverlaySegmentsEditSession = Pick<
-  SpatialSkeletonEditSession,
-  | "nodeDataVersion"
-  | "spatialSkeletonDisplay"
-  | "getCachedSegmentNodes"
-  | "evictInactiveSegmentNodes"
-  | "getFullSegmentNodes"
+export type SkeletonOverlaySegmentsStore = Pick<
+  CompleteSkeletonStore,
+  | "changed"
+  | "getSegmentNodes"
+  | "evictInactive"
+  | "fetchSegmentNodes"
+  | "getSegmentGeneration"
 >;
 
 export interface SkeletonOverlaySegmentsOptions {
   readonly segmentationGroupState: WatchableValueInterface<VisibleSegmentsState>;
   /** Stays downloaded even when it is not drawn. */
   readonly inspectedSegmentId: WatchableValueInterface<bigint | undefined>;
-  readonly editSession: SkeletonOverlaySegmentsEditSession;
+  readonly skeletonStore: SkeletonOverlaySegmentsStore;
 }
 
 interface OverlaySegmentEntry {
@@ -181,34 +136,34 @@ interface OverlaySegmentEntry {
 export class SkeletonOverlaySegments extends RefCounted {
   readonly changed = new NullarySignal();
   readonly browseExcludedSegments = this.registerDisposer(new Uint64Set());
-  /** Segment ID to the counter value of its most recent edit. */
-  private retainedSegments = new Map<bigint, number>();
-  private touchCounter = 0;
+  // Least recently retained first.
+  private readonly retainedSegments = new Set<bigint>();
   private readonly temporaryBrowseExclusions = new Set<{ segmentId: bigint }>();
   private readonly pendingLoads = new Set<bigint>();
+  /** The store generation of each skeleton whose load failed. A new generation loads it again. */
+  private readonly failedLoads = new Map<bigint, number>();
   private readonly entries = new Map<bigint, OverlaySegmentEntry>();
   private readonly geometries = new Map<
     bigint,
     SpatiallyIndexedSkeletonOverlayGeometry
   >();
   /** Advances when the pool, an exclusion or the set of built geometries changes. */
-  private membershipVersion = 0;
+  private membershipGeneration = 0;
   private geometriesFrameNumber = -1;
   private renderSegmentIds: bigint[] = [];
   private renderSegmentIdsKey:
     | {
         readonly visibleSegments: Uint64Set;
         readonly generation: number;
-        readonly membershipVersion: number;
+        readonly membershipGeneration: number;
       }
     | undefined;
   private browseExclusionKey:
     | {
         readonly visibleSegments: Uint64Set;
         readonly generation: number;
-        readonly membershipVersion: number;
-        readonly nodeDataVersion: number;
-        readonly presentation: SpatialSkeletonDisplaySnapshot;
+        readonly membershipGeneration: number;
+        readonly storeGeneration: number;
       }
     | undefined;
 
@@ -218,20 +173,21 @@ export class SkeletonOverlaySegments extends RefCounted {
 
   retain(segmentId: bigint): void {
     if (segmentId === 0n) return;
-    this.setRetainedSegments(
-      retainSpatiallyIndexedSkeletonOverlaySegment(
-        this.retainedSegments,
-        segmentId,
-        ++this.touchCounter,
-      ),
-    );
+    const { retainedSegments } = this;
+    const alreadyRetained = retainedSegments.delete(segmentId);
+    retainedSegments.add(segmentId);
+    if (alreadyRetained) return;
+    if (retainedSegments.size > MAX_RETAINED_OVERLAY_SEGMENTS) {
+      retainedSegments.delete(retainedSegments.values().next().value!);
+    }
+    this.markMembershipChanged();
   }
 
-  /** Forgets every skeleton, for a new data source. */
   clear(): void {
-    this.retainedSegments = new Map();
+    this.retainedSegments.clear();
     this.temporaryBrowseExclusions.clear();
     this.pendingLoads.clear();
+    this.failedLoads.clear();
     this.entries.clear();
     this.geometries.clear();
     this.geometriesFrameNumber = -1;
@@ -239,7 +195,7 @@ export class SkeletonOverlaySegments extends RefCounted {
   }
 
   getRetainedSegmentIds(): bigint[] {
-    return [...this.retainedSegments.keys()];
+    return [...this.retainedSegments];
   }
 
   /** Hides the browse copy without adding the skeleton to the pool. */
@@ -265,28 +221,26 @@ export class SkeletonOverlaySegments extends RefCounted {
   ): ReadonlyMap<bigint, SpatiallyIndexedSkeletonOverlayGeometry> {
     if (frameNumber === this.geometriesFrameNumber) return this.geometries;
     this.geometriesFrameNumber = frameNumber;
-    const { editSession } = this.options;
+    const { skeletonStore } = this.options;
     const segmentIds = this.getRenderSegmentIds();
     const inspectedSegmentId = this.options.inspectedSegmentId.value;
-    editSession.evictInactiveSegmentNodes(
+    skeletonStore.evictInactive(
       inspectedSegmentId === undefined
         ? segmentIds
         : [...segmentIds, inspectedSegmentId],
     );
-    const removedSegmentIds = new Set(
-      editSession.spatialSkeletonDisplay.value.removedSegmentIds,
-    );
-    const desiredSegmentIds = new Set(
-      segmentIds.filter((segmentId) => !removedSegmentIds.has(segmentId)),
-    );
+    const desiredSegmentIds = new Set(segmentIds);
     for (const segmentId of this.entries.keys()) {
       if (desiredSegmentIds.has(segmentId)) continue;
       this.entries.delete(segmentId);
       this.geometries.delete(segmentId);
-      ++this.membershipVersion;
+      ++this.membershipGeneration;
+    }
+    for (const segmentId of this.failedLoads.keys()) {
+      if (!desiredSegmentIds.has(segmentId)) this.failedLoads.delete(segmentId);
     }
     for (const segmentId of desiredSegmentIds) {
-      const nodes = editSession.getCachedSegmentNodes(segmentId);
+      const nodes = skeletonStore.getSegmentNodes(segmentId);
       if (nodes === undefined) {
         // The last geometry stays drawn while refreshed nodes load.
         this.requestLoad(skeletonLayer, segmentId);
@@ -296,7 +250,7 @@ export class SkeletonOverlaySegments extends RefCounted {
       if (entry !== undefined && entry.nodes === nodes) {
         continue;
       }
-      if (entry === undefined) ++this.membershipVersion;
+      if (entry === undefined) ++this.membershipGeneration;
       this.entries.set(segmentId, { nodes });
       this.geometries.set(
         segmentId,
@@ -307,31 +261,25 @@ export class SkeletonOverlaySegments extends RefCounted {
   }
 
   updateBrowseExcludedSegments(): void {
-    const { editSession, segmentationGroupState } = this.options;
+    const { skeletonStore, segmentationGroupState } = this.options;
     const visibleSegments = getVisibleSegments(segmentationGroupState.value);
-    const presentation = editSession.spatialSkeletonDisplay.value;
     const key = {
       visibleSegments,
       generation: visibleSegments.hashTable.generation,
-      membershipVersion: this.membershipVersion,
-      nodeDataVersion: editSession.nodeDataVersion.value,
-      presentation,
+      membershipGeneration: this.membershipGeneration,
+      storeGeneration: skeletonStore.changed.count,
     };
     const previous = this.browseExclusionKey;
     if (
       previous === undefined ||
       previous.visibleSegments !== key.visibleSegments ||
       previous.generation !== key.generation ||
-      previous.membershipVersion !== key.membershipVersion ||
-      previous.nodeDataVersion !== key.nodeDataVersion ||
-      previous.presentation !== key.presentation
+      previous.membershipGeneration !== key.membershipGeneration ||
+      previous.storeGeneration !== key.storeGeneration
     ) {
       this.browseExclusionKey = key;
       // Pooled skeletons own their full copy even off-screen.
-      const segmentIds = new Set([
-        ...this.retainedSegments.keys(),
-        ...presentation.removedSegmentIds,
-      ]);
+      const segmentIds = new Set(this.retainedSegments);
       for (const exclusion of this.temporaryBrowseExclusions) {
         segmentIds.add(exclusion.segmentId);
       }
@@ -339,7 +287,7 @@ export class SkeletonOverlaySegments extends RefCounted {
       for (const segmentId of this.getVisibleSegmentIds()) {
         if (
           this.entries.has(segmentId) ||
-          editSession.getCachedSegmentNodes(segmentId) !== undefined
+          skeletonStore.getSegmentNodes(segmentId) !== undefined
         ) {
           segmentIds.add(segmentId);
         }
@@ -351,23 +299,8 @@ export class SkeletonOverlaySegments extends RefCounted {
     }
   }
 
-  private setRetainedSegments(nextRetainedSegments: Map<bigint, number>) {
-    const previous = this.retainedSegments;
-    this.retainedSegments = nextRetainedSegments;
-    if (
-      nextRetainedSegments.size === previous.size &&
-      [...nextRetainedSegments.keys()].every((segmentId) =>
-        previous.has(segmentId),
-      )
-    ) {
-      return false;
-    }
-    this.markMembershipChanged();
-    return true;
-  }
-
   private markMembershipChanged() {
-    ++this.membershipVersion;
+    ++this.membershipGeneration;
     this.changed.dispatch();
   }
 
@@ -391,16 +324,16 @@ export class SkeletonOverlaySegments extends RefCounted {
       previous === undefined ||
       previous.visibleSegments !== visibleSegments ||
       previous.generation !== generation ||
-      previous.membershipVersion !== this.membershipVersion
+      previous.membershipGeneration !== this.membershipGeneration
     ) {
       this.renderSegmentIdsKey = {
         visibleSegments,
         generation,
-        membershipVersion: this.membershipVersion,
+        membershipGeneration: this.membershipGeneration,
       };
       this.renderSegmentIds = mergeSpatiallyIndexedSkeletonOverlaySegmentIds(
         this.getVisibleSegmentIds(),
-        [...this.retainedSegments.keys()],
+        [...this.retainedSegments],
       );
     }
     return this.renderSegmentIds;
@@ -411,10 +344,16 @@ export class SkeletonOverlaySegments extends RefCounted {
     segmentId: bigint,
   ) {
     if (this.pendingLoads.has(segmentId)) return;
+    const { skeletonStore } = this.options;
+    const generation = skeletonStore.getSegmentGeneration(segmentId);
+    if (this.failedLoads.get(segmentId) === generation) return;
     this.pendingLoads.add(segmentId);
-    void this.options.editSession
-      .getFullSegmentNodes(skeletonLayer, segmentId)
-      .catch(() => {})
+    void skeletonStore
+      .fetchSegmentNodes(skeletonLayer, segmentId)
+      .then(
+        () => this.failedLoads.delete(segmentId),
+        () => this.failedLoads.set(segmentId, generation),
+      )
       .finally(() => {
         if (this.wasDisposed) return;
         this.pendingLoads.delete(segmentId);

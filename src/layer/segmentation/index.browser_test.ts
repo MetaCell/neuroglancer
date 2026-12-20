@@ -18,19 +18,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
-import { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
-import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton/source_connection.js";
+import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
+import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
 import type {
   RenderLayerTransform,
   RenderLayerTransformOrError,
 } from "#src/render_coordinate_transform.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import { PerspectiveViewSkeletonLayer } from "#src/skeleton/frontend.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { SkeletonNodeFilterType } from "#src/skeleton/node_attributes.js";
 import { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
-import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import { PerspectiveViewSpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { SkeletonTab } from "#src/ui/skeleton_tab.js";
@@ -260,45 +258,6 @@ describe("Skeleton tab", () => {
   });
 });
 
-function makeSkeletonSourceConnection(
-  spatialSkeletonEditSession: SpatialSkeletonEditSession,
-) {
-  return new SkeletonSourceConnection({
-    spatialSkeletonEditSession,
-    overlaySegments: new SkeletonOverlaySegments({
-      segmentationGroupState: new WatchableValue({} as any),
-      inspectedSegmentId: new WatchableValue(undefined),
-      editSession: spatialSkeletonEditSession,
-    }),
-    skeletonNodeAccess: new WatchableValue(undefined),
-    getSkeletonSourceCount: () => 0,
-    spatiallyIndexedSkeletonLayer: new WatchableValue(undefined),
-  });
-}
-
-function makeActivatingSegmentationLayer() {
-  const spatialSkeletonEditSession = new SpatialSkeletonEditSession();
-  const layer = Object.assign(Object.create(SegmentationUserLayer.prototype), {
-    spatialSkeletonEditSession,
-    displayState: {
-      linkedSegmentationGroup: { root: { value: undefined } },
-      segmentationGroupState: { value: {} },
-      originalSegmentationGroupState: {
-        segmentPropertyMap: new WatchableValue(undefined),
-        graph: new WatchableValue(undefined),
-      },
-      hasVolume: new WatchableValue(false),
-    },
-  });
-  layer.skeletonSourceConnection = makeSkeletonSourceConnection(
-    spatialSkeletonEditSession,
-  );
-  Object.defineProperty(layer, "manager", {
-    value: { chunkManager: { memoize: { getUncounted: () => undefined } } },
-  });
-  return { layer };
-}
-
 function makeLoadedSubsource(subsource: object) {
   return {
     subsourceEntry: { subsource },
@@ -326,13 +285,16 @@ function makeSkeletonSubsource() {
   return { ...makeLoadedSubsource({ spatialSkeleton }), activate: vi.fn() };
 }
 
-describe("layer/segmentation spatial skeleton sources", () => {
+describe("spatial skeleton sources of a segmentation layer", () => {
   it("shows only the first spatial skeleton source and reports the second as unsupported", () => {
-    const { layer } = makeActivatingSegmentationLayer();
+    const layer = makeSegmentationLayer();
     const firstSkeleton = makeSkeletonSubsource();
     const secondSkeleton = makeSkeletonSubsource();
 
-    layer.activateDataSubsources([firstSkeleton, secondSkeleton]);
+    layer.activateDataSubsources([
+      firstSkeleton,
+      secondSkeleton,
+    ] as unknown as LoadedDataSubsource[]);
 
     expect(firstSkeleton.activate).toHaveBeenCalled();
     expect(firstSkeleton.errorMessage).toBeUndefined();

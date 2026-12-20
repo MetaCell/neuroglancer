@@ -15,8 +15,7 @@
  */
 
 /**
- * @file Shows the selected skeleton node in the Selection panel: its position,
- * type, radius, confidence and description.
+ * @file Shows the selected skeleton node in the Selection panel.
  */
 
 import "#src/ui/skeleton_selection_details.css";
@@ -44,7 +43,7 @@ import { makeIcon } from "#src/widget/icon.js";
 
 export type SkeletonNodeDetailsLayer = Pick<
   SegmentationUserLayer,
-  | "spatialSkeletonEditSession"
+  | "skeletonStore"
   | "skeletonSourceConnection"
   | "skeletonNodeSelection"
   | "skeletonNodeAccess"
@@ -142,14 +141,14 @@ function readSkeletonNodeDetails(
   selectedSegmentId: bigint | undefined,
 ): SkeletonNodeDetailsModel {
   const {
-    spatialSkeletonEditSession,
+    skeletonStore,
     skeletonSourceConnection: connection,
     skeletonNodeSelection: selection,
   } = layer;
   const transform = layer.skeletonNodeAccess.value?.displayState.transform
     .value as RenderLayerTransformOrError | undefined;
   const skeletonLayer = connection.getSpatiallyIndexedSkeletonLayer();
-  const cachedNode = spatialSkeletonEditSession.getCachedNode(nodeId);
+  const cachedNode = skeletonStore.getNode(nodeId);
   const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
   if (node === undefined) {
     const selected = selection.selected.value;
@@ -236,18 +235,9 @@ class SkeletonNodeDetails extends RefCounted {
   ) {
     super();
     this.element.classList.add("neuroglancer-selection-details-skeleton");
-    const {
-      spatialSkeletonEditSession,
-      skeletonNodeAccess,
-      skeletonNodeSelection,
-    } = layer;
+    const { skeletonStore, skeletonNodeAccess, skeletonNodeSelection } = layer;
     const update = () => this.update();
-    this.registerDisposer(
-      spatialSkeletonEditSession.nodeDataVersion.changed.add(update),
-    );
-    this.registerDisposer(
-      spatialSkeletonEditSession.spatialSkeletonDisplay.changed.add(update),
-    );
+    this.registerDisposer(skeletonStore.changed.add(update));
     this.registerDisposer(skeletonNodeSelection.selected.changed.add(update));
     let nodeAccessContext: RefCounted | undefined;
     const bindNodeAccess = () => {
@@ -284,10 +274,10 @@ class SkeletonNodeDetails extends RefCounted {
   private readInputs(): readonly unknown[] {
     const { layer } = this;
     const nodeId = this.selectedNodeId;
-    const { spatialSkeletonEditSession, skeletonNodeSelection } = layer;
+    const { skeletonStore, skeletonNodeSelection } = layer;
     const skeletonLayer =
       layer.skeletonSourceConnection.getSpatiallyIndexedSkeletonLayer();
-    const cachedNode = spatialSkeletonEditSession.getCachedNode(nodeId);
+    const cachedNode = skeletonStore.getNode(nodeId);
     const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
     const selected = skeletonNodeSelection.selected.value;
     const segmentId =
@@ -300,14 +290,13 @@ class SkeletonNodeDetails extends RefCounted {
       cachedNode,
       segmentId === undefined
         ? undefined
-        : spatialSkeletonEditSession.getCachedSegmentNodes(segmentId),
+        : skeletonStore.getSegmentNodes(segmentId),
       segmentId === undefined
         ? undefined
         : nodeAccess?.getSegmentNodes(segmentId),
       nodeAccess?.displayState.transform.value,
       selected,
-      spatialSkeletonEditSession.spatialSkeletonDisplay.value,
-      spatialSkeletonEditSession.nodeDataVersion.value,
+      skeletonStore.changed.count,
       skeletonLayer,
     ];
   }

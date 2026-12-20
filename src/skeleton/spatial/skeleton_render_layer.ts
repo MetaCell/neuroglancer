@@ -15,8 +15,7 @@
  */
 
 /**
- * @file Draws spatially indexed skeletons in 2D and 3D panels, first from
- * spatial index chunks and then from all nodes of the chosen skeletons.
+ * @file Draws skeletons from spatial index chunks, then the chosen skeletons from all their nodes.
  */
 
 import { ChunkState } from "#src/chunk_manager/base.js";
@@ -49,7 +48,6 @@ import {
   type SkeletonFragmentSource,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
-import type { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   RenderHelper,
   type SkeletonDrawOptions,
@@ -68,6 +66,7 @@ import {
   SPATIALLY_INDEXED_SKELETON_RENDER_LAYER_RPC_ID,
   SPATIALLY_INDEXED_SKELETON_RENDER_LAYER_UPDATE_SOURCES_RPC_ID,
 } from "#src/skeleton/spatial/base.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type {
   MultiscaleSpatiallyIndexedSkeletonSource,
   SkeletonPickGeometry,
@@ -151,7 +150,7 @@ export interface SpatiallyIndexedSkeletonLayerOptions {
   readonly displayState: SpatiallyIndexedSkeletonLayerDisplayState & {
     readonly localPosition: WatchableValueInterface<Float32Array>;
   };
-  readonly editSession: SpatialSkeletonEditSession;
+  readonly skeletonStore: CompleteSkeletonStore;
   readonly overlaySegments: SkeletonOverlaySegments;
 }
 
@@ -251,7 +250,7 @@ export class SpatiallyIndexedSkeletonLayer
   >;
   readonly chunkManager: ChunkManager;
   readonly displayState: SpatiallyIndexedSkeletonLayerOptions["displayState"];
-  readonly editSession: SpatialSkeletonEditSession;
+  readonly skeletonStore: CompleteSkeletonStore;
   private readonly segmentStates: SpatialSkeletonSegmentStates;
   readonly multiscaleSource: MultiscaleSpatiallyIndexedSkeletonSource;
   private readonly sources: SpatiallyIndexedSkeletonSourceEntry[];
@@ -315,12 +314,12 @@ export class SpatiallyIndexedSkeletonLayer
 
   constructor(options: SpatiallyIndexedSkeletonLayerOptions) {
     super();
-    const { multiscaleSource, displayState, editSession, overlaySegments } =
+    const { multiscaleSource, displayState, skeletonStore, overlaySegments } =
       options;
     this.multiscaleSource = multiscaleSource;
     this.chunkManager = multiscaleSource.chunkManager;
     this.displayState = displayState;
-    this.editSession = editSession;
+    this.skeletonStore = skeletonStore;
     this.fragmentSource = multiscaleSource.fragmentSource;
     this.registerDisposer(() => {
       for (const { chunk } of this.overlayChunks.values()) {
@@ -375,9 +374,7 @@ export class SpatiallyIndexedSkeletonLayer
 
     this.vertexAttributes = [...this.source.vertexAttributes];
     this.registerDisposer(
-      editSession.spatialSkeletonDisplay.changed.add(
-        this.redrawNeeded.dispatch,
-      ),
+      skeletonStore.changed.add(this.redrawNeeded.dispatch),
     );
     this.registerDisposer(
       overlaySegments.changed.add(this.redrawNeeded.dispatch),
@@ -480,7 +477,6 @@ export class SpatiallyIndexedSkeletonLayer
           const chunk = source.chunks.get(chunkKey);
           const isGpuResident = chunk?.state === ChunkState.GPU_MEMORY;
           if (isGpuResident) {
-            // Entries are reused, so a frame allocates only when it has more chunks than the last.
             const entry = out[count];
             if (entry === undefined) {
               out[count] = { chunk: chunk!, chunkLayout: tsource.chunkLayout };
@@ -490,7 +486,6 @@ export class SpatiallyIndexedSkeletonLayer
             }
             ++count;
           }
-          // The histogram counts a chunk once across panels.
           const seenKey = `${getObjectId(source)}:${chunkKey}`;
           if (!seenKeys.has(seenKey)) {
             seenKeys.add(seenKey);
@@ -539,11 +534,11 @@ export class SpatiallyIndexedSkeletonLayer
   readonly hasPickableNodes = false;
 
   get nodesChanged() {
-    return this.editSession.spatialSkeletonDisplay.changed;
+    return this.skeletonStore.changed;
   }
 
   getSegmentNodes(segmentId: bigint): readonly SkeletonNode[] | undefined {
-    return this.editSession.getCachedSegmentNodes(segmentId);
+    return this.skeletonStore.getSegmentNodes(segmentId);
   }
 
   get parentsInferred() {
@@ -554,7 +549,7 @@ export class SpatiallyIndexedSkeletonLayer
 
   getNode(nodeId: bigint): SkeletonNode | undefined {
     if (nodeId === 0n) return undefined;
-    return this.editSession.getCachedNode(nodeId);
+    return this.skeletonStore.getNode(nodeId);
   }
 
   private drawBrowsePass(
@@ -968,7 +963,6 @@ export class SliceViewPanelSpatiallyIndexedSkeletonLayer extends SliceViewPanelR
   private browseRenderHelper: RenderHelper;
   private renderOptions: ViewSpecificSkeletonRenderingOptions;
   transformedSources: TransformedSource[][] = [];
-  // Reused across frames, so a draw allocates nothing per visible chunk.
   private readonly visibleChunksScratch: VisibleChunk[] = [];
   backend: ChunkRenderLayerFrontend;
   constructor(public base: SpatiallyIndexedSkeletonLayer) {
