@@ -15,16 +15,16 @@
  */
 
 /**
- * @file Keeps the bounded Undo and Redo stacks, both confirmed and previewed,
- * whose staged transitions confirm in the order they were staged.
+ * @file Keeps the bounded confirmed and previewed undo and redo stacks.
+ * History steps confirm in the order they were staged.
  */
 
-import type { SpatialSkeletonHistoryPort } from "#src/skeleton/edit_queue/api.js";
+import type { SpatialSkeletonHistoryHook } from "#src/skeleton/edit_queue/engine_hooks.js";
 import { DEFAULT_SPATIAL_SKELETON_EDIT_QUEUE_CAPACITY } from "#src/skeleton/edit_queue/types.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
-export interface SpatialSkeletonUndoHistoryOptions {
+interface SpatialSkeletonUndoHistoryOptions {
   readonly capacity?: number;
 }
 
@@ -35,12 +35,7 @@ export interface SpatialSkeletonUndoHistoryEntry {
 
 export type SpatialSkeletonUndoHistoryStepKind = "execute" | "undo" | "redo";
 
-/**
- * Stable identity for one previewed LIFO transition.
- *
- * Dependencies never change after staging. Definitive post-admission failure
- * discards the failed transition and its suffix without rewriting tickets.
- */
+/** `semanticDependencyStepIds` never change after the step is staged. */
 export interface SpatialSkeletonUndoHistoryStep {
   readonly stepId: number;
   readonly entryId: number;
@@ -59,13 +54,6 @@ interface PreviewedStacks {
   readonly redo: PreviewedEntry[];
 }
 
-/**
- * Bounded previewed LIFO history.
- *
- * Authority transitions confirm in intent order. A failure while constructing
- * a not-yet-admitted intent may abandon only the latest staged ticket. Once an
- * intent is admitted, a definitive failure restores the history before it.
- */
 export class SpatialSkeletonUndoHistory extends RefCounted {
   readonly canUndo = new WatchableValue(false);
   readonly canRedo = new WatchableValue(false);
@@ -222,14 +210,10 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
     );
   }
 
-  /**
-   * Marks a transition confirmed and advances the longest confirmed prefix.
-   * This preserves immediate queued-opposite settlement without letting later
-   * authority reorder the confirmed LIFO stacks.
-   */
+  /** A step joins the confirmed stacks only once every earlier step is confirmed. */
   confirm(step: SpatialSkeletonUndoHistoryStep) {
     const index = this.pendingSteps.findIndex(
-      ({ stepId: transitionId }) => transitionId === step.stepId,
+      ({ stepId }) => stepId === step.stepId,
     );
     if (index === -1) return;
     this.confirmedStepIds.add(step.stepId);
@@ -250,22 +234,22 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
     if (this.pendingSteps.length === 0) this.rebuildPreview();
   }
 
-  /** Abandons a synchronous pre-admission transition and restores preview. */
+  /** Only for the latest step, when admission fails synchronously. */
   abandonLatest(step: SpatialSkeletonUndoHistoryStep) {
     const latest = this.pendingSteps.at(-1);
     if (latest === undefined) return;
     if (latest.stepId !== step.stepId) {
       throw new Error(
-        `Only the latest staged command-history transition may be abandoned; received ${step.stepId}.`,
+        `Only the latest pushed history step may be abandoned; received ${step.stepId}.`,
       );
     }
     this.rollbackFrom(step);
   }
 
-  /** Restores history before a definitively failed transition, inclusively. */
+  /** Restores the history from before the step, discarding it and every later step. */
   rollbackFrom(step: SpatialSkeletonUndoHistoryStep) {
     const index = this.pendingSteps.findIndex(
-      ({ stepId: transitionId }) => transitionId === step.stepId,
+      ({ stepId }) => stepId === step.stepId,
     );
     if (index === -1) {
       throw new Error(
@@ -297,8 +281,7 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
         ...this.confirmedRedo.map(({ entryId }) => entryId),
         ...this.previewedUndo.map(({ entry }) => entry.entryId),
         ...this.previewedRedo.map(({ entry }) => entry.entryId),
-        // An earlier in-flight save can keep a locally confirmed edit/Undo
-        // pair staged. Its recipe may return to Redo if a newer edit fails.
+        // A staged step's recipe may return to redo if a later edit fails.
         ...this.pendingSteps.map(({ entryId }) => entryId),
       ]),
     ]);
@@ -329,20 +312,14 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
   }
 }
 
-export function createSpatialSkeletonHistoryPort(
+export function createSpatialSkeletonHistoryHook(
   history: SpatialSkeletonUndoHistory,
-): SpatialSkeletonHistoryPort<
-  { readonly label: string },
-  SpatialSkeletonUndoHistoryStep
-> {
+): SpatialSkeletonHistoryHook {
   return {
     capacity: history.capacity,
-    pushExecute: (command) => history.pushExecute(command.label),
+    pushExecute: (label) => history.pushExecute(label),
     pushUndo: () => history.pushUndo(),
     pushRedo: () => history.pushRedo(),
-    getStepId: (step) => step.stepId,
-    getEntryId: (step) => step.entryId,
-    getSemanticDependencyStepIds: (step) => step.semanticDependencyStepIds,
     confirm: (step) => history.confirm(step),
     abandonLatest: (step) => history.abandonLatest(step),
     rollbackFrom: (step) => history.rollbackFrom(step),

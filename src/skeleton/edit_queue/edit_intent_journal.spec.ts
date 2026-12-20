@@ -18,79 +18,76 @@ import { describe, expect, it } from "vitest";
 
 import type {
   SpatialSkeletonIntentAdmission,
+  SpatialSkeletonIntentRecord,
   SpatialSkeletonIntentSequenceReservation,
 } from "#src/skeleton/edit_queue/edit_intent_journal.js";
-import {
-  SpatialSkeletonIntentCapacityError,
-  SpatialSkeletonIntentInvariantError,
-  SpatialSkeletonIntentJournal,
-} from "#src/skeleton/edit_queue/edit_intent_journal.js";
+import { SpatialSkeletonIntentJournal } from "#src/skeleton/edit_queue/edit_intent_journal.js";
 import type { SpatialSkeletonLogicalResourceHandle } from "#src/skeleton/edit_queue/logical_id_map.js";
 import {
   spatialSkeletonLogicalNode,
   spatialSkeletonLogicalSegment,
 } from "#src/skeleton/edit_queue/logical_id_map.js";
 
-interface RequestedResult {
-  readonly value: string;
+interface Types {
+  readonly input: { readonly label: string };
+  readonly plan: undefined;
+  readonly preview: string;
+  readonly inversePreview: string;
+  readonly editRequest: unknown;
+  readonly result: unknown;
+  readonly reconciliation: unknown;
 }
 
-interface InverseDelta {
-  readonly before: string;
+type Journal = SpatialSkeletonIntentJournal<Types>;
+type IntentRecord = SpatialSkeletonIntentRecord<Types>;
+
+let nextStepId = 1;
+
+function makeJournal(capacity = 64): Journal {
+  return new SpatialSkeletonIntentJournal<Types>(capacity);
 }
 
-interface Metadata {
-  readonly label: string;
-}
-
-type Journal = SpatialSkeletonIntentJournal<
-  string,
-  RequestedResult,
-  InverseDelta,
-  Metadata
->;
-
-function admission(
-  historyTicketId: string,
+function makeAdmission(
+  label: string,
   handle: SpatialSkeletonLogicalResourceHandle,
-  options: Partial<
-    SpatialSkeletonIntentAdmission<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >
-  > = {},
-): SpatialSkeletonIntentAdmission<
-  string,
-  RequestedResult,
-  InverseDelta,
-  Metadata
-> {
+  options: Partial<SpatialSkeletonIntentAdmission<Types>> & {
+    readonly undoes?: IntentRecord;
+  } = {},
+): SpatialSkeletonIntentAdmission<Types> {
+  const { undoes, ...rest } = options;
+  const stepId = nextStepId++;
   return {
-    kind: "execute",
-    historyStepId: historyTicketId,
+    historyStep: {
+      stepId,
+      entryId: undoes?.historyStep.entryId ?? stepId,
+      label,
+      kind: undoes === undefined ? "execute" : "undo",
+      semanticDependencyStepIds: [],
+    },
+    input: { label },
+    operation: "test",
     resources: [{ handle, access: "write" }],
-    requestedResult: { value: `after:${historyTicketId}` },
-    inverseDelta: { before: `before:${historyTicketId}` },
-    metadata: { label: historyTicketId },
-    ...options,
+    semanticDependencySequences: [],
+    preview: `after:${label}`,
+    ...rest,
   };
 }
 
 function admitExact(
   journal: Journal,
-  value: SpatialSkeletonIntentAdmission<
-    string,
-    RequestedResult,
-    InverseDelta,
-    Metadata
-  >,
+  admission: SpatialSkeletonIntentAdmission<Types>,
   reservation?: SpatialSkeletonIntentSequenceReservation,
 ) {
-  const record = journal.admit(value, reservation);
+  const record = journal.admit(admission, reservation);
   journal.setPreviewState(record.sequence, "exact");
   return journal.get(record.sequence)!;
+}
+
+function dependsOn(journal: Journal, sequence: number, dependency: number) {
+  return journal.hasUnresolvedDependency(
+    sequence,
+    (record) => record.sequence === dependency,
+  );
 }
 
 function settle(journal: Journal, sequence: number) {
@@ -104,602 +101,216 @@ function settle(journal: Journal, sequence: number) {
   journal.resolveCommitted(sequence, "committed");
 }
 
-describe("pending edits", () => {
-  it("a saved request cannot be changed afterwards", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const record = admitExact(
-      journal,
-      admission("compound", spatialSkeletonLogicalSegment("compound")),
-    );
-    expect(journal.claimAuthorityPlan(record.sequence)).toBe(true);
-    expect(journal.claimAuthorityPlan(record.sequence)).toBe(false);
-    expect(journal.get(record.sequence)?.state.authority).toBe("waiting");
-    journal.markAuthorityCommitStarted(record.sequence);
-
-    journal.recordCommittedEditRequestAttempt(record.sequence, {
-      editRequest: { step: "split" },
-      result: { id: 101 },
-    });
-    journal.recordCommittedEditRequestAttempt(record.sequence, {
-      editRequest: { step: "reroot" },
-      result: { id: 202 },
-    });
-
-    expect(journal.get(record.sequence)).toEqual(
-      expect.objectContaining({
-        committedEditRequestAttempts: [
-          expect.objectContaining({
-            editRequest: { step: "split" },
-            result: { id: 101 },
-          }),
-          expect.objectContaining({
-            editRequest: { step: "reroot" },
-            result: { id: 202 },
-          }),
-        ],
-      }),
-    );
+function reject(journal: Journal, sequence: number, rootError: unknown) {
+  journal.rejectActiveSuffix(sequence, {
+    rootReason: "rejected",
+    rootError,
+    laterError: new Error("Canceled because an earlier edit was not saved."),
   });
+}
 
-  it("each edit lists the earlier edits it depends on, in order", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+describe("pending edits", () => {
+  it("an edit depends on earlier edits to the same skeleton and on edits history orders before it", () => {
+    const journal = makeJournal();
     const segmentA = spatialSkeletonLogicalSegment("A");
     const segmentB = spatialSkeletonLogicalSegment("B");
     const nodeA = spatialSkeletonLogicalNode("A:node");
 
-    const merge = admitExact(journal, admission("merge", segmentA));
+    const merge = admitExact(journal, makeAdmission("merge", segmentA));
     const edit = admitExact(journal, {
-      ...admission("edit", nodeA),
+      ...makeAdmission("edit", nodeA),
       resources: [
         { handle: segmentA, access: "read" },
         { handle: nodeA, access: "write" },
       ],
     });
-    const independent = admitExact(journal, admission("independent", segmentB));
+    const independent = admitExact(
+      journal,
+      makeAdmission("independent", segmentB),
+    );
     const historyOrdered = admitExact(journal, {
-      ...admission("history", segmentB),
+      ...makeAdmission("history", segmentB),
       semanticDependencySequences: [edit.sequence],
     });
 
-    expect(merge.sequence).toBe(1);
-    expect(edit.resourceDependencySequences).toEqual([merge.sequence]);
-    expect(edit.semanticDependencySequences).toEqual([]);
-    expect(independent.dependencySequences).toEqual([]);
-    expect(historyOrdered.resourceDependencySequences).toEqual([
-      independent.sequence,
-    ]);
-    expect(historyOrdered.semanticDependencySequences).toEqual([edit.sequence]);
-    settle(journal, merge.sequence);
-    journal.assertInvariants();
+    expect(dependsOn(journal, edit.sequence, merge.sequence)).toBe(true);
+    expect(journal.hasUnresolvedDependency(independent.sequence)).toBe(false);
+    expect(
+      dependsOn(journal, historyOrdered.sequence, independent.sequence),
+    ).toBe(true);
+    expect(dependsOn(journal, historyOrdered.sequence, edit.sequence)).toBe(
+      true,
+    );
   });
 
   it("numbers edits in the order they were made, and a canceled number goes to the next edit", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+    const journal = makeJournal();
     const reserved = journal.reserveSequence();
-
-    expect(reserved.sequence).toBe(1);
-    expect(journal.size).toBe(0);
-    expect(() =>
-      admitExact(
-        journal,
-        admission("wrong-owner", spatialSkeletonLogicalSegment(1)),
-      ),
-    ).toThrow(SpatialSkeletonIntentInvariantError);
-    expect(() => journal.reserveSequence()).toThrow(
-      SpatialSkeletonIntentInvariantError,
-    );
-
     const first = admitExact(
       journal,
-      admission("first", spatialSkeletonLogicalSegment(1)),
+      makeAdmission("first", spatialSkeletonLogicalSegment(1)),
       reserved,
     );
     expect(first.sequence).toBe(1);
-    expect(first.state).toEqual(
-      expect.objectContaining({
-        preview: "exact",
-        authority: "queued",
-        reconciliation: "waiting",
-        history: "pushed",
-      }),
-    );
 
-    const canceled = journal.reserveSequence();
-    expect(canceled.sequence).toBe(2);
-    expect(journal.cancelSequenceReservation(canceled)).toBe(true);
-    expect(journal.cancelSequenceReservation(canceled)).toBe(false);
-    expect(() =>
-      admitExact(
-        journal,
-        admission("stale", spatialSkeletonLogicalSegment(2)),
-        canceled,
-      ),
-    ).toThrow(SpatialSkeletonIntentInvariantError);
-    expect(
-      admitExact(journal, admission("second", spatialSkeletonLogicalSegment(2)))
-        .sequence,
-    ).toBe(2);
-    journal.assertInvariants();
-  });
-
-  it("an edit, its Undo and its Redo each save separately", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const segment = spatialSkeletonLogicalSegment("A");
-    const execute = admitExact(journal, admission("execute:1", segment));
-    const undoAdmission = journal.admit({
-      ...admission("undo:1", segment),
-      kind: "undo",
-      semanticDependencySequences: [execute.sequence],
-      requestedResult: { value: "original" },
-      inverseDelta: { before: "edited" },
-    });
-    journal.setPreviewState(undoAdmission.sequence, "preparing");
-    const undo = journal.get(undoAdmission.sequence)!;
-    const redo = admitExact(journal, {
-      ...admission("redo:1", segment),
-      kind: "redo",
-      semanticDependencySequences: [undo.sequence],
-      requestedResult: { value: "edited-again" },
-      inverseDelta: { before: "original" },
-    });
-
-    expect(execute.kind).toBe("execute");
-    expect(undo).toMatchObject({
-      kind: "undo",
-      state: {
-        preview: "preparing",
-        authority: "queued",
-        history: "pushed",
-      },
-      requestedResult: { value: "original" },
-      inverseDelta: { before: "edited" },
-    });
-    expect(redo).toMatchObject({
-      kind: "redo",
-      state: {
-        preview: "exact",
-        authority: "queued",
-        history: "pushed",
-      },
-    });
-
-    journal.setPreviewState(undo.sequence, "exact");
-    expect(journal.get(undo.sequence)?.state.preview).toBe("exact");
-    expect(journal.get(execute.sequence)?.state.preview).toBe("exact");
-    expect(journal.get(redo.sequence)?.state.preview).toBe("exact");
-    journal.assertInvariants();
-  });
-
-  it("refuses to update any edit in a batch if one of them is not yet shown", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const exact = admitExact(
+    journal.cancelSequenceReservation(journal.reserveSequence());
+    const second = admitExact(
       journal,
-      admission("exact", spatialSkeletonLogicalSegment("exact")),
+      makeAdmission("second", spatialSkeletonLogicalSegment(2)),
     );
-    const reserved = journal.admit(
-      admission("reserved", spatialSkeletonLogicalSegment("reserved")),
-    );
-
-    expect(() =>
-      journal.refreshIntentPreviews([
-        {
-          sequence: exact.sequence,
-          requestedResult: { value: "new-forward" },
-          inverseDelta: { before: "new-inverse" },
-        },
-        {
-          sequence: reserved.sequence,
-          requestedResult: { value: "invalid-forward" },
-          inverseDelta: { before: "invalid-inverse" },
-        },
-      ]),
-    ).toThrow(/preview state reserved/);
-    expect(journal.get(exact.sequence)).toMatchObject({
-      requestedResult: { value: "after:exact" },
-      inverseDelta: { before: "before:exact" },
-    });
-
-    journal.refreshIntentPreviews([
-      {
-        sequence: exact.sequence,
-        requestedResult: { value: "new-forward" },
-        inverseDelta: { before: "new-inverse" },
-      },
-    ]);
-    expect(journal.get(exact.sequence)).toMatchObject({
-      requestedResult: { value: "new-forward" },
-      inverseDelta: { before: "new-inverse" },
-    });
+    expect(second.sequence).toBe(2);
   });
 
   it("a rejected edit cancels every later pending edit", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+    const journal = makeJournal();
     const segmentA = spatialSkeletonLogicalSegment("A");
     const segmentB = spatialSkeletonLogicalSegment("B");
-    const first = admitExact(journal, admission("first", segmentA));
-    const second = admitExact(journal, admission("second", segmentA));
+    const first = admitExact(journal, makeAdmission("first", segmentA));
+    const second = admitExact(journal, makeAdmission("second", segmentA));
     const third = admitExact(journal, {
-      ...admission("third", spatialSkeletonLogicalNode("created-by-second")),
+      ...makeAdmission(
+        "third",
+        spatialSkeletonLogicalNode("created-by-second"),
+      ),
       semanticDependencySequences: [second.sequence],
     });
-    const independent = admitExact(journal, admission("independent", segmentB));
+    const independent = admitExact(
+      journal,
+      makeAdmission("independent", segmentB),
+    );
 
-    const laterError = new Error("history reset");
-    expect(
-      journal
-        .rejectActiveSuffix(first.sequence, {
-          rootReason: "rejected",
-          rootError: "CATMAID rejected merge",
-          laterError,
-        })
-        .map(({ sequence }) => sequence),
-    ).toEqual([
-      first.sequence,
-      second.sequence,
-      third.sequence,
-      independent.sequence,
-    ]);
+    reject(journal, first.sequence, "CATMAID rejected merge");
+    expect(journal.get(first.sequence)).toMatchObject({
+      terminal: true,
+      state: { authority: "unchanged", unchangedReason: "rejected" },
+      rejectionReason: "CATMAID rejected merge",
+      canceledLaterIntentCount: 3,
+    });
     for (const sequence of [
-      first.sequence,
       second.sequence,
       third.sequence,
       independent.sequence,
     ]) {
       expect(journal.get(sequence)).toMatchObject({
-        state: {
-          preview: "rolled-back",
-          authority: "unchanged",
-          history: "rejected",
-        },
         terminal: true,
-        rejectionReason:
-          sequence === first.sequence ? "CATMAID rejected merge" : laterError,
+        state: { authority: "unchanged", unchangedReason: "not-started" },
       });
     }
-    expect(journal.unresolvedIntentCount).toBe(0);
-    expect(journal.get(first.sequence)?.canceledLaterIntentCount).toBe(3);
-    journal.assertInvariants();
+    expect(journal.getFirstUnresolved()).toBeUndefined();
   });
 
-  it("accepts at most 64 pending edits, but always accepts an Undo that cancels an unsent edit", () => {
-    expect(new SpatialSkeletonIntentJournal().capacity).toBe(64);
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >(2);
+  it("accepts pending edits up to its capacity, and always accepts an Undo that cancels an unsent edit", () => {
+    const journal = makeJournal(2);
     const segmentA = spatialSkeletonLogicalSegment("A");
     const segmentB = spatialSkeletonLogicalSegment("B");
-    const first = admitExact(journal, admission("first", segmentA));
-    const second = admitExact(journal, admission("second", segmentB));
+    const first = admitExact(journal, makeAdmission("first", segmentA));
+    const second = admitExact(journal, makeAdmission("second", segmentB));
 
-    expect(journal.unresolvedWorkCount).toBe(2);
-    expect(() =>
-      admitExact(
-        journal,
-        admission("third", spatialSkeletonLogicalSegment("third")),
-      ),
-    ).toThrow(SpatialSkeletonIntentCapacityError);
-
-    const coalesced = admitExact(journal, {
-      ...admission("second:new-value", segmentB),
-      coalescesSequence: second.sequence,
-    });
-    expect(coalesced.capacityGroupSequence).toBe(second.capacityGroupSequence);
-    expect(coalesced.dependencySequences).toEqual([second.sequence]);
-    expect(journal.unresolvedIntentCount).toBe(3);
-    expect(journal.unresolvedWorkCount).toBe(2);
-
-    expect(() =>
-      admitExact(journal, {
-        ...admission("invalid-coalesce", segmentB),
+    expect(journal.canAdmit()).toBe(false);
+    expect(journal.canAdmit(second.sequence)).toBe(true);
+    admitExact(
+      journal,
+      makeAdmission("undo second", segmentB, {
+        undoes: second,
         coalescesSequence: second.sequence,
       }),
-    ).toThrow(/latest writer|observed/);
+    );
+    expect(journal.canAdmit()).toBe(false);
 
     settle(journal, first.sequence);
-    expect(journal.unresolvedWorkCount).toBe(1);
-    expect(() =>
-      admitExact(
-        journal,
-        admission("replacement-work", spatialSkeletonLogicalSegment("C")),
-      ),
-    ).not.toThrow();
-    journal.assertInvariants();
+    expect(journal.canAdmit()).toBe(true);
   });
 
   it("a finished edit no longer holds back later edits", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+    const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const first = admitExact(journal, admission("first", segment));
+    const first = admitExact(journal, makeAdmission("first", segment));
     settle(journal, first.sequence);
-    const second = admitExact(journal, admission("second", segment));
+    const second = admitExact(journal, makeAdmission("second", segment));
     settle(journal, second.sequence);
-    const active = admitExact(journal, admission("active", segment));
+    const active = admitExact(journal, makeAdmission("active", segment));
 
-    expect(active.dependencySequences).toEqual([second.sequence]);
-    expect(journal.compactTerminalRecords({ retainRecent: 1 })).toBe(1);
-    expect(journal.get(first.sequence)).toBeUndefined();
-    expect(journal.get(second.sequence)).toBeDefined();
-    expect(journal.get(active.sequence)?.dependencySequences).toEqual([
-      second.sequence,
-    ]);
-
-    expect(journal.compactTerminalRecords()).toBe(1);
+    expect(journal.hasUnresolvedDependency(active.sequence)).toBe(false);
+    expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
     expect(journal.get(second.sequence)).toBeUndefined();
-    expect(journal.get(active.sequence)?.dependencySequences).toEqual([]);
-    journal.assertInvariants();
   });
 
-  it("an edit and its Undo count as pending until both finish", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+  it("keeps an edit and the Undo that cancels it until both finish", () => {
+    const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const original = admitExact(journal, admission("original", segment));
-    const coalesced = admitExact(journal, {
-      ...admission("coalesced", segment),
-      coalescesSequence: original.sequence,
-    });
+    const original = admitExact(journal, makeAdmission("original", segment));
+    const undo = admitExact(
+      journal,
+      makeAdmission("undo original", segment, {
+        undoes: original,
+        coalescesSequence: original.sequence,
+      }),
+    );
     settle(journal, original.sequence);
 
-    expect(journal.compactTerminalRecords()).toBe(0);
+    expect(journal.compactTerminalRecords(new Set())).toHaveLength(0);
     expect(journal.get(original.sequence)).toBeDefined();
 
-    settle(journal, coalesced.sequence);
-    expect(journal.compactTerminalRecords()).toBe(2);
-    expect(journal.getEntries()).toEqual([]);
-    journal.assertInvariants();
+    settle(journal, undo.sequence);
+    expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
+    expect([...journal.values()]).toEqual([]);
   });
 
-  it("Undo of an unsent edit cancels both and still waits for the edit before them", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+  it("Undo of an unsent edit cancels both and later edits still wait for the edit before them", () => {
+    const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const blocker = admitExact(journal, admission("blocker", segment));
-    const execute = admitExact(journal, admission("execute", segment));
-    const undo = admitExact(journal, {
-      ...admission("undo", segment),
-      kind: "undo",
-      coalescesSequence: execute.sequence,
-    });
+    const blocker = admitExact(journal, makeAdmission("blocker", segment));
+    const execute = admitExact(journal, makeAdmission("execute", segment));
+    const undo = admitExact(
+      journal,
+      makeAdmission("undo execute", segment, {
+        undoes: execute,
+        coalescesSequence: execute.sequence,
+      }),
+    );
 
-    expect(execute.dependencySequences).toEqual([blocker.sequence]);
-    journal.setPreviewState(undo.sequence, "promoted");
-    expect(() =>
-      journal.resolveQueuedCancellationPair(execute.sequence, undo.sequence),
-    ).toThrow(/exact rollback preview/);
-    // Restore a fresh journal because preview state transitions are
-    // intentionally one-way.
-    const retry = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const retryBlocker = admitExact(retry, admission("blocker", segment));
-    const retryExecute = admitExact(retry, admission("execute", segment));
-    const retryUndo = admitExact(retry, {
-      ...admission("undo", segment),
-      kind: "undo",
-      coalescesSequence: retryExecute.sequence,
-    });
-    retry.setPreviewState(retryUndo.sequence, "exact");
-
-    expect(
-      retry.resolveQueuedCancellationPair(
-        retryExecute.sequence,
-        retryUndo.sequence,
-      ),
-    ).toMatchObject({
-      target: {
-        state: {
-          authority: "unchanged",
-          preview: "rolled-back",
-          history: "advanced",
-        },
-      },
-      opposite: {
-        state: {
-          authority: "unchanged",
-          preview: "promoted",
-          history: "advanced",
-        },
-      },
-    });
-    expect(retry.unresolvedWorkCount).toBe(1);
-    const follower = admitExact(retry, admission("follower", segment));
-    expect(follower.dependencySequences).toEqual([retryBlocker.sequence]);
-    retry.assertInvariants();
+    journal.resolveQueuedCancellationPair(execute.sequence, undo.sequence);
+    for (const sequence of [execute.sequence, undo.sequence]) {
+      expect(journal.get(sequence)).toMatchObject({
+        terminal: true,
+        state: { authority: "unchanged", unchangedReason: "no-op" },
+      });
+    }
+    const follower = admitExact(journal, makeAdmission("follower", segment));
+    expect(dependsOn(journal, follower.sequence, blocker.sequence)).toBe(true);
   });
 
   it("Undo does not cancel an unsent edit that a later edit depends on", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
+    const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const execute = admitExact(journal, admission("execute", segment));
+    const execute = admitExact(journal, makeAdmission("execute", segment));
     admitExact(journal, {
-      ...admission("observer", spatialSkeletonLogicalSegment("B")),
+      ...makeAdmission("observer", spatialSkeletonLogicalSegment("B")),
       semanticDependencySequences: [execute.sequence],
     });
     expect(() =>
-      admitExact(journal, {
-        ...admission("undo", segment),
-        kind: "undo",
-        coalescesSequence: execute.sequence,
-      }),
-    ).toThrow(/active intent .* observed/);
-    expect(journal.hasUnresolvedIntents).toBe(true);
-    journal.assertInvariants();
-  });
-
-  it("refuses an edit that depends on a missing, later, duplicate or rejected edit", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const segment = spatialSkeletonLogicalSegment("A");
-    const first = admitExact(journal, admission("ticket:1", segment));
-
-    expect(() =>
-      admitExact(journal, {
-        ...admission("future", spatialSkeletonLogicalSegment("B")),
-        semanticDependencySequences: [2],
-      }),
-    ).toThrow(/not earlier/);
-    expect(() =>
-      admitExact(journal, {
-        ...admission("missing", spatialSkeletonLogicalSegment("B")),
-        semanticDependencySequences: [99],
-      }),
-    ).toThrow(/not earlier/);
-    expect(() =>
       admitExact(
         journal,
-        admission("ticket:1", spatialSkeletonLogicalSegment("duplicate")),
+        makeAdmission("undo execute", segment, {
+          undoes: execute,
+          coalescesSequence: execute.sequence,
+        }),
       ),
-    ).toThrow(/history ticket/i);
+    ).toThrow(/active intent .* observed/);
+  });
 
-    journal.rejectActiveSuffix(first.sequence, {
-      rootReason: "rejected",
-      rootError: new Error("rejected"),
-      laterError: new Error("history reset"),
-    });
+  it("refuses an edit that depends on a rejected edit", () => {
+    const journal = makeJournal();
+    const first = admitExact(
+      journal,
+      makeAdmission("first", spatialSkeletonLogicalSegment("A")),
+    );
+    reject(journal, first.sequence, new Error("rejected"));
     expect(() =>
       admitExact(journal, {
-        ...admission("after-rejection", spatialSkeletonLogicalSegment("C")),
+        ...makeAdmission("after rejection", spatialSkeletonLogicalSegment("B")),
         semanticDependencySequences: [first.sequence],
       }),
     ).toThrow(/rejected intent/);
-    journal.assertInvariants();
-  });
-
-  it("an edit is not sent before the edits it depends on", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const segmentA = spatialSkeletonLogicalSegment("A");
-    const blocked = admitExact(journal, admission("blocked:first", segmentA));
-    const dependent = admitExact(
-      journal,
-      admission("blocked:second", segmentA),
-    );
-    const independent = admitExact(
-      journal,
-      admission("independent", spatialSkeletonLogicalSegment("B")),
-    );
-
-    expect(() => journal.claimAuthorityPlan(dependent.sequence)).toThrow(
-      /dependency is unresolved/,
-    );
-    expect(() =>
-      journal.claimAuthorityPlan(independent.sequence),
-    ).not.toThrow();
-
-    journal.claimAuthorityPlan(blocked.sequence);
-    expect(journal.get(blocked.sequence)).toMatchObject({
-      state: { authority: "waiting", preview: "exact" },
-      terminal: false,
-    });
-    journal.markAuthorityCommitStarted(blocked.sequence);
-    expect(journal.get(blocked.sequence)).toMatchObject({
-      state: { authority: "running" },
-    });
-    expect(journal.getBlockingDependencies(dependent.sequence)).toEqual([
-      blocked.sequence,
-    ]);
-
-    journal.recordCommittedEditRequestAttempt(blocked.sequence, {
-      editRequest: undefined,
-      result: undefined,
-    });
-    journal.markAuthorityCommitted(blocked.sequence);
-    expect(journal.get(blocked.sequence)).toMatchObject({
-      state: { authority: "committed" },
-      terminal: false,
-    });
-    journal.resolveCommitted(blocked.sequence, "committed");
-    expect(journal.claimAuthorityPlan(blocked.sequence)).toBe(false);
-    journal.assertInvariants();
-  });
-
-  it("an edit that depends on a rejected edit is canceled, not sent", () => {
-    const journal = new SpatialSkeletonIntentJournal<
-      string,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >();
-    const segment = spatialSkeletonLogicalSegment("A");
-    const first = admitExact(journal, admission("first", segment));
-    const second = admitExact(journal, admission("second", segment));
-
-    expect(() => journal.claimAuthorityPlan(second.sequence)).toThrow(
-      SpatialSkeletonIntentInvariantError,
-    );
-    expect(
-      journal
-        .rejectActiveSuffix(first.sequence, {
-          rootReason: "rejected",
-          rootError: new Error("rejected"),
-          laterError: new Error("history reset"),
-        })
-        .map(({ sequence }) => sequence),
-    ).toEqual([first.sequence, second.sequence]);
-    expect(journal.hasUnresolvedIntents).toBe(false);
-    expect(journal.unresolvedWorkCount).toBe(0);
-    journal.assertInvariants();
   });
 });

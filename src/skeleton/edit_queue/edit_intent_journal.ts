@@ -15,12 +15,14 @@
  */
 
 /**
- * @file Records admitted intents in sequence order, each with its lifecycle,
+ * @file Records admitted intents in sequence order, each with its state,
  * the resources it touches and the earlier intents it waits for.
  */
 
 import type {
+  SpatialSkeletonAuthorityLabels,
   SpatialSkeletonCommittedEditRequestAttempt,
+  SpatialSkeletonEditTypes,
   SpatialSkeletonIntentResource,
 } from "#src/skeleton/edit_queue/api.js";
 import {
@@ -28,119 +30,95 @@ import {
   spatialSkeletonLogicalNode,
   spatialSkeletonLogicalSegment,
 } from "#src/skeleton/edit_queue/logical_id_map.js";
+import type { SpatialSkeletonQueueInputPreparation } from "#src/skeleton/edit_queue/queue_input.js";
 import type {
   SpatialSkeletonUnchangedReason,
+  SpatialSkeletonIntentKind,
   SpatialSkeletonIntentState,
   SpatialSkeletonReconciliationState,
   SpatialSkeletonPreviewState,
 } from "#src/skeleton/edit_queue/types.js";
-import {
-  createInitialSpatialSkeletonIntentState,
-  DEFAULT_SPATIAL_SKELETON_EDIT_QUEUE_CAPACITY,
-} from "#src/skeleton/edit_queue/types.js";
+import { createInitialSpatialSkeletonIntentState } from "#src/skeleton/edit_queue/types.js";
+import type { SpatialSkeletonUndoHistoryStep } from "#src/skeleton/edit_queue/undo_history.js";
 
-export type SpatialSkeletonIntentKind = "execute" | "undo" | "redo";
-
-export type SpatialSkeletonIntentDependencyKind =
+type SpatialSkeletonIntentDependencyKind =
   | "resource"
   | "semantic"
   | "coalescing";
 
+type SpatialSkeletonCommittedAttempt<T extends SpatialSkeletonEditTypes> =
+  SpatialSkeletonCommittedEditRequestAttempt<T["editRequest"], T["result"]>;
+
 export interface SpatialSkeletonIntentAdmission<
-  HistoryStepId,
-  RequestedResult,
-  InverseDelta,
-  Metadata,
+  T extends SpatialSkeletonEditTypes,
 > {
-  readonly kind: SpatialSkeletonIntentKind;
-  readonly historyStepId: HistoryStepId;
-  readonly resources?: readonly SpatialSkeletonIntentResource[];
-  readonly semanticDependencySequences?: readonly number[];
-  readonly requestedResult: RequestedResult;
-  readonly inverseDelta: InverseDelta;
-  readonly metadata: Metadata;
-  /**
-   * Shares the predecessor's unresolved-work capacity slot.  This is only
-   * accepted for the latest writer of exactly the same non-empty write set.
-   */
+  readonly historyStep: SpatialSkeletonUndoHistoryStep;
+  readonly input: T["input"];
+  readonly inputPreparation?: SpatialSkeletonQueueInputPreparation;
+  readonly operation: string;
+  readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
+  readonly resources: readonly SpatialSkeletonIntentResource[];
+  readonly semanticDependencySequences: readonly number[];
+  readonly plan?: T["plan"];
+  readonly preview?: T["preview"];
+  /** Shares this earlier intent's queue slot. Allowed only when it last wrote the same resources. */
   readonly coalescesSequence?: number;
 }
 
 export interface SpatialSkeletonIntentRecord<
-  RequestedResult,
-  InverseDelta,
-  Metadata,
-  CommittedEditRequestAttempt extends
-    SpatialSkeletonCommittedEditRequestAttempt =
-    SpatialSkeletonCommittedEditRequestAttempt,
+  T extends SpatialSkeletonEditTypes,
 > {
   readonly sequence: number;
   readonly kind: SpatialSkeletonIntentKind;
+  readonly historyStep: SpatialSkeletonUndoHistoryStep;
+  readonly input: T["input"];
+  readonly inputPreparation?: SpatialSkeletonQueueInputPreparation;
+  readonly operation: string;
+  readonly commandLabel: string;
+  readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
   readonly resources: readonly SpatialSkeletonIntentResource[];
-  readonly resourceDependencySequences: readonly number[];
-  readonly semanticDependencySequences: readonly number[];
-  readonly dependencySequences: readonly number[];
-  readonly capacityGroupSequence: number;
-  readonly requestedResult: RequestedResult;
-  readonly inverseDelta: InverseDelta;
-  readonly metadata: Metadata;
-  /** Canonical user-visible lifecycle for this semantic intent. */
+  readonly plan?: T["plan"];
+  readonly preview?: T["preview"];
+  readonly inversePreview?: T["inversePreview"];
   readonly state: SpatialSkeletonIntentState;
-  /**
-   * Immutable committed edit request/result pairs in physical plan order.
-   * Its length is the number of commits authority has accepted for the intent.
-   */
-  readonly committedEditRequestAttempts: readonly CommittedEditRequestAttempt[];
-  /** Number of later active intents canceled with this root rejection. */
-  readonly canceledLaterIntentCount?: number;
   readonly terminal: boolean;
+  /** In commit order. Cleared when the intent finishes. */
+  readonly committedEditRequestAttempts: readonly SpatialSkeletonCommittedAttempt<T>[];
+  /** Set on a rejected intent, counting the later intents canceled with it. */
+  readonly canceledLaterIntentCount?: number;
   readonly rejectionReason: unknown;
 }
 
 interface MutableSpatialSkeletonIntentRecord<
-  HistoryStepId,
-  RequestedResult,
-  InverseDelta,
-  Metadata,
-  CommittedEditRequestAttempt extends
-    SpatialSkeletonCommittedEditRequestAttempt =
-    SpatialSkeletonCommittedEditRequestAttempt,
-> {
-  readonly sequence: number;
-  readonly historyStepId: HistoryStepId;
-  readonly kind: SpatialSkeletonIntentKind;
-  readonly resources: SpatialSkeletonIntentResource[];
-  readonly resourceDependencySequences: Set<number>;
-  readonly semanticDependencySequences: Set<number>;
+  T extends SpatialSkeletonEditTypes,
+> extends SpatialSkeletonIntentRecord<T> {
   readonly dependencyKinds: Map<
     number,
     Set<SpatialSkeletonIntentDependencyKind>
   >;
   readonly capacityGroupSequence: number;
-  requestedResult: RequestedResult;
-  inverseDelta: InverseDelta;
-  metadata: Metadata;
+  plan: T["plan"] | undefined;
+  preview: T["preview"] | undefined;
+  inversePreview: T["inversePreview"] | undefined;
   state: SpatialSkeletonIntentState;
-  readonly committedEditRequestAttempts: CommittedEditRequestAttempt[];
-  canceledLaterIntentCount?: number;
+  terminal: boolean;
+  committedEditRequestAttempts: readonly SpatialSkeletonCommittedAttempt<T>[];
+  canceledLaterIntentCount: number | undefined;
   rejectionReason: unknown;
+}
+
+interface SpatialSkeletonIntentPreviewRefresh<
+  T extends SpatialSkeletonEditTypes,
+> {
+  readonly intentId: number;
+  readonly preview: T["preview"] | undefined;
+  readonly inversePreview: T["inversePreview"] | undefined;
+  readonly plan?: T["plan"];
 }
 
 export interface SpatialSkeletonIntentSequenceReservation {
   readonly sequence: number;
   readonly generation: number;
-}
-
-export class SpatialSkeletonIntentCapacityError extends Error {
-  constructor(
-    readonly capacity: number,
-    readonly unresolvedWorkCount: number,
-  ) {
-    super(
-      `The optimistic skeleton edit queue already has ${capacity} unresolved intents.`,
-    );
-    this.name = "SpatialSkeletonIntentCapacityError";
-  }
 }
 
 export class SpatialSkeletonIntentInvariantError extends Error {
@@ -160,23 +138,13 @@ const previewSteps: Readonly<
   "rolled-back": new Set(),
 };
 
-function isTerminalPreviewState(state: SpatialSkeletonPreviewState) {
-  return state === "promoted" || state === "rolled-back";
-}
-
-function isTerminalHistoryState(state: SpatialSkeletonIntentState["history"]) {
-  return state === "advanced" || state === "rejected";
-}
-
-function isTerminalIntent(record: { state: SpatialSkeletonIntentState }) {
-  const { state: lifecycle } = record;
+function isTerminalState(state: SpatialSkeletonIntentState) {
   return (
-    isTerminalPreviewState(lifecycle.preview) &&
-    (lifecycle.authority === "committed" ||
-      lifecycle.authority === "unchanged") &&
-    (lifecycle.reconciliation === "complete" ||
-      lifecycle.reconciliation === "not-required") &&
-    isTerminalHistoryState(lifecycle.history)
+    (state.preview === "promoted" || state.preview === "rolled-back") &&
+    (state.authority === "committed" || state.authority === "unchanged") &&
+    (state.reconciliation === "complete" ||
+      state.reconciliation === "not-required") &&
+    (state.history === "advanced" || state.history === "rejected")
   );
 }
 
@@ -191,6 +159,27 @@ function isEffectiveResourceWriter(record: {
   state: SpatialSkeletonIntentState;
 }) {
   return record.state.authority !== "unchanged";
+}
+
+function setState<T extends SpatialSkeletonEditTypes>(
+  record: MutableSpatialSkeletonIntentRecord<T>,
+  state: SpatialSkeletonIntentState,
+) {
+  record.state = state;
+  record.terminal = isTerminalState(state);
+}
+
+function addDependencyKind(
+  dependencyKinds: Map<number, Set<SpatialSkeletonIntentDependencyKind>>,
+  dependency: number,
+  kind: SpatialSkeletonIntentDependencyKind,
+) {
+  let kinds = dependencyKinds.get(dependency);
+  if (kinds === undefined) {
+    kinds = new Set();
+    dependencyKinds.set(dependency, kinds);
+  }
+  kinds.add(kind);
 }
 
 function normalizeResources(
@@ -217,46 +206,19 @@ function normalizeResources(
   );
 }
 
-function sorted(values: Iterable<number>) {
-  return [...values].sort((a, b) => a - b);
-}
-
-/**
- * Ordered semantic intent journal and dependency index.
- *
- * This class contains no reducer, rendering, or CATMAID knowledge.  It is a
- * deterministic bookkeeping primitive shared by admission, hydration, the
- * edit request lane, reconciliation, undo, and redo.
- */
-export class SpatialSkeletonIntentJournal<
-  HistoryStepId = number,
-  RequestedResult = unknown,
-  InverseDelta = unknown,
-  Metadata = undefined,
-  CommittedEditRequestAttempt extends
-    SpatialSkeletonCommittedEditRequestAttempt =
-    SpatialSkeletonCommittedEditRequestAttempt,
-> {
+export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
   private nextSequence = 1;
   private nextReservationGeneration = 1;
   private sequenceReservation?: SpatialSkeletonIntentSequenceReservation;
   private readonly records = new Map<
     number,
-    MutableSpatialSkeletonIntentRecord<
-      HistoryStepId,
-      RequestedResult,
-      InverseDelta,
-      Metadata,
-      CommittedEditRequestAttempt
-    >
+    MutableSpatialSkeletonIntentRecord<T>
   >();
-  private readonly historySteps = new Map<HistoryStepId, number>();
+  private readonly historySteps = new Map<number, number>();
   private readonly lastWriterByResource = new Map<string, number>();
   private readonly reverseDependents = new Map<number, Set<number>>();
 
-  constructor(
-    readonly capacity = DEFAULT_SPATIAL_SKELETON_EDIT_QUEUE_CAPACITY,
-  ) {
+  constructor(readonly capacity: number) {
     if (!Number.isSafeInteger(capacity) || capacity <= 0) {
       throw new Error(
         "The optimistic intent journal capacity must be positive.",
@@ -264,38 +226,17 @@ export class SpatialSkeletonIntentJournal<
     }
   }
 
-  get size() {
-    return this.records.size;
-  }
-
-  get unresolvedIntentCount() {
-    let result = 0;
-    for (const record of this.records.values()) {
-      if (!isTerminalIntent(record)) ++result;
-    }
-    return result;
-  }
-
   get unresolvedWorkCount() {
     const groups = new Set<number>();
     for (const record of this.records.values()) {
-      if (!isTerminalIntent(record)) {
+      if (!record.terminal) {
         groups.add(record.capacityGroupSequence);
       }
     }
     return groups.size;
   }
 
-  get hasUnresolvedIntents() {
-    return this.unresolvedIntentCount !== 0;
-  }
-
-  /**
-   * Reserves the next sequence while a synchronous planner constructs its
-   * logical descriptor. This makes intent-owned handles deterministic without
-   * admitting a partially-described record or allowing re-entrant admission
-   * to steal the advertised id.
-   */
+  /** Holds the next id while the planner describes the intent, so that a re-entrant admission cannot take it. */
   reserveSequence(): SpatialSkeletonIntentSequenceReservation {
     if (this.sequenceReservation !== undefined) {
       throw new SpatialSkeletonIntentInvariantError(
@@ -313,9 +254,9 @@ export class SpatialSkeletonIntentJournal<
   cancelSequenceReservation(
     reservation: SpatialSkeletonIntentSequenceReservation,
   ) {
-    if (!this.matchesSequenceReservation(reservation)) return false;
-    this.sequenceReservation = undefined;
-    return true;
+    if (this.matchesSequenceReservation(reservation)) {
+      this.sequenceReservation = undefined;
+    }
   }
 
   canAdmit(coalescesSequence?: number) {
@@ -323,7 +264,7 @@ export class SpatialSkeletonIntentJournal<
       const target = this.records.get(coalescesSequence);
       return (
         target !== undefined &&
-        !isTerminalIntent(target) &&
+        !target.terminal &&
         target.state.authority === "queued"
       );
     }
@@ -331,14 +272,9 @@ export class SpatialSkeletonIntentJournal<
   }
 
   admit(
-    admission: SpatialSkeletonIntentAdmission<
-      HistoryStepId,
-      RequestedResult,
-      InverseDelta,
-      Metadata
-    >,
+    admission: SpatialSkeletonIntentAdmission<T>,
     reservation?: SpatialSkeletonIntentSequenceReservation,
-  ) {
+  ): SpatialSkeletonIntentRecord<T> {
     if (this.sequenceReservation !== undefined) {
       if (
         reservation === undefined ||
@@ -353,95 +289,73 @@ export class SpatialSkeletonIntentJournal<
         `Optimistic intent sequence reservation ${reservation.sequence} is no longer active.`,
       );
     }
-    if (this.historySteps.has(admission.historyStepId)) {
+    const { historyStep } = admission;
+    if (this.historySteps.has(historyStep.stepId)) {
       throw new SpatialSkeletonIntentInvariantError(
-        "A history ticket may only be admitted once.",
+        "A history step may only be admitted once.",
       );
     }
 
     const sequence = this.nextSequence;
-    const resources = normalizeResources(admission.resources ?? []);
+    const resources = normalizeResources(admission.resources);
     const coalescingTarget =
       admission.coalescesSequence === undefined
         ? undefined
         : this.requireRecord(admission.coalescesSequence);
     if (coalescingTarget !== undefined) {
       this.validateCoalescing(resources, coalescingTarget);
-    } else if (this.unresolvedWorkCount >= this.capacity) {
-      throw new SpatialSkeletonIntentCapacityError(
-        this.capacity,
-        this.unresolvedWorkCount,
-      );
-    }
-
-    const resourceDependencies = new Set<number>();
-    for (const resource of resources) {
-      const lastWriter = this.lastWriterByResource.get(
-        getSpatialSkeletonLogicalResourceKey(resource.handle),
-      );
-      if (lastWriter !== undefined) resourceDependencies.add(lastWriter);
-    }
-    const semanticDependencies = new Set<number>();
-    for (const dependency of admission.semanticDependencySequences ?? []) {
-      this.validateEarlierActiveDependency(sequence, dependency);
-      semanticDependencies.add(dependency);
     }
 
     const dependencyKinds = new Map<
       number,
       Set<SpatialSkeletonIntentDependencyKind>
     >();
-    const addDependencyKind = (
-      dependency: number,
-      kind: SpatialSkeletonIntentDependencyKind,
-    ) => {
-      let kinds = dependencyKinds.get(dependency);
-      if (kinds === undefined) {
-        kinds = new Set();
-        dependencyKinds.set(dependency, kinds);
+    for (const resource of resources) {
+      const lastWriter = this.lastWriterByResource.get(
+        getSpatialSkeletonLogicalResourceKey(resource.handle),
+      );
+      if (lastWriter !== undefined) {
+        addDependencyKind(dependencyKinds, lastWriter, "resource");
       }
-      kinds.add(kind);
-    };
-    for (const dependency of resourceDependencies) {
-      addDependencyKind(dependency, "resource");
     }
-    for (const dependency of semanticDependencies) {
-      addDependencyKind(dependency, "semantic");
+    for (const dependency of admission.semanticDependencySequences) {
+      this.validateEarlierActiveDependency(sequence, dependency);
+      addDependencyKind(dependencyKinds, dependency, "semantic");
     }
     if (coalescingTarget !== undefined) {
-      semanticDependencies.add(coalescingTarget.sequence);
-      addDependencyKind(coalescingTarget.sequence, "coalescing");
+      addDependencyKind(
+        dependencyKinds,
+        coalescingTarget.sequence,
+        "coalescing",
+      );
     }
 
-    const record: MutableSpatialSkeletonIntentRecord<
-      HistoryStepId,
-      RequestedResult,
-      InverseDelta,
-      Metadata,
-      CommittedEditRequestAttempt
-    > = {
+    const state = createInitialSpatialSkeletonIntentState();
+    const record: MutableSpatialSkeletonIntentRecord<T> = {
       sequence,
-      historyStepId: admission.historyStepId,
-      kind: admission.kind,
+      kind: historyStep.kind,
+      historyStep,
+      input: admission.input,
+      inputPreparation: admission.inputPreparation,
+      operation: admission.operation,
+      commandLabel: admission.input.label,
+      authorityLabels: admission.authorityLabels,
       resources,
-      resourceDependencySequences: resourceDependencies,
-      semanticDependencySequences: semanticDependencies,
       dependencyKinds,
       capacityGroupSequence:
         coalescingTarget?.capacityGroupSequence ?? sequence,
-      requestedResult: admission.requestedResult,
-      inverseDelta: admission.inverseDelta,
-      metadata: admission.metadata,
-      state: {
-        ...createInitialSpatialSkeletonIntentState(),
-      },
+      plan: admission.plan,
+      preview: admission.preview,
+      inversePreview: undefined,
+      state,
+      terminal: isTerminalState(state),
       committedEditRequestAttempts: [],
       canceledLaterIntentCount: undefined,
       rejectionReason: undefined,
     };
 
     this.records.set(sequence, record);
-    this.historySteps.set(admission.historyStepId, sequence);
+    this.historySteps.set(historyStep.stepId, sequence);
     this.sequenceReservation = undefined;
     ++this.nextSequence;
     for (const dependency of dependencyKinds.keys()) {
@@ -460,212 +374,160 @@ export class SpatialSkeletonIntentJournal<
         );
       }
     }
-    return this.snapshot(record);
+    return record;
   }
 
-  get(sequence: number) {
-    const record = this.records.get(sequence);
-    return record === undefined ? undefined : this.snapshot(record);
+  get(sequence: number): SpatialSkeletonIntentRecord<T> | undefined {
+    return this.records.get(sequence);
   }
 
-  getByHistoryStep(historyStepId: HistoryStepId) {
-    const sequence = this.historySteps.get(historyStepId);
+  getByHistoryStep(stepId: number) {
+    const sequence = this.historySteps.get(stepId);
     return sequence === undefined ? undefined : this.get(sequence);
   }
 
-  getEntries(options: { includeTerminal?: boolean } = {}) {
-    const result: SpatialSkeletonIntentRecord<
-      RequestedResult,
-      InverseDelta,
-      Metadata,
-      CommittedEditRequestAttempt
-    >[] = [];
-    for (const record of this.records.values()) {
-      if (options.includeTerminal === false && isTerminalIntent(record))
-        continue;
-      result.push(this.snapshot(record));
-    }
-    return result;
+  values(): IterableIterator<SpatialSkeletonIntentRecord<T>> {
+    return this.records.values();
   }
 
-  /**
-   * Removes old terminal records after their effects have been folded into the
-   * caller's retained history workspace.
-   *
-   * Active records do not need successful terminal dependencies in order to
-   * remain blocked: those operations have already completed.  Their edges are
-   * therefore detached while resource indexes are rebuilt over the retained
-   * suffix.  A terminal record that owns the capacity group of an unresolved
-   * coalesced intent is retained until that group settles.
-   */
-  compactTerminalRecords(
-    options: {
-      retainRecent?: number;
-      preserveSequences?: Iterable<number>;
-    } = {},
-  ) {
-    const retainRecent = options.retainRecent ?? 0;
-    if (!Number.isSafeInteger(retainRecent) || retainRecent < 0) {
-      throw new Error("retainRecent must be a non-negative safe integer.");
-    }
-    const terminalSequences = [...this.records.values()]
-      .filter(isTerminalIntent)
-      .map(({ sequence }) => sequence);
-    const removable = new Set(
-      terminalSequences.slice(
-        0,
-        Math.max(0, terminalSequences.length - retainRecent),
-      ),
-    );
-    for (const sequence of options.preserveSequences ?? []) {
-      if (!Number.isSafeInteger(sequence) || sequence <= 0) {
-        throw new Error(
-          "preserveSequences must contain positive safe integers.",
-        );
-      }
-      removable.delete(sequence);
-    }
-    if (removable.size === 0) return 0;
-
-    // A coalesced unresolved intent counts against its original capacity
-    // group. Keep that group root until the final member settles.
+  getFirstUnresolved(): SpatialSkeletonIntentRecord<T> | undefined {
     for (const record of this.records.values()) {
-      if (!isTerminalIntent(record)) {
+      if (!record.terminal) return record;
+    }
+    return undefined;
+  }
+
+  getHistoryEntryRecord(
+    historyEntryId: number,
+    accept: (record: SpatialSkeletonIntentRecord<T>) => boolean = () => true,
+  ): SpatialSkeletonIntentRecord<T> | undefined {
+    let latest: SpatialSkeletonIntentRecord<T> | undefined;
+    for (const record of this.records.values()) {
+      if (record.historyStep.entryId !== historyEntryId || !accept(record)) {
+        continue;
+      }
+      if (record.kind === "execute") return record;
+      latest = record;
+    }
+    return latest;
+  }
+
+  hasUnresolvedDependency(
+    sequence: number,
+    accept: (dependency: SpatialSkeletonIntentRecord<T>) => boolean = () =>
+      true,
+  ) {
+    for (const dependencySequence of this.requireRecord(
+      sequence,
+    ).dependencyKinds.keys()) {
+      const dependency = this.requireRecord(dependencySequence);
+      if (!dependency.terminal && accept(dependency)) return true;
+    }
+    return false;
+  }
+
+  /** Removes and returns terminal records whose history entries are no longer kept. */
+  compactTerminalRecords(
+    retainedHistoryEntryIds: ReadonlySet<number>,
+  ): readonly SpatialSkeletonIntentRecord<T>[] {
+    const removable = new Set<number>();
+    for (const record of this.records.values()) {
+      if (
+        record.terminal &&
+        !(
+          record.kind === "execute" &&
+          retainedHistoryEntryIds.has(record.historyStep.entryId)
+        )
+      ) {
+        removable.add(record.sequence);
+      }
+    }
+    if (removable.size === 0) return [];
+
+    // Keep a capacity group's first record until every coalesced member finishes.
+    for (const record of this.records.values()) {
+      if (!record.terminal) {
         removable.delete(record.capacityGroupSequence);
       }
     }
-    if (removable.size === 0) return 0;
+    if (removable.size === 0) return [];
 
+    const removed: SpatialSkeletonIntentRecord<T>[] = [];
     for (const sequence of removable) {
-      const record = this.records.get(sequence);
-      if (record === undefined) continue;
-      if (this.historySteps.get(record.historyStepId) === sequence) {
-        this.historySteps.delete(record.historyStepId);
-      }
+      const record = this.records.get(sequence)!;
+      removed.push(record);
+      this.historySteps.delete(record.historyStep.stepId);
       this.records.delete(sequence);
     }
     for (const record of this.records.values()) {
       for (const sequence of removable) {
         record.dependencyKinds.delete(sequence);
-        record.resourceDependencySequences.delete(sequence);
-        record.semanticDependencySequences.delete(sequence);
       }
     }
     this.rebuildResourceDependencyIndexes();
-    return removable.size;
-  }
-
-  getBlockingDependencies(sequence: number) {
-    const record = this.requireRecord(sequence);
-    const result: number[] = [];
-    for (const dependency of record.dependencyKinds.keys()) {
-      const dependencyRecord = this.requireRecord(dependency);
-      if (!isTerminalIntent(dependencyRecord)) result.push(dependency);
-    }
-    return result.sort((a, b) => a - b);
+    return removed;
   }
 
   setPreviewState(sequence: number, state: SpatialSkeletonPreviewState) {
     const record = this.requireRecord(sequence);
     const current = record.state.preview;
-    if (current === state) return false;
+    if (current === state) return;
     if (!previewSteps[current].has(state)) {
       throw new SpatialSkeletonIntentInvariantError(
-        `Invalid preview transition ${current} -> ${state} for intent ${sequence}.`,
+        `Invalid preview state change ${current} -> ${state} for intent ${sequence}.`,
       );
     }
-    record.state = { ...record.state, preview: state };
-    return true;
+    setState(record, { ...record.state, preview: state });
   }
 
-  /**
-   * Atomically installs prepared or refolded forward/inverse artifacts and
-   * any plan metadata rebuilt from their canonical history recipes.
-   *
-   * Every record is validated before any record is changed.  The preparing
-   * state is accepted because first-preview adoption notifies immediately
-   * before the engine advances that same record to `exact`.
-   */
+  /** Validates every record before changing any. */
   refreshIntentPreviews(
-    intentPreviews: readonly {
-      readonly sequence: number;
-      readonly requestedResult: RequestedResult;
-      readonly inverseDelta: InverseDelta;
-      readonly metadata?: Metadata;
-    }[],
+    intentPreviews: readonly SpatialSkeletonIntentPreviewRefresh<T>[],
   ) {
-    const replacements: Array<{
-      readonly record: MutableSpatialSkeletonIntentRecord<
-        HistoryStepId,
-        RequestedResult,
-        InverseDelta,
-        Metadata,
-        CommittedEditRequestAttempt
-      >;
-      readonly requestedResult: RequestedResult;
-      readonly inverseDelta: InverseDelta;
-      readonly metadata?: Metadata;
-    }> = [];
     const seen = new Set<number>();
+    for (const { intentId } of intentPreviews) {
+      if (seen.has(intentId)) {
+        throw new SpatialSkeletonIntentInvariantError(
+          `Intent preview refresh contains duplicate intent ${intentId}.`,
+        );
+      }
+      seen.add(intentId);
+      this.requireRefreshable(intentId);
+    }
     for (const intentPreview of intentPreviews) {
-      if (seen.has(intentPreview.sequence)) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Preview artifact refresh contains duplicate intent ${intentPreview.sequence}.`,
-        );
-      }
-      seen.add(intentPreview.sequence);
-      const record = this.requireRecord(intentPreview.sequence);
-      if (
-        record.state.preview !== "preparing" &&
-        record.state.preview !== "exact"
-      ) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Intent ${intentPreview.sequence} cannot refresh exact preview artifacts from preview state ${record.state.preview}.`,
-        );
-      }
-      if (isTerminalIntent(record)) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Terminal intent ${intentPreview.sequence} cannot refresh exact preview artifacts.`,
-        );
-      }
-      replacements.push({
-        record,
-        requestedResult: intentPreview.requestedResult,
-        inverseDelta: intentPreview.inverseDelta,
-        metadata: intentPreview.metadata,
-      });
-    }
-    for (const replacement of replacements) {
-      replacement.record.requestedResult = replacement.requestedResult;
-      replacement.record.inverseDelta = replacement.inverseDelta;
-      if (replacement.metadata !== undefined) {
-        replacement.record.metadata = replacement.metadata;
+      const record = this.requireRecord(intentPreview.intentId);
+      record.preview = intentPreview.preview;
+      record.inversePreview = intentPreview.inversePreview;
+      if (intentPreview.plan !== undefined) {
+        record.plan = intentPreview.plan;
       }
     }
-    return replacements.map(({ record }) => this.snapshot(record));
   }
 
-  /** Refreshes a retained terminal recipe after authoritative Redo adoption. */
+  resetPreparation(sequence: number) {
+    const record = this.requireRefreshable(sequence);
+    record.plan = undefined;
+    record.preview = undefined;
+    record.inversePreview = undefined;
+  }
+
   refreshRetainedRecord(
     sequence: number,
     replacement: {
-      readonly requestedResult: RequestedResult;
-      readonly inverseDelta: InverseDelta;
-      readonly metadata?: Metadata;
+      readonly preview: T["preview"];
+      readonly inversePreview: T["inversePreview"];
+      readonly plan: T["plan"] | undefined;
     },
   ) {
     const record = this.requireRecord(sequence);
-    if (!isTerminalIntent(record)) {
+    if (!record.terminal) {
       throw new SpatialSkeletonIntentInvariantError(
-        `Retained intent ${sequence} must be terminal before its canonical recipe is refreshed.`,
+        `Retained intent ${sequence} must be terminal before its recipe is refreshed.`,
       );
     }
-    record.requestedResult = replacement.requestedResult;
-    record.inverseDelta = replacement.inverseDelta;
-    if (replacement.metadata !== undefined) {
-      record.metadata = replacement.metadata;
-    }
-    return this.snapshot(record);
+    record.preview = replacement.preview;
+    record.inversePreview = replacement.inversePreview;
+    record.plan = replacement.plan;
   }
 
   setReconciliationState(
@@ -673,15 +535,13 @@ export class SpatialSkeletonIntentJournal<
     reconciliation: SpatialSkeletonReconciliationState,
   ) {
     const record = this.requireRecord(sequence);
-    if (record.state.reconciliation === reconciliation) return false;
-    record.state = { ...record.state, reconciliation };
-    return true;
+    if (record.state.reconciliation === reconciliation) return;
+    setState(record, { ...record.state, reconciliation });
   }
 
-  /** Advances the canonical physical cursor after one validated commit. */
   recordCommittedEditRequestAttempt(
     sequence: number,
-    attempt: CommittedEditRequestAttempt,
+    attempt: SpatialSkeletonCommittedAttempt<T>,
   ) {
     const record = this.requireRecord(sequence);
     if (record.state.authority !== "running") {
@@ -689,10 +549,10 @@ export class SpatialSkeletonIntentJournal<
         `Intent ${sequence} cannot record an edit request while authority is ${record.state.authority}.`,
       );
     }
-    record.committedEditRequestAttempts.push(
-      Object.freeze({ ...attempt }) as CommittedEditRequestAttempt,
-    );
-    return this.snapshot(record);
+    record.committedEditRequestAttempts = Object.freeze([
+      ...record.committedEditRequestAttempts,
+      attempt,
+    ]);
   }
 
   markAuthorityCommitted(sequence: number) {
@@ -705,19 +565,14 @@ export class SpatialSkeletonIntentJournal<
         `Intent ${sequence} cannot commit authority before a running edit request succeeds.`,
       );
     }
-    record.state = {
+    setState(record, {
       ...record.state,
       authority: "committed",
       unchangedReason: undefined,
-    };
-    return this.snapshot(record);
+    });
   }
 
-  /**
-   * Atomically claims one exact, dependency-ready logical plan.  The
-   * authority lifecycle remains visibly queued while the scheduler waits for
-   * a lease; `markAuthorityCommitStarted` advances it at the adapter boundary.
-   */
+  /** The intent waits for its lock in authority state `waiting`. */
   claimAuthorityPlan(sequence: number) {
     const record = this.requireRecord(sequence);
     if (record.state.authority !== "queued") return false;
@@ -726,16 +581,15 @@ export class SpatialSkeletonIntentJournal<
         `Intent ${sequence} cannot claim authority from preview state ${record.state.preview}.`,
       );
     }
-    if (this.getBlockingDependencies(sequence).length !== 0) {
+    if (this.hasUnresolvedDependency(sequence)) {
       throw new SpatialSkeletonIntentInvariantError(
         `Intent ${sequence} cannot claim authority while a dependency is unresolved.`,
       );
     }
-    record.state = { ...record.state, authority: "waiting" };
+    setState(record, { ...record.state, authority: "waiting" });
     return true;
   }
 
-  /** Marks the scheduler's exact adapter-commit boundary. */
   markAuthorityCommitStarted(sequence: number) {
     const record = this.requireRecord(sequence);
     if (record.state.authority === "running") return false;
@@ -744,34 +598,27 @@ export class SpatialSkeletonIntentJournal<
         `Intent ${sequence} cannot start transport while authority is ${record.state.authority}.`,
       );
     }
-    record.state = { ...record.state, authority: "running" };
+    setState(record, { ...record.state, authority: "running" });
     return true;
   }
 
-  /** Records a Reload-required authority outcome without falsely settling history. */
+  /** Leaves the history step pushed. */
   requireReloadFor(sequence: number, authority: "committed" | "indeterminate") {
     const record = this.requireRecord(sequence);
-    if (
-      record.state.authority !== "queued" &&
-      record.state.authority !== "waiting" &&
-      record.state.authority !== "running" &&
-      record.state.authority !== "committed" &&
-      record.state.authority !== "indeterminate"
-    ) {
+    if (record.state.authority === "unchanged") {
       throw new SpatialSkeletonIntentInvariantError(
         `Intent ${sequence} cannot require reload while authority is ${record.state.authority}.`,
       );
     }
-    record.state = {
+    setState(record, {
       ...record.state,
       authority,
       reconciliation: "blocked",
       history: "pushed",
-    };
-    return this.snapshot(record);
+    });
   }
 
-  /** Settles one definitively unchanged intent without cascading. */
+  /** Does not reject later intents. */
   resolveUnchanged(
     sequence: number,
     unchangedReason: Exclude<SpatialSkeletonUnchangedReason, "no-op">,
@@ -786,34 +633,32 @@ export class SpatialSkeletonIntentJournal<
         `Intent ${sequence} cannot settle unchanged after authority ${record.state.authority}.`,
       );
     }
-    record.state = {
+    setState(record, {
       ...record.state,
       preview: "rolled-back",
       authority: "unchanged",
       unchangedReason,
       reconciliation: "not-required",
       history: "rejected",
-    };
+    });
     record.rejectionReason = error;
     this.rebuildLastWriterIndex();
-    return this.snapshot(record);
   }
 
-  /** Finishes a confirmed or physical no-op intent without cascading. */
   resolveCommitted(sequence: number, outcome: "committed" | "no-op") {
     const record = this.requireRecord(sequence);
-    if (this.getBlockingDependencies(sequence).length !== 0) {
+    if (this.hasUnresolvedDependency(sequence)) {
       throw new SpatialSkeletonIntentInvariantError(
         `Intent ${sequence} cannot settle while an earlier dependency is unresolved.`,
       );
     }
-    if (isTerminalIntent(record)) {
+    if (record.terminal) {
       if (isRejectedIntent(record)) {
         throw new SpatialSkeletonIntentInvariantError(
           `Rejected intent ${sequence} cannot be settled successfully.`,
         );
       }
-      return this.snapshot(record);
+      return;
     }
     if (outcome === "committed" && record.state.authority !== "committed") {
       throw new SpatialSkeletonIntentInvariantError(
@@ -835,10 +680,11 @@ export class SpatialSkeletonIntentJournal<
       )
     ) {
       throw new SpatialSkeletonIntentInvariantError(
-        `Invalid successful preview settlement from ${record.state.preview} for ${outcome}.`,
+        `Invalid successful preview outcome from ${record.state.preview} for ${outcome}.`,
       );
     }
-    record.state =
+    setState(
+      record,
       outcome === "no-op"
         ? {
             ...record.state,
@@ -854,20 +700,12 @@ export class SpatialSkeletonIntentJournal<
             authority: "committed",
             reconciliation: "complete",
             history: "advanced",
-          };
-    return this.snapshot(record);
+          },
+    );
+    record.committedEditRequestAttempts = [];
   }
 
-  /**
-   * Atomically settles an unsent intent and its opposite as a physical no-op.
-   *
-   * This is intentionally different from two `settleSuccessful` calls.  The
-   * canceled execute may itself be ordered after unresolved work, but neither
-   * member of the pair will now issue a POST.  Their dependency edges must be
-   * detached together so the earlier physical writer remains authoritative.
-   * Coalescing is unsafe once any other active intent has observed either
-   * preview, and is rejected in that case.
-   */
+  /** Cancels a queued intent and its coalesced opposite together as a no-op. Rejected once another active intent depends on either. */
   resolveQueuedCancellationPair(
     targetSequence: number,
     oppositeSequence: number,
@@ -877,8 +715,8 @@ export class SpatialSkeletonIntentJournal<
     if (
       target.state.authority !== "queued" ||
       opposite.state.authority !== "queued" ||
-      isTerminalIntent(target) ||
-      isTerminalIntent(opposite)
+      target.terminal ||
+      opposite.terminal
     ) {
       throw new SpatialSkeletonIntentInvariantError(
         "Only two unresolved queued intents can be canceled as a no-op pair.",
@@ -894,56 +732,45 @@ export class SpatialSkeletonIntentJournal<
     }
     if (opposite.state.preview !== "exact") {
       throw new SpatialSkeletonIntentInvariantError(
-        `Cancellation intent ${oppositeSequence} must publish its exact rollback preview before settlement.`,
+        `Cancellation intent ${oppositeSequence} must stage its rollback preview before its outcome.`,
       );
     }
     for (const sequence of [targetSequence, oppositeSequence]) {
-      const externalDependent = [
-        ...(this.reverseDependents.get(sequence) ?? []),
-      ].find(
-        (dependentSequence) =>
+      for (const dependentSequence of this.reverseDependents.get(sequence) ??
+        []) {
+        if (
           dependentSequence !== oppositeSequence &&
-          !isTerminalIntent(this.requireRecord(dependentSequence)),
-      );
-      if (externalDependent !== undefined) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Intent ${sequence} cannot be canceled after active intent ${externalDependent} observed it.`,
-        );
+          !this.requireRecord(dependentSequence).terminal
+        ) {
+          throw new SpatialSkeletonIntentInvariantError(
+            `Intent ${sequence} cannot be canceled after active intent ${dependentSequence} observed it.`,
+          );
+        }
       }
     }
 
     for (const record of [target, opposite]) {
-      record.resourceDependencySequences.clear();
-      record.semanticDependencySequences.clear();
       record.dependencyKinds.clear();
       record.rejectionReason = undefined;
     }
-    target.state = {
+    setState(target, {
       preview: "rolled-back",
       authority: "unchanged",
       unchangedReason: "no-op",
       reconciliation: "not-required",
       history: "advanced",
-    };
-    opposite.state = {
+    });
+    setState(opposite, {
       preview: "promoted",
       authority: "unchanged",
       unchangedReason: "no-op",
       reconciliation: "not-required",
       history: "advanced",
-    };
+    });
     this.rebuildResourceDependencyIndexes();
-    return {
-      target: this.snapshot(target),
-      opposite: this.snapshot(opposite),
-    };
   }
 
-  /**
-   * Atomically rejects one definitive-failure root and every later active
-   * intent. Earlier geometry survives; the engine restores history before
-   * the failed transition separately after this journal transition.
-   */
+  /** Rejects the intent and every later active intent. History is restored separately. */
   rejectActiveSuffix(
     sequence: number,
     options: {
@@ -953,9 +780,9 @@ export class SpatialSkeletonIntentJournal<
     },
   ) {
     const root = this.requireRecord(sequence);
-    if (isTerminalIntent(root)) return [];
+    if (root.terminal) return;
     const suffix = [...this.records.values()].filter(
-      (record) => record.sequence >= sequence && !isTerminalIntent(record),
+      (record) => record.sequence >= sequence && !record.terminal,
     );
     for (const record of suffix) {
       if (
@@ -970,116 +797,18 @@ export class SpatialSkeletonIntentJournal<
     }
     for (const record of suffix) {
       const isRoot = record.sequence === sequence;
-      record.state = {
+      setState(record, {
         ...record.state,
         preview: "rolled-back",
         authority: "unchanged",
         unchangedReason: isRoot ? options.rootReason : "not-started",
         reconciliation: "not-required",
         history: "rejected",
-      };
+      });
       record.rejectionReason = isRoot ? options.rootError : options.laterError;
     }
     root.canceledLaterIntentCount = suffix.length - 1;
     this.rebuildLastWriterIndex();
-    return suffix.map((record) => this.snapshot(record));
-  }
-
-  assertInvariants() {
-    let previousSequence = 0;
-    const expectedLastWriters = new Map<string, number>();
-    const expectedReverseDependents = new Map<number, Set<number>>();
-    const capacityGroups = new Set<number>();
-    for (const record of this.records.values()) {
-      if (record.sequence <= previousSequence) {
-        throw new SpatialSkeletonIntentInvariantError(
-          "Intent sequences must be strictly increasing.",
-        );
-      }
-      previousSequence = record.sequence;
-      if (this.historySteps.get(record.historyStepId) !== record.sequence) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `History ticket index is inconsistent for intent ${record.sequence}.`,
-        );
-      }
-      if (
-        record.capacityGroupSequence > record.sequence ||
-        !this.records.has(record.capacityGroupSequence)
-      ) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Intent ${record.sequence} has an invalid capacity group.`,
-        );
-      }
-      for (const dependency of record.dependencyKinds.keys()) {
-        if (dependency >= record.sequence || !this.records.has(dependency)) {
-          throw new SpatialSkeletonIntentInvariantError(
-            `Intent ${record.sequence} has a missing or non-earlier dependency ${dependency}.`,
-          );
-        }
-        let dependents = expectedReverseDependents.get(dependency);
-        if (dependents === undefined) {
-          dependents = new Set();
-          expectedReverseDependents.set(dependency, dependents);
-        }
-        dependents.add(record.sequence);
-        if (
-          !isTerminalIntent(record) &&
-          isRejectedIntent(this.requireRecord(dependency))
-        ) {
-          throw new SpatialSkeletonIntentInvariantError(
-            `Active intent ${record.sequence} depends on rejected intent ${dependency}.`,
-          );
-        }
-      }
-      if (
-        (record.state.authority === "waiting" ||
-          record.state.authority === "running") &&
-        this.getBlockingDependencies(record.sequence).length !== 0
-      ) {
-        throw new SpatialSkeletonIntentInvariantError(
-          `Submitted intent ${record.sequence} has an unresolved dependency.`,
-        );
-      }
-      if (isTerminalIntent(record)) {
-        if (isRejectedIntent(record) && record.state.history !== "rejected") {
-          throw new SpatialSkeletonIntentInvariantError(
-            `Rejected intent ${record.sequence} must reject history.`,
-          );
-        }
-        if (!isRejectedIntent(record) && record.state.history !== "advanced") {
-          throw new SpatialSkeletonIntentInvariantError(
-            `Successful intent ${record.sequence} must advance history.`,
-          );
-        }
-      } else {
-        capacityGroups.add(record.capacityGroupSequence);
-      }
-      if (isEffectiveResourceWriter(record)) {
-        for (const resource of record.resources) {
-          if (resource.access === "write") {
-            expectedLastWriters.set(
-              getSpatialSkeletonLogicalResourceKey(resource.handle),
-              record.sequence,
-            );
-          }
-        }
-      }
-    }
-    if (capacityGroups.size > this.capacity) {
-      throw new SpatialSkeletonIntentInvariantError(
-        "Unresolved work exceeds the journal capacity.",
-      );
-    }
-    if (!mapsEqual(expectedLastWriters, this.lastWriterByResource)) {
-      throw new SpatialSkeletonIntentInvariantError(
-        "The last-writer resource index is inconsistent.",
-      );
-    }
-    if (!setMapsEqual(expectedReverseDependents, this.reverseDependents)) {
-      throw new SpatialSkeletonIntentInvariantError(
-        "The reverse-dependent index is inconsistent.",
-      );
-    }
   }
 
   private requireRecord(sequence: number) {
@@ -1087,6 +816,24 @@ export class SpatialSkeletonIntentJournal<
     if (record === undefined) {
       throw new SpatialSkeletonIntentInvariantError(
         `Unknown optimistic intent sequence ${sequence}.`,
+      );
+    }
+    return record;
+  }
+
+  private requireRefreshable(sequence: number) {
+    const record = this.requireRecord(sequence);
+    if (
+      record.state.preview !== "preparing" &&
+      record.state.preview !== "exact"
+    ) {
+      throw new SpatialSkeletonIntentInvariantError(
+        `Intent ${sequence} cannot refresh intent previews from preview state ${record.state.preview}.`,
+      );
+    }
+    if (record.terminal) {
+      throw new SpatialSkeletonIntentInvariantError(
+        `Terminal intent ${sequence} cannot refresh intent previews.`,
       );
     }
     return record;
@@ -1120,15 +867,9 @@ export class SpatialSkeletonIntentJournal<
 
   private validateCoalescing(
     resources: readonly SpatialSkeletonIntentResource[],
-    target: MutableSpatialSkeletonIntentRecord<
-      HistoryStepId,
-      RequestedResult,
-      InverseDelta,
-      Metadata,
-      CommittedEditRequestAttempt
-    >,
+    target: MutableSpatialSkeletonIntentRecord<T>,
   ) {
-    if (isTerminalIntent(target)) {
+    if (target.terminal) {
       throw new SpatialSkeletonIntentInvariantError(
         `Cannot coalesce into terminal intent ${target.sequence}.`,
       );
@@ -1138,16 +879,14 @@ export class SpatialSkeletonIntentJournal<
         `Cannot coalesce into intent ${target.sequence} after its plan was claimed.`,
       );
     }
-    const activeObserver = [
-      ...(this.reverseDependents.get(target.sequence) ?? []),
-    ].find(
-      (dependentSequence) =>
-        !isTerminalIntent(this.requireRecord(dependentSequence)),
-    );
-    if (activeObserver !== undefined) {
-      throw new SpatialSkeletonIntentInvariantError(
-        `Cannot coalesce intent ${target.sequence} after active intent ${activeObserver} observed it.`,
-      );
+    for (const dependentSequence of this.reverseDependents.get(
+      target.sequence,
+    ) ?? []) {
+      if (!this.requireRecord(dependentSequence).terminal) {
+        throw new SpatialSkeletonIntentInvariantError(
+          `Cannot coalesce intent ${target.sequence} after active intent ${dependentSequence} observed it.`,
+        );
+      }
     }
     const writeKeys = resources
       .filter((resource) => resource.access === "write")
@@ -1186,7 +925,6 @@ export class SpatialSkeletonIntentJournal<
 
   private rebuildResourceDependencyIndexes() {
     for (const record of this.records.values()) {
-      record.resourceDependencySequences.clear();
       for (const [dependency, kinds] of record.dependencyKinds) {
         kinds.delete("resource");
         if (kinds.size === 0) record.dependencyKinds.delete(dependency);
@@ -1201,13 +939,7 @@ export class SpatialSkeletonIntentJournal<
         );
         const dependency = this.lastWriterByResource.get(resourceKey);
         if (dependency !== undefined) {
-          record.resourceDependencySequences.add(dependency);
-          let kinds = record.dependencyKinds.get(dependency);
-          if (kinds === undefined) {
-            kinds = new Set();
-            record.dependencyKinds.set(dependency, kinds);
-          }
-          kinds.add("resource");
+          addDependencyKind(record.dependencyKinds, dependency, "resource");
         }
         if (resource.access === "write") {
           this.lastWriterByResource.set(resourceKey, record.sequence);
@@ -1230,69 +962,4 @@ export class SpatialSkeletonIntentJournal<
       }
     }
   }
-
-  private snapshot(
-    record: MutableSpatialSkeletonIntentRecord<
-      HistoryStepId,
-      RequestedResult,
-      InverseDelta,
-      Metadata,
-      CommittedEditRequestAttempt
-    >,
-  ): SpatialSkeletonIntentRecord<
-    RequestedResult,
-    InverseDelta,
-    Metadata,
-    CommittedEditRequestAttempt
-  > {
-    return Object.freeze({
-      sequence: record.sequence,
-      kind: record.kind,
-      resources: Object.freeze([...record.resources]),
-      resourceDependencySequences: Object.freeze(
-        sorted(record.resourceDependencySequences),
-      ),
-      semanticDependencySequences: Object.freeze(
-        sorted(record.semanticDependencySequences),
-      ),
-      dependencySequences: Object.freeze(sorted(record.dependencyKinds.keys())),
-      capacityGroupSequence: record.capacityGroupSequence,
-      requestedResult: record.requestedResult,
-      inverseDelta: record.inverseDelta,
-      metadata: record.metadata,
-      state: Object.freeze({ ...record.state }),
-      committedEditRequestAttempts: Object.freeze([
-        ...record.committedEditRequestAttempts,
-      ]),
-      canceledLaterIntentCount: record.canceledLaterIntentCount,
-      terminal: isTerminalIntent(record),
-      rejectionReason: record.rejectionReason,
-    });
-  }
-}
-
-function mapsEqual<Key, Value>(a: Map<Key, Value>, b: Map<Key, Value>) {
-  if (a.size !== b.size) return false;
-  for (const [key, value] of a) {
-    if (!b.has(key) || !Object.is(b.get(key), value)) return false;
-  }
-  return true;
-}
-
-function setMapsEqual<Key, Value>(
-  a: Map<Key, Set<Value>>,
-  b: Map<Key, Set<Value>>,
-) {
-  if (a.size !== b.size) return false;
-  for (const [key, values] of a) {
-    const otherValues = b.get(key);
-    if (
-      otherValues === undefined ||
-      values.size !== otherValues.size ||
-      [...values].some((value) => !otherValues.has(value))
-    ) {
-      return false;
-    }
-  }
-  return true;
 }

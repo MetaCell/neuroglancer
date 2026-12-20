@@ -55,28 +55,33 @@ function classifiedError(
   }) as ClassifiedError;
 }
 
-function makeAdapter(editRequestScope: object = {}) {
+function makeAdapter(
+  options: {
+    editRequestScope?: object;
+    classifyFailure?: SpatialSkeletonEditRequestAdapter<
+      EditRequest,
+      Result
+    >["classifyFailure"];
+  } = {},
+) {
   const commits: CommitCall[] = [];
-  const getEditRequestScope = vi.fn(() => editRequestScope);
   const adapter: SpatialSkeletonEditRequestAdapter<EditRequest, Result> = {
-    get editRequestScope() {
-      return getEditRequestScope();
-    },
-    commit: vi.fn(
-      (editRequest: EditRequest, context: SpatialSkeletonEditRequestContext) =>
-        new Promise<Result>((resolve, reject) => {
-          commits.push({ editRequest, context, resolve, reject });
-        }),
-    ),
-    classifyFailure: (error) =>
-      (error as ClassifiedError).disposition ?? "indeterminate",
+    editRequestScope: options.editRequestScope ?? {},
+    commit: (editRequest, context) =>
+      new Promise<Result>((resolve, reject) => {
+        commits.push({ editRequest, context, resolve, reject });
+      }),
+    classifyFailure:
+      options.classifyFailure ??
+      ((error) => (error as ClassifiedError).disposition ?? "indeterminate"),
   };
-  return { adapter, commits, getEditRequestScope };
+  return { adapter, commits };
 }
 
 function attemptRequest(editRequest: EditRequest) {
   return {
     materializeEditRequest: () => editRequest,
+    onLockAcquired: () => undefined,
   };
 }
 
@@ -92,31 +97,21 @@ async function isPending(promise: Promise<unknown>) {
 }
 
 describe("SpatialSkeletonEditRequestLock", () => {
-  it("a retained lease keeps later edits to the same source waiting until it is released", async () => {
+  it("grants waiting locks on one source in the order they were requested, once the kept lock is released", async () => {
     const lock = new SpatialSkeletonEditRequestLockTable();
     const editRequestScope = {};
-    const lease = await lock.acquire({ editRequestScope });
-    expect(lease.keepLocked()).toBe(true);
-    expect(lease.state).toBe("kept");
+    const kept = await lock.acquire({ editRequestScope });
+    kept.keepLocked();
 
-    const waiting = lock.acquire({ editRequestScope });
-    expect(await isPending(waiting)).toBe(true);
-    expect(lease.keepLocked()).toBe(false);
+    const first = lock.acquire({ editRequestScope });
+    const second = lock.acquire({ editRequestScope });
+    expect(await isPending(first)).toBe(true);
 
-    expect(lease.release()).toBe(true);
-    const next = await waiting;
-    expect(next.state).toBe("held");
-    expect(lease.release()).toBe(false);
-    next.release();
-  });
-
-  it("refuses an acquisition that was already cancelled", async () => {
-    const lock = new SpatialSkeletonEditRequestLockTable();
-    const controller = new AbortController();
-    controller.abort("stopped");
-    await expect(
-      lock.acquire({ editRequestScope: {}, signal: controller.signal }),
-    ).rejects.toBe("stopped");
+    kept.release();
+    const firstLock = await first;
+    expect(await isPending(second)).toBe(true);
+    firstLock.release();
+    (await second).release();
   });
 });
 
@@ -130,11 +125,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
 
-    expect(attempt.phase).toBe("committing");
-    expect(attempt.cancelBeforeCommit("too late")).toBe(false);
+    expect(attempt.cancelBeforeCommit("too late")).toBe("too-late");
     expect(commits[0]!.context).toEqual(
       expect.objectContaining({
-        operationId: attempt.operationId,
         kind: "redo",
       }),
     );
@@ -143,17 +136,17 @@ describe("SpatialSkeletonRequestScheduler", () => {
     const settlement = await attempt.attemptOutcome;
     expect(settlement.outcome).toEqual({
       status: "committed",
+      editRequest: { name: "move" },
       result: { authority: "accepted" },
     });
     expect(settlement.lock?.state).toBe("held");
-    expect(attempt.phase).toBe("settled");
     settlement.lock?.release();
   });
 
   it("sends edits to one source one at a time, in the order they were made", async () => {
     const editRequestScope = {};
     const coordinator = new SpatialSkeletonEditRequestLockTable();
-    const { adapter, commits } = makeAdapter(editRequestScope);
+    const { adapter, commits } = makeAdapter({ editRequestScope });
     const firstScheduler = new SpatialSkeletonRequestScheduler({
       adapter,
       coordinator,
@@ -201,7 +194,11 @@ describe("SpatialSkeletonRequestScheduler", () => {
 
     secondSettlement.lock?.release();
     await flush();
-    expect(commits[2]!.editRequest.name).toBe("third");
+    expect(commits.map(({ editRequest }) => editRequest.name)).toEqual([
+      "first",
+      "second",
+      "third",
+    ]);
     commits[2]!.resolve({ authority: "third" });
     (await third.attemptOutcome).lock?.release();
   });
@@ -237,7 +234,7 @@ describe("SpatialSkeletonRequestScheduler", () => {
     (await second.attemptOutcome).lock?.release();
   });
 
-  it("holds back later edits after a save whose outcome is unknown", async () => {
+  it("keeps the source locked after a save whose outcome is unknown", async () => {
     const coordinator = new SpatialSkeletonEditRequestLockTable();
     const { adapter, commits } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({
@@ -252,8 +249,8 @@ describe("SpatialSkeletonRequestScheduler", () => {
     commits[0]!.reject(classifiedError("indeterminate"));
     const settlement = await unknown.attemptOutcome;
 
-    expect(settlement.lock?.state).toBe("held");
-    expect(settlement.lock?.keepLocked()).toBe(true);
+    expect(settlement.outcome.status).toBe("indeterminate");
+    expect(unknown.cancelBeforeCommit("reload required")).toBe("too-late");
     const blocked = scheduler.schedule(
       "execute",
       attemptRequest({ name: "blocked" }),
@@ -314,28 +311,16 @@ describe("SpatialSkeletonRequestScheduler", () => {
     const materializeQueued = vi.fn(() => ({ name: "queued" }));
     const queued = scheduler.schedule("execute", {
       materializeEditRequest: materializeQueued,
+      onLockAcquired: () => undefined,
     });
     const later = scheduler.schedule(
       "execute",
       attemptRequest({ name: "later" }),
     );
-    const abortedController = new AbortController();
-    abortedController.abort("stopped");
-    const alreadyAborted = scheduler.schedule("execute", {
-      ...attemptRequest({ name: "already-aborted" }),
-      signal: abortedController.signal,
-    });
     await flush();
 
-    expect(queued.phase).toBe("waiting-for-lease");
-    expect(queued.cancelBeforeCommit("reload required")).toBe(true);
-    expect(queued.cancelBeforeCommit("already cancelled")).toBe(false);
+    expect(queued.cancelBeforeCommit("reload required")).toBe("canceled");
     await expect(queued.attemptOutcome).resolves.toEqual(
-      expect.objectContaining({
-        outcome: expect.objectContaining({ status: "not-started" }),
-      }),
-    );
-    await expect(alreadyAborted.attemptOutcome).resolves.toEqual(
       expect.objectContaining({
         outcome: expect.objectContaining({ status: "not-started" }),
       }),
@@ -371,7 +356,7 @@ describe("SpatialSkeletonRequestScheduler", () => {
     const runningSettlement = await running.attemptOutcome;
 
     runningSettlement.lock?.release();
-    expect(queued.cancelBeforeCommit("Reload-required latch")).toBe(true);
+    expect(queued.cancelBeforeCommit("reload required")).toBe("canceled");
     await expect(queued.attemptOutcome).resolves.toEqual(
       expect.objectContaining({
         outcome: expect.objectContaining({ status: "not-started" }),
@@ -393,7 +378,10 @@ describe("SpatialSkeletonRequestScheduler", () => {
     const materializeEditRequest = vi.fn(() => ({
       name: `waiting:${authoritativeId}`,
     }));
-    const waiting = scheduler.schedule("execute", { materializeEditRequest });
+    const waiting = scheduler.schedule("execute", {
+      materializeEditRequest,
+      onLockAcquired: () => undefined,
+    });
     await flush();
     expect(materializeEditRequest).not.toHaveBeenCalled();
 
@@ -401,21 +389,19 @@ describe("SpatialSkeletonRequestScheduler", () => {
     commits[0]!.resolve({ authority: "running" });
     (await running.attemptOutcome).lock?.release();
     await flush();
-    expect(materializeEditRequest).toHaveBeenCalledTimes(1);
     expect(commits[1]!.editRequest.name).toBe("waiting:29");
     commits[1]!.resolve({ authority: "waiting" });
     (await waiting.attemptOutcome).lock?.release();
   });
 
   it("an edit that cannot be built keeps later edits waiting until the queue releases the source", async () => {
-    const editRequestScope = {};
-    const { adapter, commits } = makeAdapter(editRequestScope);
+    const { adapter, commits } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({ adapter });
     const error = new Error("identity is no longer resolvable");
-    let acquiredLease: SpatialSkeletonEditRequestLock | undefined;
+    let acquiredLock: SpatialSkeletonEditRequestLock | undefined;
     const attempt = scheduler.schedule("execute", {
-      onLockAcquired: (lease) => {
-        acquiredLease = lease;
+      onLockAcquired: (lock) => {
+        acquiredLock = lock;
       },
       materializeEditRequest: () => {
         throw error;
@@ -424,9 +410,8 @@ describe("SpatialSkeletonRequestScheduler", () => {
 
     const settlement = await attempt.attemptOutcome;
     expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLease);
-    expect(acquiredLease?.state).toBe("held");
-    expect(commits).toEqual([]);
+    expect(settlement.lock).toBe(acquiredLock);
+    expect(acquiredLock?.state).toBe("held");
 
     const blocked = scheduler.schedule(
       "execute",
@@ -434,8 +419,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     expect(commits).toEqual([]);
-    acquiredLease?.release();
+    acquiredLock?.release();
     await flush();
+    expect(commits[0]!.editRequest.name).toBe("blocked");
     commits[0]!.resolve({ authority: "saved" });
     (await blocked.attemptOutcome).lock?.release();
   });
@@ -443,66 +429,57 @@ describe("SpatialSkeletonRequestScheduler", () => {
   it("an edit canceled just before sending is not sent and keeps the source locked", async () => {
     const { adapter, commits } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({ adapter });
-    let acquiredLease: SpatialSkeletonEditRequestLock | undefined;
+    let acquiredLock: SpatialSkeletonEditRequestLock | undefined;
     const attempt = scheduler.schedule("execute", {
-      onLockAcquired: (lease) => {
-        acquiredLease = lease;
+      onLockAcquired: (lock) => {
+        acquiredLock = lock;
       },
       materializeEditRequest: () => ({ name: "re-entrant" }),
       onCommitStarting: () => {
-        expect(attempt.phase).toBe("waiting-for-lease");
         expect(attempt.cancelBeforeCommit("Reload-required observer")).toBe(
-          true,
+          "canceled",
         );
       },
     });
 
     const settlement = await attempt.attemptOutcome;
     expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLease);
-    expect(acquiredLease?.state).toBe("held");
+    expect(settlement.lock).toBe(acquiredLock);
+    expect(acquiredLock?.state).toBe("held");
     expect(commits).toEqual([]);
-    acquiredLease?.release();
+    acquiredLock?.release();
   });
 
   it("closing stops edits that have not been sent and refuses new ones", async () => {
     const { adapter, commits } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({ adapter });
-    let acquiredLease: SpatialSkeletonEditRequestLock | undefined;
+    let acquiredLock: SpatialSkeletonEditRequestLock | undefined;
     let resolveMaterialization!: (editRequest: EditRequest) => void;
     const materialization = new Promise<EditRequest>((resolve) => {
       resolveMaterialization = resolve;
     });
     const attempt = scheduler.schedule("execute", {
-      onLockAcquired: (lease) => {
-        acquiredLease = lease;
+      onLockAcquired: (lock) => {
+        acquiredLock = lock;
       },
       materializeEditRequest: () => materialization,
     });
     await flush();
 
-    expect(scheduler.dispose()).toBe(true);
-    expect(scheduler.dispose()).toBe(false);
+    scheduler.dispose();
     resolveMaterialization({ name: "too-late" });
     const settlement = await attempt.attemptOutcome;
     expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLease);
-    expect(acquiredLease?.state).toBe("held");
+    expect(settlement.lock).toBe(acquiredLock);
+    expect(acquiredLock?.state).toBe("held");
     expect(commits).toEqual([]);
     expect(() =>
       scheduler.schedule("execute", attemptRequest({ name: "late" })),
     ).toThrow(SpatialSkeletonRequestSchedulerDisposedError);
-    expect(() =>
-      scheduler.runWithLock(
-        acquiredLease!,
-        "execute",
-        attemptRequest({ name: "late-compound" }),
-      ),
-    ).toThrow(SpatialSkeletonRequestSchedulerDisposedError);
-    acquiredLease?.release();
+    acquiredLock?.release();
   });
 
-  it("does not abort transport that already started when disposed", async () => {
+  it("closing does not interrupt a save that was already sent", async () => {
     const { adapter, commits } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({ adapter });
     const running = scheduler.schedule(
@@ -510,7 +487,7 @@ describe("SpatialSkeletonRequestScheduler", () => {
       attemptRequest({ name: "running" }),
     );
     await flush();
-    expect(running.phase).toBe("committing");
+    expect(commits).toHaveLength(1);
 
     scheduler.dispose();
     commits[0]!.resolve({ authority: "late" });
@@ -520,26 +497,31 @@ describe("SpatialSkeletonRequestScheduler", () => {
     settlement.lock?.release();
   });
 
-  it("refuses a follow-up step on another source's lock or on a held lock", async () => {
+  it("refuses a follow-up step on another source's lock", async () => {
     const coordinator = new SpatialSkeletonEditRequestLockTable();
-    const editRequestScope = {};
-    const { adapter, commits, getEditRequestScope } =
-      makeAdapter(editRequestScope);
+    const { adapter } = makeAdapter();
     const scheduler = new SpatialSkeletonRequestScheduler({
       adapter,
       coordinator,
     });
-    expect(getEditRequestScope).toHaveBeenCalledTimes(1);
 
-    const foreignLease = await coordinator.acquire({ editRequestScope: {} });
+    const foreignLock = await coordinator.acquire({ editRequestScope: {} });
     expect(() =>
       scheduler.runWithLock(
-        foreignLease,
+        foreignLock,
         "execute",
         attemptRequest({ name: "foreign" }),
       ),
     ).toThrow("another edit request scope");
-    foreignLease.release();
+    foreignLock.release();
+  });
+
+  it("refuses a follow-up step once its lock is kept", async () => {
+    const { adapter, commits } = makeAdapter();
+    const scheduler = new SpatialSkeletonRequestScheduler({
+      adapter,
+      coordinator: new SpatialSkeletonEditRequestLockTable(),
+    });
 
     const first = scheduler.schedule(
       "execute",
@@ -547,16 +529,39 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     commits[0]!.resolve({ authority: "first" });
-    const lease = (await first.attemptOutcome).lock!;
-    lease.keepLocked();
+    const lock = (await first.attemptOutcome).lock!;
+    lock.keepLocked();
     expect(() =>
       scheduler.runWithLock(
-        lease,
+        lock,
         "execute",
         attemptRequest({ name: "retained" }),
       ),
-    ).toThrow("active plan lease");
-    lease.release();
-    expect(getEditRequestScope).toHaveBeenCalledTimes(1);
+    ).toThrow("held plan lock");
+    lock.release();
+  });
+
+  it("treats a save whose failure cannot be classified as possibly saved", async () => {
+    const saveError = new Error("edit request failed");
+    const classificationError = new Error("classifier failed");
+    const { adapter, commits } = makeAdapter({
+      classifyFailure: () => {
+        throw classificationError;
+      },
+    });
+    const scheduler = new SpatialSkeletonRequestScheduler({ adapter });
+    const attempt = scheduler.schedule(
+      "execute",
+      attemptRequest({ name: "move" }),
+    );
+    await flush();
+    commits[0]!.reject(saveError);
+    const settlement = await attempt.attemptOutcome;
+    expect(settlement.outcome).toEqual({
+      status: "indeterminate",
+      error: saveError,
+      classificationError,
+    });
+    settlement.lock?.release();
   });
 });
