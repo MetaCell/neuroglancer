@@ -16,35 +16,9 @@
 
 import { describe, expect, it } from "vitest";
 
-import {
-  SpatialSkeletonActions,
-  getSpatialSkeletonActionSupportLabel,
-} from "#src/skeleton/edit/edit_commands.js";
-import {
-  getSpatialSkeletonActionErrorMessage,
-  isSpatialSkeletonInspectionRequiredError,
-  SpatialSkeletonInspectionRequiredError,
-} from "#src/skeleton/edit_queue/edit_errors.js";
+import { SpatialSkeletonInspectionRequiredError } from "#src/skeleton/edit_queue/edit_errors.js";
 
 describe("spatial skeleton edit errors", () => {
-  it("preserves a typed inspection error as the user-facing action message", () => {
-    const error = new SpatialSkeletonInspectionRequiredError(
-      {
-        segmentId: 11n,
-        nodeId: 5n,
-      },
-      "skeleton-not-loaded",
-      getSpatialSkeletonActionSupportLabel(SpatialSkeletonActions.moveNodes),
-    );
-
-    expect(isSpatialSkeletonInspectionRequiredError(error)).toBe(true);
-    expect(error).toMatchObject({ segmentId: 11n, nodeId: 5n });
-    expect(getSpatialSkeletonActionErrorMessage("move node", error)).toEqual({
-      message: "Inspect skeleton 11 before node movement.",
-      requiresDismissal: false,
-    });
-  });
-
   it("tells a missing node apart from a skeleton that has not loaded yet", () => {
     const error = new SpatialSkeletonInspectionRequiredError(
       {

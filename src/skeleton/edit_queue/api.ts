@@ -15,28 +15,52 @@
  */
 
 /**
- * @file Defines the planner, edit request adapter, preview, history and
- * identity contracts that connect the generic edit queue to a datasource.
+ * @file Defines the planner, edit request adapter and identity contracts that
+ * connect the generic edit queue to a datasource.
  */
 
-import type { SkeletonVector } from "#src/skeleton/api.js";
 import type {
-  EditableSkeletonSource,
-  SpatialSkeletonEditCommand,
-} from "#src/skeleton/edit/edit_commands.js";
+  SkeletonFragmentSource,
+  SkeletonVector,
+} from "#src/skeleton/api.js";
 import type {
   SpatialSkeletonEditDelta,
   CompleteSkeletonSetEntry,
 } from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
 import type {
-  SpatialSkeletonLogicalIdResolution,
+  SpatialSkeletonAddNodesCommandFactory,
+  SpatialSkeletonDeleteNodesCommandFactory,
+  SpatialSkeletonEditCommand,
+  SpatialSkeletonEditNodeConfidenceCommandFactory,
+  SpatialSkeletonEditNodeDescriptionCommandFactory,
+  SpatialSkeletonEditNodeRadiusCommandFactory,
+  SpatialSkeletonEditNodeTrueEndCommandFactory,
+  SpatialSkeletonInsertNodesCommandFactory,
+  SpatialSkeletonMergeSkeletonsCommandFactory,
+  SpatialSkeletonMoveNodesCommandFactory,
+  SpatialSkeletonRerootCommandFactory,
+  SpatialSkeletonSplitSkeletonsCommandFactory,
+} from "#src/skeleton/edit_queue/edit_commands.js";
+import type {
+  SpatialSkeletonIdentityService,
   SpatialSkeletonLogicalIdMapUpdate,
   SpatialSkeletonLogicalNodeHandle,
   SpatialSkeletonLogicalResourceHandle,
   SpatialSkeletonLogicalSegmentHandle,
 } from "#src/skeleton/edit_queue/logical_id_map.js";
 import type { SpatialSkeletonQueueInput } from "#src/skeleton/edit_queue/queue_input.js";
-import type { SpatialSkeletonAuthorityLabels } from "#src/skeleton/edit_queue/types.js";
+import type { SpatialSkeletonIntentKind } from "#src/skeleton/edit_queue/types.js";
+
+/** Datasource-defined types that the queue passes between planner and adapter. */
+export interface SpatialSkeletonEditTypes {
+  readonly input: { readonly label: string };
+  readonly plan: unknown;
+  readonly preview: unknown;
+  readonly inversePreview: unknown;
+  readonly editRequest: unknown;
+  readonly result: unknown;
+  readonly reconciliation: unknown;
+}
 
 export type SpatialSkeletonIntentResourceAccess = "read" | "write";
 
@@ -45,7 +69,6 @@ export interface SpatialSkeletonIntentResource {
   readonly access: SpatialSkeletonIntentResourceAccess;
 }
 
-/** One authority-confirmed physical step retained by the canonical journal. */
 export interface SpatialSkeletonCommittedEditRequestAttempt<
   TEditRequest = unknown,
   TResult = unknown,
@@ -56,19 +79,19 @@ export interface SpatialSkeletonCommittedEditRequestAttempt<
 
 export type SpatialSkeletonPreviewSelectionPin = "preserve" | "pin" | "unpin";
 
-/**
- * Datasource-neutral, non-authoritative presentation wishes attached to one
- * exact intent. Logical handles deliberately keep provisional and remapped
- * authority out of datasource UI code.
- */
+/** Display changes for an intent preview, keyed by logical handle so they survive id remaps. */
 export interface SpatialSkeletonPreviewUiHints {
   readonly segmentVisibilityStateRemaps?: readonly {
     readonly from: SpatialSkeletonLogicalSegmentHandle;
     readonly to: SpatialSkeletonLogicalSegmentHandle;
   }[];
-  readonly segmentVisibility?: readonly {
-    /** A bigint targets the exact provisional ID being removed on rollback. */
-    readonly segment: SpatialSkeletonLogicalSegmentHandle | bigint;
+  readonly segmentVisibility?: readonly ((
+    | { readonly segment: SpatialSkeletonLogicalSegmentHandle }
+    | {
+        /** The provisional id that rollback removes. */
+        readonly provisionalSegmentId: bigint;
+      }
+  ) & {
     readonly visible: boolean;
     /** Restore this segment's visibility and star state from before the preview. */
     readonly restoreVisibilityState?: true;
@@ -77,7 +100,7 @@ export interface SpatialSkeletonPreviewUiHints {
     readonly starred?: boolean;
     readonly deselect?: boolean;
     readonly select?: SpatialSkeletonPreviewSelectionPin;
-  }[];
+  })[];
   readonly selectedNode?:
     | {
         readonly kind: "select";
@@ -88,18 +111,17 @@ export interface SpatialSkeletonPreviewUiHints {
         readonly moveView?: boolean;
       }
     | {
-        /** Refreshes its segment/position only if this node is still selected. */
         readonly kind: "refresh-if-selected";
         readonly node: SpatialSkeletonLogicalNodeHandle;
         readonly segment?: SpatialSkeletonLogicalSegmentHandle;
         readonly position?: SkeletonVector;
       }
     | { readonly kind: "clear" };
-  /** Keeps edited complete snapshots available independently of visibility. */
+  /** Keeps these complete skeletons loaded even while hidden. */
   readonly retainSegments?: readonly SpatialSkeletonLogicalSegmentHandle[];
 }
 
-/** Retained complete inspection used to seed a cold session-owned preview. */
+/** Complete skeletons from inspection that seed a preview with no baseline yet. */
 export interface SpatialSkeletonPreviewInspectionSeed {
   readonly segments: readonly CompleteSkeletonSetEntry[];
   readonly authoritativeBindings: SpatialSkeletonLogicalIdMapUpdate<
@@ -109,79 +131,89 @@ export interface SpatialSkeletonPreviewInspectionSeed {
   readonly expectedCacheGenerations: ReadonlyMap<bigint, number>;
 }
 
-/** Generic exact-preview input produced from retained inspected command data. */
 export interface SpatialSkeletonPreviewIntentDelta {
   readonly delta: SpatialSkeletonEditDelta;
-  /**
-   * Complete snapshots retained by pre-admission inspection. Existing
-   * confirmed segments are never replaced with previewed cache snapshots;
-   * this seed only fills a cold/disjoint part of the baseline.
-   */
+  /** Fills only segments missing from the baseline and never replaces a confirmed one. */
   readonly inspectionSeed?: SpatialSkeletonPreviewInspectionSeed;
-  /** Numeric identities that exist only until authority returns its bindings. */
+  /** Physical ids that exist only until the authority returns its bindings. */
   readonly provisionalBindings?: SpatialSkeletonLogicalIdMapUpdate<
     bigint,
     bigint
   >;
-  /** Applied once, after the exact model preview has been adopted. */
+  /** Applied once, after the intent preview is shown. */
   readonly uiHints?: SpatialSkeletonPreviewUiHints;
-  /** Applied after this preview is rejected/canceled and survivors refold. */
+  /** Applied after the preview is rejected or canceled and later intents are replayed. */
   readonly rollbackUiHints?: SpatialSkeletonPreviewUiHints;
   /** Defaults to the engine intent id. */
   readonly pendingEditIntentId?: number;
 }
 
-/**
- * Datasource-neutral facts returned by authority. Datasource plan state,
- * request payloads, and lifecycle data deliberately do not belong here.
- */
 export interface SpatialSkeletonAuthoritativeReconciliation {
   readonly bindings?: SpatialSkeletonLogicalIdMapUpdate<bigint, bigint>;
   readonly retiredResources?: readonly SpatialSkeletonLogicalResourceHandle[];
   /** Deleted physical IDs; their logical handles may remain bound for Undo. */
   readonly retiredSegmentIds?: readonly bigint[];
-  /**
-   * Rare authoritative replacement for the preview delta. The preview applies
-   * exactly one delta to the pre-commit baseline so the resulting canonical
-   * forward and inverse recipes remain a truthful Undo/Redo pair.
-   */
+  /** Replaces the preview delta so the forward and inverse recipes stay a matching undo and redo pair. */
   readonly finalizedPreviewDelta?: SpatialSkeletonEditDelta;
-  /** Rare authority-specific presentation correction; numeric remaps are automatic. */
+  /** Display corrections from the authority. Id remaps need none. */
   readonly uiHints?: SpatialSkeletonPreviewUiHints;
 }
 
-export interface SpatialSkeletonPendingEditDescriptor {
-  readonly operation: "merge" | "split" | "delete" | "restore" | "reroot";
-  readonly logicalNodeHandles?: readonly SpatialSkeletonLogicalNodeHandle[];
-  readonly logicalSegmentHandles?: readonly SpatialSkeletonLogicalSegmentHandle[];
-  readonly segmentIds?: readonly bigint[];
-  readonly nodeId?: bigint;
-  readonly endpointNodeIds?: readonly bigint[];
-  readonly cutNodeId?: bigint;
-  readonly cutParentNodeId?: bigint;
-  readonly rootNodeId?: bigint;
-  readonly pathNodeIds?: readonly bigint[];
-  readonly lastKnownPositions?: readonly {
-    readonly nodeId: bigint;
-    readonly position: ArrayLike<number>;
-  }[];
+interface SpatialSkeletonPendingEditNodePosition {
+  readonly nodeId: bigint;
+  readonly position: ArrayLike<number>;
 }
 
-/** Session-owned preparation presentation; datasource planners only describe it. */
-export interface SpatialSkeletonPendingEditPort {
-  publish(
-    intentId: number,
-    kind: "execute" | "undo" | "redo",
-    descriptor: SpatialSkeletonPendingEditDescriptor,
-  ): void;
-  remove(intentId: number): void;
+export type SpatialSkeletonPendingEditDescriptor =
+  | {
+      readonly operation: "merge";
+      readonly segmentIds: readonly bigint[];
+      readonly endpointNodeIds: readonly bigint[];
+      readonly logicalNodeHandles?: readonly SpatialSkeletonLogicalNodeHandle[];
+      readonly logicalSegmentHandles?: readonly SpatialSkeletonLogicalSegmentHandle[];
+      readonly lastKnownPositions?: readonly SpatialSkeletonPendingEditNodePosition[];
+    }
+  | {
+      readonly operation: "split";
+      readonly segmentIds: readonly bigint[];
+      readonly logicalNodeHandles: readonly SpatialSkeletonLogicalNodeHandle[];
+      readonly logicalSegmentHandles: readonly SpatialSkeletonLogicalSegmentHandle[];
+      readonly cutNodeId: bigint;
+      readonly cutParentNodeId: bigint;
+    }
+  | {
+      readonly operation: "delete";
+      readonly segmentIds: readonly bigint[];
+      readonly logicalNodeHandles: readonly SpatialSkeletonLogicalNodeHandle[];
+      readonly logicalSegmentHandles: readonly SpatialSkeletonLogicalSegmentHandle[];
+      readonly nodeId: bigint;
+      readonly lastKnownPositions: readonly SpatialSkeletonPendingEditNodePosition[];
+    }
+  | {
+      readonly operation: "reroot";
+      readonly segmentIds: readonly bigint[];
+      readonly logicalNodeHandles: readonly SpatialSkeletonLogicalNodeHandle[];
+      readonly logicalSegmentHandles: readonly SpatialSkeletonLogicalSegmentHandle[];
+      readonly nodeId: bigint;
+      readonly rootNodeId: bigint;
+    };
+
+/** Wording a datasource supplies for authority feedback. The queue decides when to show it. */
+export interface SpatialSkeletonAuthorityLabels {
+  /** User-facing authority name, for example `CATMAID`. */
+  readonly authorityLabel: string;
+  /** User-facing operation noun, for example `node creation`. */
+  readonly operationNoun: string;
+  /** Shown when the authority has not answered after `delayMs`. */
+  readonly stalledWarning?: {
+    readonly delayMs: number;
+    readonly message: string;
+  };
 }
 
-/** Immutable intent presentation available before complete inputs are acquired. */
+/** Known before complete inputs are loaded. */
 export interface SpatialSkeletonIntentDescription {
   readonly operation: string;
-  readonly commandLabel?: string;
-  /** Immutable wording only; generic queue/UI code owns all feedback state. */
   readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
   readonly pendingEdit?: SpatialSkeletonPendingEditDescriptor;
 }
@@ -191,338 +223,104 @@ export interface SpatialSkeletonIntentPlan<
   TPreview,
 > extends SpatialSkeletonIntentDescription {
   readonly logicalResources: readonly SpatialSkeletonIntentResource[];
-  readonly semanticDependencies?: readonly number[];
-  /**
-   * Immutable exact-preview recipe derived only from complete ordered inputs.  It is engine-owned alongside the datasource plan rather
-   * than embedded in provider plan state.
-   */
+  /** Recipe for the intent preview, built only from complete inputs. */
   readonly preview: TPreview;
   readonly plan: TPlan;
 }
 
 export interface SpatialSkeletonEditPlannerContext {
   readonly intentId: number;
-  readonly kind: SpatialSkeletonEditRequestKind;
+  readonly kind: SpatialSkeletonIntentKind;
 }
 
-/**
- * Exact preview recipe retained by the engine for the lifetime of the
- * corresponding command-history entry.  Undo/redo planners can use this
- * without maintaining a datasource-owned mirror of optimistic history.
- */
+/** Kept as long as its history step, so undo and redo need no datasource copy of history. */
 export interface SpatialSkeletonPreviewHistoryRecipe<
-  TPlan,
-  TPreview,
-  TInversePreview = TPreview,
+  T extends SpatialSkeletonEditTypes,
 > {
-  /** Datasource recipe retained by the canonical engine intent record. */
-  readonly plan: TPlan;
-  readonly preview: TPreview;
-  /** May be absent only for a coalesced Execute/Undo before exact reduction. */
-  readonly inversePreview?: TInversePreview;
+  readonly plan: T["plan"];
+  readonly preview: T["preview"];
+  /** Absent only for a coalesced execute and undo before the preview is reduced. */
+  readonly inversePreview?: T["inversePreview"];
 }
 
 export interface SpatialSkeletonExecuteIntentCreationContext {
   readonly intentId: number;
   readonly kind: "execute";
-  /** Exact, generic snapshots pinned through exact-preview preparation. */
+  /** Snapshots held until the intent preview is prepared. */
   readonly queueInput: SpatialSkeletonQueueInput;
 }
 
 export interface SpatialSkeletonHistoryIntentCreationContext<
-  TPlan,
-  TPreview,
-  TInversePreview = TPreview,
+  T extends SpatialSkeletonEditTypes,
 > {
   readonly intentId: number;
-  readonly kind: "undo" | "redo";
-  /** One exact recipe selected and resolved by the generic engine. */
-  readonly recipe: SpatialSkeletonPreviewHistoryRecipe<
-    TPlan,
-    TPreview,
-    TInversePreview
-  >;
+  readonly kind: Exclude<SpatialSkeletonIntentKind, "execute">;
+  readonly recipe: SpatialSkeletonPreviewHistoryRecipe<T>;
 }
 
-/** Context available while a planner describes a logical intent. */
 export type SpatialSkeletonIntentCreationContext<
-  TPlan,
-  TPreview,
-  TInversePreview = TPreview,
+  T extends SpatialSkeletonEditTypes,
 > =
   | SpatialSkeletonExecuteIntentCreationContext
-  | SpatialSkeletonHistoryIntentCreationContext<
-      TPlan,
-      TPreview,
-      TInversePreview
-    >;
+  | SpatialSkeletonHistoryIntentCreationContext<T>;
 
 export interface SpatialSkeletonEditPlanContext<
   TEditRequest = unknown,
   TResult = unknown,
 > extends SpatialSkeletonEditPlannerContext {
-  /** Frozen journal snapshot of every authority-confirmed physical step. */
   readonly committedAttempts: readonly Readonly<
     SpatialSkeletonCommittedEditRequestAttempt<TEditRequest, TResult>
   >[];
 }
 
 export interface SpatialSkeletonEditRequestAttempt<TEditRequest> {
-  /**
-   * Materializes authoritative identities after the scheduler owns the lease
-   * and immediately before the adapter transport boundary.
-   */
+  /** Resolves physical ids while the request holds its lock, just before it is sent. */
   readonly materializeEditRequest: (
-    context: SpatialSkeletonEditRequestMaterializationContext,
+    context: SpatialSkeletonEditRequestContext,
   ) => TEditRequest | Promise<TEditRequest>;
 }
 
-export type SpatialSkeletonEditRequestMaterializationContext =
-  SpatialSkeletonEditRequestContext;
-
-/** Provider plan boundary for one logical optimistic intent. */
 export interface SpatialSkeletonEditPlanner<
-  TInput,
-  TPlan,
-  TPreview,
-  TEditRequest,
-  TResult,
-  TReconciliation,
-  TInversePreview = TPreview,
+  T extends SpatialSkeletonEditTypes,
 > {
-  /** Describes a complete user intent without fetching or reading topology. */
-  describeIntent(input: TInput): SpatialSkeletonIntentDescription;
+  /** Must not fetch or read topology. */
+  describeIntent(input: T["input"]): SpatialSkeletonIntentDescription;
 
-  /** Creates the exact recipe from complete inputs acquired inside the queue. */
+  /** Plans from complete inputs that the queue has loaded. */
   planIntent(
-    input: TInput,
-    context: SpatialSkeletonIntentCreationContext<
-      TPlan,
-      TPreview,
-      TInversePreview
-    >,
-  ): SpatialSkeletonIntentPlan<TPlan, TPreview>;
+    input: T["input"],
+    context: SpatialSkeletonIntentCreationContext<T>,
+  ): SpatialSkeletonIntentPlan<T["plan"], T["preview"]>;
 
-  /**
-   * Produces the next immutable physical-attempt recipe. Authoritative identity
-   * resolution belongs exclusively in the returned under-lease materializer.
-   * Every returned step must succeed before the exact preview can be confirmed.
-   */
+  /** Every returned attempt must commit before the preview is confirmed. */
   nextAttempt(
-    plan: TPlan,
-    context: SpatialSkeletonEditPlanContext<TEditRequest, TResult>,
+    plan: T["plan"],
+    context: SpatialSkeletonEditPlanContext<T["editRequest"], T["result"]>,
   ):
-    | SpatialSkeletonEditRequestAttempt<TEditRequest>
+    | SpatialSkeletonEditRequestAttempt<T["editRequest"]>
     | undefined
-    | Promise<SpatialSkeletonEditRequestAttempt<TEditRequest> | undefined>;
+    | Promise<SpatialSkeletonEditRequestAttempt<T["editRequest"]> | undefined>;
 
-  /** Creates the provider's opaque authoritative publication value. */
   createReconciliation(
-    plan: TPlan,
-    context: SpatialSkeletonEditPlanContext<TEditRequest, TResult>,
-  ): TReconciliation | Promise<TReconciliation>;
+    plan: T["plan"],
+    context: SpatialSkeletonEditPlanContext<T["editRequest"], T["result"]>,
+  ): T["reconciliation"] | Promise<T["reconciliation"]>;
 }
 
-export interface SpatialSkeletonIntentPreview<
-  TPreview,
-  TInversePreview = TPreview,
-> {
-  readonly intentId: number;
-  readonly preview: TPreview;
-  readonly inversePreview: TInversePreview;
-}
-
-/**
- * Complete exact artifacts for the active intents after one preview
- * publication has been adopted.  A refold may retain the forward preview
- * while deriving a different inverse against newer retained history state.
- */
-export type SpatialSkeletonIntentPreviewsListener<
-  TPreview,
-  TInversePreview = TPreview,
-> = (
-  intentPreviews: readonly SpatialSkeletonIntentPreview<
-    TPreview,
-    TInversePreview
-  >[],
-) => void;
-
-export interface SpatialSkeletonPreparedPreview<
-  TPreview,
-  TInversePreview = TPreview,
-> {
-  readonly preview: TPreview;
-  readonly inversePreview: TInversePreview;
-}
-
-export interface SpatialSkeletonPreviewRollbackReplayRequest<
-  TPreview,
-  TInversePreview = TPreview,
-> {
-  readonly rollbackIntents: readonly SpatialSkeletonIntentPreview<
-    TPreview,
-    TInversePreview
-  >[];
-  readonly replayIntents: readonly SpatialSkeletonIntentPreview<
-    TPreview,
-    TInversePreview
-  >[];
-}
-
-export interface SpatialSkeletonAuthoritativeUpdate<
-  TPreview,
-  TReconciliation,
-  TInversePreview = TPreview,
-> {
-  readonly intentId: number;
-  readonly reconciliation: TReconciliation;
-  readonly activePreviews: readonly SpatialSkeletonIntentPreview<
-    TPreview,
-    TInversePreview
-  >[];
-  /**
-   * Rebuilds queued history from the finalized action and earlier refolded
-   * artifacts, before reducing its preview. Must not publish or mutate history.
-   */
-  readonly rebaseActivePreview?: (
-    intentId: number,
-    precedingPreviews: readonly SpatialSkeletonIntentPreview<
-      TPreview,
-      TInversePreview
-    >[],
-  ) => TPreview | undefined;
-}
-
-/** Failure-atomic provider preview boundary. */
-export interface SpatialSkeletonPreviewPort<
-  TPreview,
-  TReconciliation,
-  TInversePreview = TPreview,
-> {
-  /**
-   * Observes the exact active artifacts after each successful adoption.
-   * Listener failures are reporting-only and must never roll back adoption.
-   */
-  subscribeIntentPreviews(
-    listener: SpatialSkeletonIntentPreviewsListener<TPreview, TInversePreview>,
-  ): () => void;
-  /**
-   * Applies/finalizes the planner's opaque preview and captures its exact
-   * inverse against the pre-publication state.
-   */
-  preparePreview(
-    intentId: number,
-    preview: TPreview,
-  ):
-    | SpatialSkeletonPreparedPreview<TPreview, TInversePreview>
-    | Promise<SpatialSkeletonPreparedPreview<TPreview, TInversePreview>>;
-  /** Drops an off-screen candidate that will never be adopted. */
-  discardPrepared(intentId: number): void;
-  /** Synchronously publishes the exact preview returned by `prepareExact`. */
-  stagePreview(intentId: number, preview: TPreview): void;
-  /** Atomically removes a closure and replays the explicitly listed survivors. */
-  rollbackAndReplay(
-    request: SpatialSkeletonPreviewRollbackReplayRequest<
-      TPreview,
-      TInversePreview
-    >,
-  ): void;
-  /** Atomically publishes authority, idMap/baselines, and active previews. */
-  applyAuthoritative(
-    publication: SpatialSkeletonAuthoritativeUpdate<
-      TPreview,
-      TReconciliation,
-      TInversePreview
-    >,
-  ): SpatialSkeletonIntentPreview<TPreview, TInversePreview>;
-  /** Updates the bounded history-owned baseline after history replay changes. */
-  setRetainedHistoryPreviews(previews: readonly TPreview[]): void;
-  /** True when an ordinary read must be folded into active/history state. */
-  ownsAuthoritativeReadSegment(segmentId: bigint): boolean;
-  getProtectedSegmentIds(): readonly bigint[];
-}
-
-/** Narrow command-history boundary; datasource planners never receive it. */
-export interface SpatialSkeletonHistoryPort<TInput, THistoryStep> {
-  readonly capacity: number;
-  pushExecute(input: TInput): THistoryStep;
-  pushUndo(): THistoryStep | undefined;
-  pushRedo(): THistoryStep | undefined;
-  getStepId(step: THistoryStep): string | number;
-  getEntryId(step: THistoryStep): string | number;
-  /** Transition-ticket dependencies computed by previewed history replay. */
-  getSemanticDependencyStepIds(
-    step: THistoryStep,
-  ): readonly (string | number)[];
-  /** Advances the confirmed prefix. A discarded ticket is a no-op. */
-  confirm(step: THistoryStep): void;
-  /** Abandons only the latest transition after synchronous admission failure. */
-  abandonLatest(step: THistoryStep): void;
-  /** Restores history before this staged ticket, discarding its whole suffix. */
-  rollbackFrom(step: THistoryStep): void;
-  /** Drops the complete layer Undo/Redo state on Reload-required recovery or source change. */
-  reset(): void;
-  canPush(kind: "undo" | "redo"): boolean;
-  /** History exposes only the selected canonical entry id, never its recipe. */
-  getPreviewedEntryId(kind: "undo" | "redo"): string | number | undefined;
-  /** Canonical entry ids retained across confirmed, previewed, and staged state. */
-  getRetainedEntryIds(): readonly (string | number)[];
-}
-
-/** Why the generic queue is asking a datasource adapter to mutate authority. */
-export type SpatialSkeletonEditRequestKind = "execute" | "undo" | "redo";
-
-/**
- * Context common to every datasource edit request submitted by an optimistic
- * spatial-skeleton queue.
- *
- * This deliberately does not expose transport flags or a validation bypass.
- * A datasource may choose its own consistency mechanism for queue-serialized
- * work and map this semantic context to request details inside its adapter.
- */
 export interface SpatialSkeletonEditRequestContext {
-  readonly kind: SpatialSkeletonEditRequestKind;
-  readonly operationId: number;
-  readonly signal?: AbortSignal;
+  readonly kind: SpatialSkeletonIntentKind;
 }
 
-/** Conservative authority classification after a failed edit request. */
+/** When unsure, classify a failure as `indeterminate`. */
 export type SpatialSkeletonEditRequestFailureDisposition =
   | "not-started"
   | "rejected"
   | "indeterminate";
 
-/**
- * Transport-neutral result observed by optimistic queue orchestration.
- *
- * A rejected edit request is known not to have changed authority. An
- * indeterminate edit request may have changed authority and therefore requires a
- * reload before touching work can continue.
- */
-export type SpatialSkeletonEditRequestOutcome<TResult> =
-  | {
-      readonly status: "committed";
-      readonly result: TResult;
-    }
-  | {
-      readonly status: SpatialSkeletonEditRequestFailureDisposition;
-      readonly error: unknown;
-      /** Present when the adapter itself failed to classify the edit request. */
-      readonly classificationError?: unknown;
-    };
-
-/**
- * Datasource boundary used by generic optimistic queue machinery.
- *
- * Edit request and result payloads are intentionally type parameters. Preview
- * deltas, logical dependencies, history, replay, and presentation are generic
- * skeleton concerns; wire payloads and result normalization belong here.
- */
 export interface SpatialSkeletonEditRequestAdapter<TEditRequest, TResult> {
-  /** Stable identity of the physical edit request target across queue recreation. */
+  /** Must stay the same object when the queue is recreated. */
   readonly editRequestScope: object;
 
-  /** Called only with the attempt materialized under its active authority lease. */
   commit(
     editRequest: TEditRequest,
     context: SpatialSkeletonEditRequestContext,
@@ -535,115 +333,55 @@ export interface SpatialSkeletonEditRequestAdapter<TEditRequest, TResult> {
   ): SpatialSkeletonEditRequestFailureDisposition;
 }
 
-/**
- * Invokes an adapter and turns every provider/transport outcome into the
- * finite state space understood by datasource-neutral queue orchestration.
- *
- * Classification failures are conservatively indeterminate: once commit has
- * been invoked, generic code must never infer that authority is unchanged.
- */
-export async function commitSpatialSkeletonEditRequest<TEditRequest, TResult>(
-  adapter: SpatialSkeletonEditRequestAdapter<TEditRequest, TResult>,
-  editRequest: TEditRequest,
-  context: SpatialSkeletonEditRequestContext,
-): Promise<SpatialSkeletonEditRequestOutcome<TResult>> {
-  try {
-    return {
-      status: "committed",
-      result: await adapter.commit(editRequest, context),
-    };
-  } catch (error) {
-    try {
-      return {
-        status: adapter.classifyFailure(error, editRequest, context),
-        error,
-      };
-    } catch (classificationError) {
-      return {
-        status: "indeterminate",
-        error,
-        classificationError,
-      };
-    }
-  }
-}
-
 export interface SpatialSkeletonEditPlannerSetupContext {
   readonly source: EditableSkeletonSource;
-  /** Session-owned logical identity service shared with preview reduction. */
   readonly identities: SpatialSkeletonIdentityService;
-  /** Session-owned allocator facade configured from the returned registration. */
-  readonly provisionalIds: SpatialSkeletonProvisionalPhysicalIdService;
+  /** Allocates with the registration's `provisionalPhysicalIdPolicy`. */
+  readonly provisionalIds: SpatialSkeletonProvisionalPhysicalIdPolicy;
 }
 
-/**
- * Stable, datasource-neutral logical identities.  Planners retain handles in
- * plan recipes and resolve their current numeric authority only at the
- * transport boundary.
- */
-export interface SpatialSkeletonIdentityService {
-  getOrCreateNodeHandle(nodeId: bigint): SpatialSkeletonLogicalNodeHandle;
-  getOrCreateNodeHandles(
-    nodeIds: readonly bigint[],
-  ): ReadonlyMap<bigint, SpatialSkeletonLogicalNodeHandle>;
-  getOrCreateSegmentHandle(
-    segmentId: bigint,
-  ): SpatialSkeletonLogicalSegmentHandle;
-  resolveNode(handle: SpatialSkeletonLogicalNodeHandle): bigint | undefined;
-  resolveSegment(
-    handle: SpatialSkeletonLogicalSegmentHandle,
-  ): bigint | undefined;
-  resolveAuthoritativeNode(
-    handle: SpatialSkeletonLogicalNodeHandle,
-  ): bigint | undefined;
-  resolveAuthoritativeSegment(
-    handle: SpatialSkeletonLogicalSegmentHandle,
-  ): bigint | undefined;
-  resolveNodeTarget(
-    handle: SpatialSkeletonLogicalNodeHandle,
-  ): SpatialSkeletonLogicalIdResolution<bigint>;
-  resolveSegmentTarget(
-    handle: SpatialSkeletonLogicalSegmentHandle,
-  ): SpatialSkeletonLogicalIdResolution<bigint>;
-}
-
-/** Optional datasource policy for locally-presented nonzero ids. */
+/** Provisional ids must be nonzero. */
 export interface SpatialSkeletonProvisionalPhysicalIdPolicy {
   allocateNodeId(intentId: number): bigint;
   allocateSegmentId(intentId: number): bigint;
 }
 
-/** Facade captured by a planner and configured by its registration. */
-export interface SpatialSkeletonProvisionalPhysicalIdService {
-  allocateNodeId(intentId: number): bigint;
-  allocateSegmentId(intentId: number): bigint;
-}
-
-/**
- * The only datasource-owned pieces of optimistic editing.  Queue lifecycle,
- * history, identities, preview state, scheduling, and Reload-required state are
- * deliberately absent and are always constructed by SpatialSkeletonEditSession.
- */
 export interface SpatialSkeletonEditPlannerRegistration {
-  readonly planner: SpatialSkeletonEditPlanner<
-    SpatialSkeletonEditCommand,
-    any,
-    SpatialSkeletonPreviewIntentDelta,
-    any,
-    any,
-    SpatialSkeletonAuthoritativeReconciliation,
-    SpatialSkeletonEditDelta
-  >;
+  readonly planner: SpatialSkeletonEditPlanner<{
+    readonly input: SpatialSkeletonEditCommand;
+    readonly plan: any;
+    readonly preview: SpatialSkeletonPreviewIntentDelta;
+    readonly inversePreview: SpatialSkeletonEditDelta;
+    readonly editRequest: any;
+    readonly result: any;
+    readonly reconciliation: SpatialSkeletonAuthoritativeReconciliation;
+  }>;
   readonly editRequestAdapter: SpatialSkeletonEditRequestAdapter<any, any>;
   readonly provisionalPhysicalIdPolicy?: SpatialSkeletonProvisionalPhysicalIdPolicy;
   readonly cleanup?: () => void;
 }
 
-/** Required capability exposed by every editable spatial-skeleton source. */
 export interface SpatialSkeletonEditPlannerProvider {
   createPlanner(
     context: SpatialSkeletonEditPlannerSetupContext,
   ): SpatialSkeletonEditPlannerRegistration;
+}
+
+export interface EditableSkeletonSource extends SkeletonFragmentSource {
+  readonly editPlannerProvider: SpatialSkeletonEditPlannerProvider;
+  readonly addNodesCommand: SpatialSkeletonAddNodesCommandFactory;
+  readonly moveNodesCommand: SpatialSkeletonMoveNodesCommandFactory;
+  readonly deleteNodesCommand: SpatialSkeletonDeleteNodesCommandFactory;
+  readonly splitSkeletonsCommand: SpatialSkeletonSplitSkeletonsCommandFactory;
+  readonly mergeSkeletonsCommand: SpatialSkeletonMergeSkeletonsCommandFactory;
+  readonly insertNodesCommand?: SpatialSkeletonInsertNodesCommandFactory;
+  readonly rerootCommand?: SpatialSkeletonRerootCommandFactory;
+  readonly editNodeDescriptionCommand?: SpatialSkeletonEditNodeDescriptionCommandFactory;
+  readonly editNodeTrueEndCommand?: SpatialSkeletonEditNodeTrueEndCommandFactory;
+  readonly editNodeRadiusCommand?: SpatialSkeletonEditNodeRadiusCommandFactory;
+  readonly editNodeConfidenceCommand?: SpatialSkeletonEditNodeConfidenceCommandFactory;
+  // The only confidence values the source can store. Without it, any value from 0 to 100.
+  readonly confidenceValues?: readonly number[];
 }
 
 export class SpatialSkeletonDatasourceContractError extends Error {
@@ -676,7 +414,7 @@ export function assertSpatialSkeletonEditPlannerRegistration(
     (value as { editRequestAdapter?: unknown }).editRequestAdapter === null
   ) {
     throw new SpatialSkeletonDatasourceContractError(
-      "Editable spatial skeleton datasource createPlanner() must return a edit planner and edit request adapter.",
+      "Editable spatial skeleton datasource createPlanner() must return an edit planner and edit request adapter.",
     );
   }
   const allowedRegistrationKeys = new Set([
@@ -688,7 +426,7 @@ export function assertSpatialSkeletonEditPlannerRegistration(
   for (const key of Object.keys(value)) {
     if (allowedRegistrationKeys.has(key)) continue;
     throw new SpatialSkeletonDatasourceContractError(
-      `Editable spatial skeleton datasource planner registration contains engine-owned field "${key}".`,
+      `Editable spatial skeleton datasource planner registration contains unknown field "${key}".`,
     );
   }
   const planner = (value as { planner: Record<string, unknown> }).planner;
@@ -741,7 +479,7 @@ export function assertSpatialSkeletonEditPlannerRegistration(
       typeof policy.allocateSegmentId !== "function")
   ) {
     throw new SpatialSkeletonDatasourceContractError(
-      "A provisional numeric-ID policy must implement allocateNodeId() and allocateSegmentId().",
+      "A provisional physical id policy must implement allocateNodeId() and allocateSegmentId().",
     );
   }
   const cleanup = (value as { cleanup?: unknown }).cleanup;

@@ -15,12 +15,14 @@
  */
 
 /**
- * @file Defines the values an edit intent publishes: its lifecycle, its
- * settlement, the Reload-required state, and its Queue and Recent activity
- * rows.
+ * @file Defines the state and outcome of an edit intent, the reload-required
+ * state, and the queue and activity rows.
  */
 
-/** State of the local optimistic preview. */
+import type { SpatialSkeletonAuthorityLabels } from "#src/skeleton/edit_queue/api.js";
+
+export type SpatialSkeletonIntentKind = "execute" | "undo" | "redo";
+
 export type SpatialSkeletonPreviewState =
   | "reserved"
   | "preparing"
@@ -28,17 +30,15 @@ export type SpatialSkeletonPreviewState =
   | "promoted"
   | "rolled-back";
 
-/** State of the corresponding edit request at the authoritative datasource. */
 export type SpatialSkeletonAuthorityState =
   | "queued"
-  /** Claimed by the engine but still waiting to cross the commit boundary. */
+  /** Claimed, but not yet sent to the authority. */
   | "waiting"
   | "running"
   | "committed"
   | "unchanged"
   | "indeterminate";
 
-/** State of authoritative/local preview reconciliation. */
 export type SpatialSkeletonReconciliationState =
   | "waiting"
   | "not-required"
@@ -47,21 +47,14 @@ export type SpatialSkeletonReconciliationState =
   | "complete"
   | "blocked";
 
-/** State of the command-history transition represented by an intent. */
 export type SpatialSkeletonHistoryState = "pushed" | "advanced" | "rejected";
 
-/** Why authority is known to be unchanged. */
 export type SpatialSkeletonUnchangedReason =
   | "not-started"
   | "rejected"
   | "no-op";
 
-/**
- * Datasource-neutral lifecycle of one optimistic logical intent.
- *
- * These axes deliberately remain independent. For example, authority may be
- * committed while reconciliation is still applying.
- */
+/** The axes change independently: authority may be committed while reconciliation is still applying. */
 export interface SpatialSkeletonIntentState {
   readonly preview: SpatialSkeletonPreviewState;
   readonly authority: SpatialSkeletonAuthorityState;
@@ -70,7 +63,6 @@ export interface SpatialSkeletonIntentState {
   readonly unchangedReason?: SpatialSkeletonUnchangedReason;
 }
 
-/** Creates the lifecycle published when an optimistic intent is reserved. */
 export function createInitialSpatialSkeletonIntentState(): SpatialSkeletonIntentState {
   return {
     preview: "reserved",
@@ -91,15 +83,16 @@ export interface SpatialSkeletonUnchangedOutcome {
   readonly error?: unknown;
 }
 
-/**
- * Definitive authority settlement of one optimistic logical intent.
- *
- * A reload-required edit request intentionally has no settlement. Its settlement
- * promise remains pending until the page unloads.
- */
+/** The local state may no longer match the authority, so only a reload can recover. */
+export interface SpatialSkeletonReloadRequiredOutcome {
+  readonly status: "reload-required";
+  readonly reloadRequired: SpatialSkeletonReloadRequiredDetails;
+}
+
 export type SpatialSkeletonEditOutcome<TResult = unknown> =
   | SpatialSkeletonCommittedOutcome<TResult>
-  | SpatialSkeletonUnchangedOutcome;
+  | SpatialSkeletonUnchangedOutcome
+  | SpatialSkeletonReloadRequiredOutcome;
 
 export function committedSpatialSkeletonEditOutcome<TResult = unknown>(
   result?: TResult,
@@ -126,10 +119,9 @@ export type SpatialSkeletonReloadRequiredReason =
   | "committed-preview-apply-failed"
   | "local-preview-reset-failed";
 
-/** Immutable, layer-scoped reason that optimistic editing cannot continue. */
+/** Why editing on the layer cannot continue until a reload. */
 export interface SpatialSkeletonReloadRequiredDetails {
   readonly reason: SpatialSkeletonReloadRequiredReason;
-  readonly authority: "committed" | "indeterminate" | "unchanged";
   readonly intentId?: number;
   readonly cause?: unknown;
 }
@@ -149,23 +141,16 @@ export class SpatialSkeletonReloadRequiredError extends Error {
   }
 }
 
-/** Generic engine boundary for a latch owned by one spatial-skeleton edit session. */
-export interface SpatialSkeletonReloadRequiredPort {
+export interface SpatialSkeletonReloadRequiredHook {
   get(): SpatialSkeletonReloadRequiredDetails | undefined;
   mark(state: SpatialSkeletonReloadRequiredDetails): boolean;
 }
 
-/** Promise returned by an optimistic edit transition. */
 export interface SpatialSkeletonEditExecution<
   T = boolean,
   TOutcomeResult = unknown,
 > extends Promise<T> {
-  /**
-   * Resolves when the local queue registers the action, before input loading
-   * and exact-preview preparation. Admission failures reject this promise.
-   */
-  readonly acceptedByQueue: Promise<void>;
-  /** Resolves only after authority has a definitive, reconciled outcome. */
+  /** Resolves once the authority outcome is reconciled or requires a reload. */
   readonly outcome: Promise<SpatialSkeletonEditOutcome<TOutcomeResult>>;
 }
 
@@ -177,62 +162,19 @@ export interface SpatialSkeletonUndoRedoControls {
   redoLatestEdit(): SpatialSkeletonEditExecution;
 }
 
-/**
- * Immutable, datasource-supplied wording for generic authority feedback.
- *
- * The queue owns notification timing and lifecycle observation. A datasource
- * only names its authority and logical operation; it never owns a timer,
- * notification handle, or queue state.
- */
-export interface SpatialSkeletonAuthorityLabels {
-  /** User-facing authority name, for example `CATMAID`. */
-  readonly authorityLabel: string;
-  /** User-facing operation noun, for example `node creation`. */
-  readonly operationNoun: string;
-  /** Optional diagnostic warning shown while authority remains in flight. */
-  readonly stalledWarning?: {
-    readonly delayMs: number;
-    readonly message: string;
-  };
-}
+export type SpatialSkeletonEditQueueStatus =
+  | "preparing"
+  | "queued"
+  | "saving"
+  | "reconciling"
+  | "saved"
+  | "not-saved"
+  | "reverted"
+  | "reload-required";
 
-/** A datasource-neutral optimistic queue hosted by a spatial-skeleton edit session. */
-export interface SpatialSkeletonSessionEditQueue {
-  canUndo(): boolean;
-  canRedo(): boolean;
-  /** Stops this queue and resolves after started transport is classified. */
-  dispose(): Promise<void>;
-  hasUnconfirmedActions(): boolean;
-  /** Layer-scoped terminal editing state, independent of retained queue rows. */
-  getReloadRequired(): SpatialSkeletonReloadRequiredDetails | undefined;
-  /**
-   * Synchronously stops unsent work when the layer latch was won by another
-   * queue instance (for example, a detached predecessor datasource).
-   */
-  handleReloadRequiredLatched(
-    reloadRequired: SpatialSkeletonReloadRequiredDetails,
-  ): void;
-  /** Complete previewed segments that visual cache eviction must retain. */
-  getProtectedPreviewSegmentIds(): readonly bigint[];
-  /** True when an ordinary read must update active or retained history state. */
-  ownsAuthoritativeReadSegment(segmentId: bigint): boolean;
-  undoLatest(): SpatialSkeletonEditExecution;
-  redoLatest(): SpatialSkeletonEditExecution;
-  getSnapshot(): readonly SpatialSkeletonEditQueueEntry[];
-  /** Last terminal actions retained for the user-facing Queue activity list. */
-  getRecentActivity(): readonly SpatialSkeletonEditActivityEntry[];
-}
-
-/** Minimal queue information intended for the user-facing Queue tab. */
-export interface SpatialSkeletonEditQueueEntry {
-  /** Distinguishes reused operation ids after a session-owned engine cutover. */
-  readonly queueInstanceId?: number;
-  readonly operationId?: number;
-  readonly operation: string;
-  readonly state: SpatialSkeletonIntentState;
-  readonly intent?: "execute" | "undo" | "redo";
-  readonly commandLabel?: string;
-  readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
+export interface SpatialSkeletonEditFailure {
+  readonly status: "not-saved";
+  readonly unchangedReason: Exclude<SpatialSkeletonUnchangedReason, "no-op">;
   readonly reason?: string;
   /** Rejection of the failed root intent. */
   readonly error?: unknown;
@@ -240,19 +182,34 @@ export interface SpatialSkeletonEditQueueEntry {
   readonly canceledLaterIntentCount?: number;
 }
 
+export type SpatialSkeletonEditQueueEntry = {
+  /** Distinguishes operation ids reused after the queue is replaced. */
+  readonly queueInstanceId?: number;
+  readonly operationId?: number;
+  readonly operation: string;
+  readonly kind: SpatialSkeletonIntentKind;
+  readonly commandLabel?: string;
+  readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
+} & (
+  | { readonly status: Exclude<SpatialSkeletonEditQueueStatus, "not-saved"> }
+  | SpatialSkeletonEditFailure
+);
+
 export const DEFAULT_SPATIAL_SKELETON_EDIT_QUEUE_CAPACITY = 64;
+
+export const SPATIAL_SKELETON_EDIT_ACTIVITY_CAPACITY = 64;
 
 export type SpatialSkeletonEditActivityStatus =
   | "saved"
   | "not-saved"
   | "reverted";
 
-/** Bounded, non-blocking terminal activity shown separately from queued work. */
+/** A finished edit, listed apart from the queue. */
 export interface SpatialSkeletonEditActivityEntry {
   readonly operationId?: number;
   readonly operation: string;
   readonly status: SpatialSkeletonEditActivityStatus;
-  readonly intent?: "execute" | "undo" | "redo";
+  readonly kind: SpatialSkeletonIntentKind;
   readonly commandLabel?: string;
   readonly unchangedReason?: SpatialSkeletonUnchangedReason;
   readonly reason?: string;

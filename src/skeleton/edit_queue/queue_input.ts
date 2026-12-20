@@ -15,69 +15,55 @@
  */
 
 /**
- * @file Describes the complete skeletons that an Execute or Redo intent needs
- * before it is planned, with the port that acquires and pins them.
+ * @file Describes the complete skeletons that an execute or redo intent needs
+ * before it is planned, with the hook that acquires and pins them.
  */
 
 import type { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+import type { SpatialSkeletonIntentKind } from "#src/skeleton/edit_queue/types.js";
 
-/**
- * A complete-snapshot endpoint required before a new edit enters the queue.
- * The snapshot must contain nodeId when one is specified.
- *
- * Identifiers are resolved by the caller before this requirement is passed to
- * the spatial-skeleton edit session.  In particular, the edit session validates only the
- * current physical segment and node ids and has no dependency on a
- * datasource's identifier mapping strategy.
- */
+/** Physical ids. The complete skeleton must contain `nodeId` when it is given. */
 export interface SpatialSkeletonQueueInputRequirement {
   readonly segmentId: bigint;
   readonly nodeId?: bigint;
 }
 
-/**
- * Complete-snapshot requirements for preparing a queued Execute intent.
- *
- * Inputs in `required` must already be cached. Inputs in `loadable` may be
- * fetched during Preparing. Both groups must be complete before exact preview.
- */
 export interface SpatialSkeletonQueueInputRequirements {
+  /** Must already be loaded. */
   readonly required: readonly SpatialSkeletonQueueInputRequirement[];
+  /** May be fetched while the intent prepares. */
   readonly loadable?: readonly SpatialSkeletonQueueInputRequirement[];
 }
 
-/** One complete, revision-fenced input acquired for an Execute intent. */
+/** `generation` is the expected generation of the cached skeleton. */
 export interface SpatialSkeletonQueueSegmentInput {
   readonly segmentId: bigint;
   readonly skeleton: CompleteSkeleton;
   readonly generation: number;
 }
 
-/**
- * Complete snapshots and cache revisions supplied to the queue for Execute.
- * Segment records are deduplicated in the command's queue-input requirement order.
- */
+/** Segments are deduplicated and ordered as the command's requirements. */
 export interface SpatialSkeletonQueueInput {
   readonly segments: readonly SpatialSkeletonQueueSegmentInput[];
 }
 
-/** Inputs acquired inside the queue's Preparing phase, pinned until publication. */
+/** Held until the intent preview is staged. */
 export interface SpatialSkeletonPreparedQueueInput {
   readonly input: SpatialSkeletonQueueInput;
   assertCurrent(): void;
   release(): void;
 }
 
-/** Reusable input policy retained with the original intent for an unprepared Redo. */
+/** Kept with the original intent so that redo can prepare its inputs again. */
 export interface SpatialSkeletonQueueInputPreparation {
-  /** Current physical inputs that a live intent protects from visual eviction. */
+  /** Physical ids kept in the cache while the intent is live. */
   getProtectedSegmentIds(): readonly bigint[];
 
-  /** Synchronous inspection gate and admission-lifetime cache retention. */
-  validate(kind: "execute" | "redo"): () => void;
+  /** Throws when inspection is required, otherwise holds the inputs until the returned release is called. */
+  validate(kind: Exclude<SpatialSkeletonIntentKind, "undo">): () => void;
   acquire(
     signal: AbortSignal,
-    kind: "execute" | "redo",
+    kind: Exclude<SpatialSkeletonIntentKind, "undo">,
   ):
     | SpatialSkeletonPreparedQueueInput
     | Promise<SpatialSkeletonPreparedQueueInput>;

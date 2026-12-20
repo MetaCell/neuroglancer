@@ -16,23 +16,18 @@
 
 /**
  * @file Defines the edit errors for a conflict, a required inspection and a
- * full queue, with the user-facing message for each. It must stay free of
- * main-thread imports, because it also runs on the chunk worker.
+ * full queue. It also runs on the chunk worker, so imports no main-thread code.
  */
 
 import type { SpatialSkeletonQueueInputRequirement } from "#src/skeleton/edit_queue/queue_input.js";
-import { formatErrorMessage } from "#src/util/error.js";
 
-export type SpatialSkeletonInspectionRequiredReason =
+type SpatialSkeletonInspectionRequiredReason =
   | "skeleton-not-loaded"
   | "node-not-found"
   | "skeleton-changed"
   | "requirements-changed";
 
-/**
- * An edit admission preflight could not find its required node in a current,
- * complete previewed skeleton snapshot.
- */
+/** The edit needs a node or skeleton that is not in a current, complete snapshot. */
 export class SpatialSkeletonInspectionRequiredError extends Error {
   readonly requirement: SpatialSkeletonQueueInputRequirement;
   readonly segmentId: bigint;
@@ -78,44 +73,4 @@ export class SpatialSkeletonEditQueueCapacityError extends Error {
     );
     this.name = "SpatialSkeletonEditQueueCapacityError";
   }
-}
-
-export function isSpatialSkeletonEditConflictError(error: unknown) {
-  return error instanceof SpatialSkeletonEditConflictError;
-}
-
-export function isSpatialSkeletonEditQueueCapacityError(error: unknown) {
-  return error instanceof SpatialSkeletonEditQueueCapacityError;
-}
-
-export function isSpatialSkeletonInspectionRequiredError(error: unknown) {
-  return error instanceof SpatialSkeletonInspectionRequiredError;
-}
-
-export function getSpatialSkeletonActionErrorMessage(
-  action: string,
-  error: unknown,
-) {
-  if (isSpatialSkeletonEditConflictError(error)) {
-    return {
-      message: `Failed to ${action} due to outdated state. Refresh the page to sync.`,
-      requiresDismissal: true,
-    };
-  }
-  if (isSpatialSkeletonEditQueueCapacityError(error)) {
-    return {
-      message: error.message,
-      requiresDismissal: false,
-    };
-  }
-  if (isSpatialSkeletonInspectionRequiredError(error)) {
-    return {
-      message: error.message,
-      requiresDismissal: false,
-    };
-  }
-  return {
-    message: `Failed to ${action}: ${formatErrorMessage(error)}`,
-    requiresDismissal: false,
-  };
 }
