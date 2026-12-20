@@ -831,6 +831,9 @@ class SkeletonNodeFilterType(enum.StrEnum):
     DEFAULT = "default"
     NONE = "none"
     LEAF = "leaf"
+    VIRTUAL_END = "virtual_end"
+    TRUE_END = "true_end"
+    HAS_DESCRIPTION = "has_description"
 
 
 @export

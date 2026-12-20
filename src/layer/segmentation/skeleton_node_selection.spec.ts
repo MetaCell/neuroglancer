@@ -183,6 +183,7 @@ function makeSelectionHarness(
       parentsInferred: false,
       nodesChanged: new NullarySignal(),
       hasPickableNodes: false,
+      recordsTrueEndsAndDescriptions: false,
       displayState: {
         transform: new WatchableValue(makeIdentityTransform()),
       },
