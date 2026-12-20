@@ -154,6 +154,40 @@ describe("Skeleton tab node list", () => {
     expect(state.rows.map((row) => row.node.nodeId)).toEqual([21n, 22n]);
   });
 
+  it("separates true ends from virtual ends among the leaves", () => {
+    const graph = buildSkeletonNavigationGraph([
+      makeNode(40n, undefined),
+      makeNode(41n, 40n, { isTrueEnd: true }),
+      makeNode(42n, 40n),
+    ]);
+    const listNodeIds = (nodeFilterType: SkeletonNodeFilterType) =>
+      buildSkeletonSegmentRows(20380n, graph, {
+        filterText: "",
+        nodeFilterType,
+        getNodeDescription: () => undefined,
+      }).rows.map((row) => row.node.nodeId);
+
+    expect(listNodeIds(SkeletonNodeFilterType.TRUE_END)).toEqual([41n]);
+    expect(listNodeIds(SkeletonNodeFilterType.VIRTUAL_END)).toEqual([42n]);
+  });
+
+  it("the Has description filter lists only nodes whose description is not blank", () => {
+    const graph = buildSkeletonNavigationGraph([
+      makeNode(30n, undefined),
+      makeNode(31n, 30n, { description: "has description" }),
+      makeNode(32n, 30n, { description: "" }),
+      makeNode(33n, 30n, { description: "   " }),
+    ]);
+
+    const state = buildSkeletonSegmentRows(20380n, graph, {
+      filterText: "",
+      nodeFilterType: SkeletonNodeFilterType.HAS_DESCRIPTION,
+      getNodeDescription: (node) => node.description,
+    });
+
+    expect(state.rows.map((row) => row.node.nodeId)).toEqual([31n]);
+  });
+
   it("gives each row the nodes that close a loop with it", () => {
     const graph = buildSkeletonNavigationGraph(
       [

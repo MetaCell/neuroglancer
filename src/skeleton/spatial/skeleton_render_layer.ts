@@ -604,6 +604,10 @@ export class SpatiallyIndexedSkeletonLayer
     return this.skeletonStore.getSegmentNodes(segmentId);
   }
 
+  get recordsTrueEndsAndDescriptions() {
+    return this.fragmentSource.recordsTrueEndsAndDescriptions;
+  }
+
   get parentsInferred() {
     return (
       this.fragmentSource?.edgeDirection === SkeletonEdgeDirection.UNDIRECTED

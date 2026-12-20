@@ -35,11 +35,12 @@ import {
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
-import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
 import {
   getSkeletonNodeFilterLabel,
   getSkeletonNodeTypeLabel,
-  type SkeletonNodeFilterType,
+  isSkeletonNodeFilterForTrueEndsAndDescriptions,
+  isSkeletonNodeTrueEnd,
+  SkeletonNodeFilterType,
 } from "#src/skeleton/node_attributes.js";
 import { StatusMessage } from "#src/status.js";
 import {
@@ -112,13 +113,33 @@ export class SkeletonTab extends Tab {
       "aria-label",
       nodeFilterTypeWidget.element.title,
     );
+    const trueEndAndDescriptionFilterOptions: HTMLOptionElement[] = [];
     for (const option of nodeFilterTypeWidget.element.options) {
-      option.textContent = getSkeletonNodeFilterLabel(
-        nodeFilterTypeModel.enumType[
-          option.value.toUpperCase()
-        ] as SkeletonNodeFilterType,
-      );
+      const filterType = nodeFilterTypeModel.enumType[
+        option.value.toUpperCase()
+      ] as SkeletonNodeFilterType;
+      option.textContent = getSkeletonNodeFilterLabel(filterType);
+      if (isSkeletonNodeFilterForTrueEndsAndDescriptions(filterType)) {
+        trueEndAndDescriptionFilterOptions.push(option);
+      }
     }
+    const recordsTrueEndsAndDescriptions = () =>
+      layer.skeletonNodeAccess.value?.recordsTrueEndsAndDescriptions ?? false;
+    // Keeps a saved true end or description filter, so that it applies once a source that records them loads.
+    const getNodeFilterType = () => {
+      const filterType = nodeFilterTypeModel.value;
+      return isSkeletonNodeFilterForTrueEndsAndDescriptions(filterType) &&
+        !recordsTrueEndsAndDescriptions()
+        ? SkeletonNodeFilterType.DEFAULT
+        : filterType;
+    };
+    const updateFilterOptions = () => {
+      const hidden = !recordsTrueEndsAndDescriptions();
+      for (const option of trueEndAndDescriptionFilterOptions) {
+        option.hidden = hidden;
+      }
+    };
+    updateFilterOptions();
     const nodeFilterTypeRow = document.createElement("label");
     nodeFilterTypeRow.className = "neuroglancer-skeleton-filter-row";
     const nodeFilterTypeLabel = document.createElement("span");
@@ -575,7 +596,7 @@ export class SkeletonTab extends Tab {
             }
           : buildSkeletonSegmentRows(segmentId, graph, {
               filterText: getFilterText(),
-              nodeFilterType: nodeFilterTypeModel.value,
+              nodeFilterType: getNodeFilterType(),
               getNodeDescription: getNodeDescriptionText,
             });
       return {
@@ -755,7 +776,10 @@ export class SkeletonTab extends Tab {
 
       const nodeIsTrueEnd = isSkeletonNodeTrueEnd(node);
       const typeIconSvg = getSkeletonNodeTypeIcon(type, nodeIsTrueEnd);
-      const typeIconTitle = getSkeletonNodeTypeLabel(type, nodeIsTrueEnd);
+      const typeIconTitle = getSkeletonNodeTypeLabel(type, {
+        nodeIsTrueEnd,
+        recordsTrueEndsAndDescriptions: recordsTrueEndsAndDescriptions(),
+      });
       const typeIcon = document.createElement("span");
       typeIcon.className = "neuroglancer-skeleton-node-type";
       typeIcon.title = typeIconTitle;
@@ -863,7 +887,7 @@ export class SkeletonTab extends Tab {
         selectedSegmentDetailsUnavailable,
         segmentState,
         filterText: getFilterText(),
-        nodeFilterType: nodeFilterTypeModel.value,
+        nodeFilterType: getNodeFilterType(),
         hasPickableNodes:
           layer.skeletonNodeAccess.value?.hasPickableNodes ?? false,
       });
@@ -1080,6 +1104,12 @@ export class SkeletonTab extends Tab {
           }),
         );
       }, layer.skeletonNodeAccess),
+    );
+    this.registerDisposer(
+      layer.skeletonNodeAccess.changed.add(() => {
+        updateFilterOptions();
+        updateDisplay();
+      }),
     );
     this.registerDisposer(
       layer.manager.root.coordinateSpace.changed.add(() => {
