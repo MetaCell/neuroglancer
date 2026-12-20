@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-import type { SkeletonNode } from "#src/skeleton/api.js";
+import type {
+  SkeletonNode,
+  SkeletonNodeAttributes,
+} from "#src/skeleton/api.js";
 import { KnownSkeletonNodeAttribute } from "#src/skeleton/api.js";
 import { TrackableValue } from "#src/trackable_value.js";
 import { verifyString } from "#src/util/json.js";
@@ -36,6 +39,44 @@ export function isSkeletonNodeTrueEnd(node: SkeletonNode): boolean {
   return value !== undefined && value !== 0;
 }
 
+// An undefined value or a false true end removes the attribute.
+export function setSkeletonNodeAttributes(
+  attributes: SkeletonNodeAttributes | undefined,
+  changes: {
+    readonly radius?: number;
+    readonly confidence?: number;
+    readonly isTrueEnd?: boolean;
+  },
+): SkeletonNodeAttributes | undefined {
+  const result: Record<string, ArrayLike<number>> = { ...attributes };
+  const setScalar = (
+    id: KnownSkeletonNodeAttribute,
+    value: number | undefined,
+  ) => {
+    if (value === undefined) {
+      delete result[id];
+    } else {
+      result[id] = Object.freeze([value]);
+    }
+  };
+  if (Object.hasOwn(changes, "radius")) {
+    setScalar(KnownSkeletonNodeAttribute.RADIUS, changes.radius);
+  }
+  if (Object.hasOwn(changes, "confidence")) {
+    setScalar(
+      KnownSkeletonNodeAttribute.CONFIDENCE_PERCENT,
+      changes.confidence,
+    );
+  }
+  if (Object.hasOwn(changes, "isTrueEnd")) {
+    setScalar(
+      KnownSkeletonNodeAttribute.IS_TRUE_END,
+      changes.isTrueEnd ? 1 : undefined,
+    );
+  }
+  return Object.keys(result).length === 0 ? undefined : Object.freeze(result);
+}
+
 export enum SkeletonDisplayNodeType {
   ROOT = "root",
   BRANCH_START = "branchStart",
@@ -47,6 +88,9 @@ export enum SkeletonNodeFilterType {
   DEFAULT,
   NONE,
   LEAF,
+  VIRTUAL_END,
+  TRUE_END,
+  HAS_DESCRIPTION,
 }
 
 export function classifySkeletonDisplayNodeType(
@@ -77,6 +121,12 @@ export function getSkeletonNodeFilterLabel(filterType: SkeletonNodeFilterType) {
       return "None";
     case SkeletonNodeFilterType.LEAF:
       return "Leaf";
+    case SkeletonNodeFilterType.VIRTUAL_END:
+      return "Virtual end";
+    case SkeletonNodeFilterType.TRUE_END:
+      return "True end";
+    case SkeletonNodeFilterType.HAS_DESCRIPTION:
+      return "Has description";
   }
 }
 
@@ -87,11 +137,32 @@ const SKELETON_NODE_TYPE_LABELS: Record<SkeletonDisplayNodeType, string> = {
   [SkeletonDisplayNodeType.LEAF]: "Leaf",
 };
 
+// A source that records true ends names its other leaves virtual ends.
 export function getSkeletonNodeTypeLabel(
   nodeType: SkeletonDisplayNodeType,
-  nodeIsTrueEnd: boolean,
+  options: {
+    readonly nodeIsTrueEnd: boolean;
+    readonly recordsTrueEndsAndDescriptions: boolean;
+  },
 ): string {
-  return nodeIsTrueEnd ? "True end" : SKELETON_NODE_TYPE_LABELS[nodeType];
+  if (options.nodeIsTrueEnd) return "True end";
+  if (
+    nodeType === SkeletonDisplayNodeType.LEAF &&
+    options.recordsTrueEndsAndDescriptions
+  ) {
+    return "Virtual end";
+  }
+  return SKELETON_NODE_TYPE_LABELS[nodeType];
+}
+
+export function isSkeletonNodeFilterForTrueEndsAndDescriptions(
+  filterType: SkeletonNodeFilterType,
+) {
+  return (
+    filterType === SkeletonNodeFilterType.VIRTUAL_END ||
+    filterType === SkeletonNodeFilterType.TRUE_END ||
+    filterType === SkeletonNodeFilterType.HAS_DESCRIPTION
+  );
 }
 
 export class SkeletonBrowseState extends CompoundTrackable {
@@ -123,7 +194,11 @@ export class SkeletonBrowseState extends CompoundTrackable {
 
 export function matchesSkeletonNodeFilter(
   filterType: SkeletonNodeFilterType,
-  options: { isLeaf: boolean },
+  options: {
+    readonly isLeaf: boolean;
+    readonly nodeIsTrueEnd: boolean;
+    readonly nodeHasDescription: boolean;
+  },
 ) {
   switch (filterType) {
     case SkeletonNodeFilterType.DEFAULT:
@@ -131,5 +206,11 @@ export function matchesSkeletonNodeFilter(
       return true;
     case SkeletonNodeFilterType.LEAF:
       return options.isLeaf;
+    case SkeletonNodeFilterType.VIRTUAL_END:
+      return options.isLeaf && !options.nodeIsTrueEnd;
+    case SkeletonNodeFilterType.TRUE_END:
+      return options.nodeIsTrueEnd;
+    case SkeletonNodeFilterType.HAS_DESCRIPTION:
+      return options.nodeHasDescription;
   }
 }

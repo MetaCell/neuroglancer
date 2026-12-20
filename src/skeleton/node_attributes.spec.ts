@@ -56,13 +56,15 @@ describe("SkeletonBrowseState", () => {
   it("a saved state restores the Skeleton tab's node query and filter", () => {
     const savedState = new SkeletonBrowseState();
     savedState.nodeQuery.value = "soma";
-    savedState.nodeFilter.value = SkeletonNodeFilterType.LEAF;
+    savedState.nodeFilter.value = SkeletonNodeFilterType.TRUE_END;
 
     const restoredState = new SkeletonBrowseState();
     restoredState.restoreState(JSON.parse(JSON.stringify(savedState.toJSON())));
 
     expect(restoredState.nodeQuery.value).toBe("soma");
-    expect(restoredState.nodeFilter.value).toBe(SkeletonNodeFilterType.LEAF);
+    expect(restoredState.nodeFilter.value).toBe(
+      SkeletonNodeFilterType.TRUE_END,
+    );
   });
 
   it("a layer without saved Skeleton tab state starts with an empty query and the default filter", () => {

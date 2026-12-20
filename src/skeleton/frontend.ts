@@ -1357,6 +1357,7 @@ export class SkeletonLayer
   }
 
   readonly hasPickableNodes = false;
+  readonly recordsTrueEndsAndDescriptions = false;
 
   get nodesChanged() {
     return this.source.chunksChanged;

@@ -83,6 +83,8 @@ export interface SkeletonFragment {
 
 export interface SkeletonFragmentSource {
   readonly edgeDirection: SkeletonEdgeDirection;
+  // When true, a node without a true end or a description has none.
+  readonly recordsTrueEndsAndDescriptions: boolean;
   getSkeletonManifest(
     segmentId: bigint,
     signal: AbortSignal,
