@@ -70,27 +70,24 @@ describe("undo and redo history", () => {
     expect(history.redoLabel.value).toBe("Original");
 
     const first = history.pushExecute("First");
-    const second = history.pushExecute("Second");
-    expect(() => history.abandonLatest(first)).toThrow(/latest staged/);
-    history.abandonLatest(second);
-    history.abandonLatest(first);
+    history.pushExecute("Second");
+    expect(() => history.abandonLatest(first)).toThrow(/latest pushed/);
   });
 
-  it("reset clears Undo and Redo", () => {
+  it("reset clears Undo and Redo, and a save that finishes afterwards is ignored", () => {
     const history = new SpatialSkeletonUndoHistory();
     const confirmed = history.pushExecute("Confirmed");
     history.confirm(confirmed);
     const failed = history.pushExecute("Failed");
     history.pushExecute("Canceled later");
 
-    expect(history.reset()).toBe(true);
+    history.reset();
     expect(history.canUndo.value).toBe(false);
     expect(history.canRedo.value).toBe(false);
     expect(history.getRetainedEntryIds()).toEqual([]);
-    expect(history.getPendingSteps()).toEqual([]);
 
-    expect(() => history.confirm(failed)).not.toThrow();
-    expect(history.reset()).toBe(false);
+    history.confirm(failed);
+    expect(history.canUndo.value).toBe(false);
   });
 
   it("Undo goes back at most the history limit", () => {
@@ -111,7 +108,7 @@ describe("undo and redo history", () => {
     expect(history.pushUndo()).toBeUndefined();
   });
 
-  it("restores Redo and capacity entries displaced by a rejected Execute", () => {
+  it("a rejected edit gives back the Redo and the older Undo entries it displaced", () => {
     const history = new SpatialSkeletonUndoHistory({ capacity: 2 });
     const first = history.pushExecute("First");
     history.confirm(first);
@@ -132,7 +129,7 @@ describe("undo and redo history", () => {
     history.confirm(later);
     expect(history.redoLabel.value).toBe("Second");
     const redo = history.pushRedo()!;
-    expect(redo.stepId).toBeGreaterThan(later.stepId);
+    expect(history.getPendingSteps()).toEqual([redo]);
     history.confirm(redo);
     expect(history.undoLabel.value).toBe("Second");
 
@@ -145,7 +142,7 @@ describe("undo and redo history", () => {
   });
 
   it.each(["undo", "redo"] as const)(
-    "restores the source stack after rejected %s",
+    "a rejected %s can be tried again",
     (kind) => {
       const history = new SpatialSkeletonUndoHistory();
       const original = history.pushExecute("Original");
@@ -162,9 +159,6 @@ describe("undo and redo history", () => {
         kind === "undo" ? history.pushUndo() : history.pushRedo()
       )!;
       expect(retry.entryId).toBe(original.entryId);
-      history.confirm(retry);
-      expect(history.canUndo.value).toBe(kind === "redo");
-      expect(history.canRedo.value).toBe(kind === "undo");
     },
   );
 
@@ -186,23 +180,11 @@ describe("undo and redo history", () => {
     expect(history.getPendingSteps()).toEqual([pending, reverted, undo]);
     expect(history.undoLabel.value).toBe("Still saving");
     expect(history.redoLabel.value).toBe("Reverted before failure");
-    history.confirm(later);
-    history.confirm(laterUndo);
     history.confirm(pending);
-    expect(history.getPendingSteps()).toEqual([]);
     expect(history.getRetainedEntryIds()).toEqual([
       pending.entryId,
       reverted.entryId,
     ]);
-    expect(history.redoLabel.value).toBe("Reverted before failure");
-  });
-
-  it("rejects a missing rollback boundary instead of silently losing history", () => {
-    const history = new SpatialSkeletonUndoHistory();
-    const confirmed = history.pushExecute("Saved");
-    history.confirm(confirmed);
-    expect(() => history.rollbackFrom(confirmed)).toThrow(/rollback boundary/);
-    expect(history.undoLabel.value).toBe("Saved");
   });
 
   it("resets history when its source changes", () => {

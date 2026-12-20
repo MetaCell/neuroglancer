@@ -15,15 +15,17 @@
  */
 
 /**
- * @file Builds the Queue and Recent activity rows from intent records, with
+ * @file Builds the queue and activity rows from intent records, with
  * failure reasons shortened and stripped of request URLs.
  */
 
-import type { SpatialSkeletonIntentKind } from "#src/skeleton/edit_queue/edit_intent_journal.js";
+import type { SpatialSkeletonAuthorityLabels } from "#src/skeleton/edit_queue/api.js";
 import type {
-  SpatialSkeletonAuthorityLabels,
   SpatialSkeletonEditActivityEntry,
+  SpatialSkeletonEditFailure,
   SpatialSkeletonEditQueueEntry,
+  SpatialSkeletonEditQueueStatus,
+  SpatialSkeletonIntentKind,
   SpatialSkeletonIntentState,
 } from "#src/skeleton/edit_queue/types.js";
 import { formatErrorMessage } from "#src/util/error.js";
@@ -50,7 +52,6 @@ export function formatSpatialSkeletonEditFailureReason(error: unknown) {
   return `${reason.slice(0, ACTIVITY_REASON_LIMIT - 1)}…`;
 }
 
-/** Fields needed to derive the public queue read models from canonical state. */
 export interface SpatialSkeletonEditQueueRow {
   readonly sequence: number;
   readonly kind: SpatialSkeletonIntentKind;
@@ -58,11 +59,9 @@ export interface SpatialSkeletonEditQueueRow {
   readonly terminal: boolean;
   readonly rejectionReason: unknown;
   readonly canceledLaterIntentCount?: number;
-  readonly metadata: {
-    readonly operation: string;
-    readonly commandLabel?: string;
-    readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
-  };
+  readonly operation: string;
+  readonly commandLabel: string;
+  readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
 }
 
 function getRejectedActivityReason(entry: SpatialSkeletonEditQueueRow) {
@@ -74,29 +73,60 @@ function getRejectedActivityReason(entry: SpatialSkeletonEditQueueRow) {
     : reason;
 }
 
+function getQueueStatus(
+  entry: SpatialSkeletonEditQueueRow,
+):
+  | { readonly status: Exclude<SpatialSkeletonEditQueueStatus, "not-saved"> }
+  | SpatialSkeletonEditFailure {
+  const { preview, authority, unchangedReason, reconciliation } = entry.state;
+  if (authority === "indeterminate" || reconciliation === "blocked") {
+    return { status: "reload-required" };
+  }
+  if (preview === "reserved" || preview === "preparing") {
+    return { status: "preparing" };
+  }
+  if (authority === "queued" || authority === "waiting") {
+    return { status: "queued" };
+  }
+  if (authority === "running") return { status: "saving" };
+  if (authority === "committed") {
+    return {
+      status:
+        reconciliation === "complete" || reconciliation === "not-required"
+          ? "saved"
+          : "reconciling",
+    };
+  }
+  if (unchangedReason === undefined || unchangedReason === "no-op") {
+    return { status: "reverted" };
+  }
+  const reason = getRejectedActivityReason(entry);
+  return {
+    status: "not-saved",
+    unchangedReason,
+    ...(reason === undefined ? {} : { reason }),
+    ...(entry.canceledLaterIntentCount === undefined
+      ? {}
+      : {
+          error: entry.rejectionReason,
+          canceledLaterIntentCount: entry.canceledLaterIntentCount,
+        }),
+  };
+}
+
 export function buildSpatialSkeletonEditQueueRows(
   entries: readonly SpatialSkeletonEditQueueRow[],
   queueInstanceId: number,
 ): readonly SpatialSkeletonEditQueueEntry[] {
-  return entries.map((entry) => {
-    const reason = getRejectedActivityReason(entry);
-    return {
-      queueInstanceId,
-      operationId: entry.sequence,
-      operation: entry.metadata.operation,
-      lifecycle: entry.state,
-      kind: entry.kind,
-      commandLabel: entry.metadata.commandLabel,
-      authorityLabels: entry.metadata.authorityLabels,
-      ...(reason === undefined ? {} : { reason }),
-      ...(entry.canceledLaterIntentCount === undefined
-        ? {}
-        : { error: entry.rejectionReason }),
-      ...(entry.canceledLaterIntentCount === undefined
-        ? {}
-        : { canceledLaterIntentCount: entry.canceledLaterIntentCount }),
-    };
-  });
+  return entries.map((entry) => ({
+    queueInstanceId,
+    operationId: entry.sequence,
+    operation: entry.operation,
+    kind: entry.kind,
+    commandLabel: entry.commandLabel,
+    authorityLabels: entry.authorityLabels,
+    ...getQueueStatus(entry),
+  }));
 }
 
 export function buildSpatialSkeletonEditRecentActivity(
@@ -119,10 +149,10 @@ export function buildSpatialSkeletonEditRecentActivity(
         status === "not-saved" ? getRejectedActivityReason(entry) : undefined;
       return {
         operationId: entry.sequence,
-        operation: entry.metadata.operation,
+        operation: entry.operation,
         status,
         kind: entry.kind,
-        commandLabel: entry.metadata.commandLabel,
+        commandLabel: entry.commandLabel,
         unchangedReason,
         ...(reason === undefined || reason.length === 0 ? {} : { reason }),
         ...(entry.canceledLaterIntentCount === undefined
