@@ -99,6 +99,11 @@ function makeClient(
   return new CatmaidClient("https://catmaid.example", 1, provider);
 }
 
+function getForm(request: CatmaidRequest) {
+  expect(request.init.body).toBeInstanceOf(URLSearchParams);
+  return request.init.body as URLSearchParams;
+}
+
 function makeStackInfo(metadata: object | undefined) {
   return {
     dimension: { x: 10, y: 20, z: 30 },
@@ -654,6 +659,322 @@ describe("CatmaidClient nodes in a region", () => {
   });
 });
 
+describe("CatmaidClient edits", () => {
+  const editRows: readonly {
+    name: string;
+    call: (client: CatmaidClient) => Promise<unknown>;
+    response: object;
+    result?: object;
+    path: string;
+    fields: Record<string, string | null>;
+  }[] = [
+    {
+      name: "merge",
+      call: (client) => client.mergeSkeletons(101n, 202n),
+      response: {
+        result_skeleton_id: 17,
+        deleted_skeleton_id: 21,
+        stable_annotation_swap: true,
+      },
+      result: {
+        resultSegmentId: 17n,
+        deletedSegmentId: 21n,
+        directionAdjusted: true,
+      },
+      path: "skeleton/join",
+      fields: { from_id: "101", to_id: "202" },
+    },
+    {
+      name: "add node",
+      call: (client) => client.addNode(1, 2, 3, 7n),
+      response: { treenode_id: 88, skeleton_id: 13 },
+      result: { nodeId: 88n, segmentId: 13n },
+      path: "treenode/create",
+      fields: { x: "1", y: "2", z: "3", parent_id: "7", skeleton_id: null },
+    },
+    {
+      name: "insert node",
+      call: (client) => client.insertNode(1, 2, 3, 7n, [12n, 11n]),
+      response: { treenode_id: 89, skeleton_id: 13 },
+      result: { nodeId: 89n, segmentId: 13n },
+      path: "treenode/insert",
+      fields: {
+        parent_id: "7",
+        child_id: "11",
+        "takeover_child_ids[0]": "12",
+        skeleton_id: null,
+      },
+    },
+    {
+      name: "reroot",
+      call: (client) => client.rerootSkeleton(202n),
+      response: { newroot: 202, skeleton_id: 17 },
+      path: "skeleton/reroot",
+      fields: { treenode_id: "202" },
+    },
+    {
+      name: "split",
+      call: (client) => client.splitSkeleton(202n),
+      response: { existing_skeleton_id: 17, new_skeleton_id: 21 },
+      result: { existingSegmentId: 17n, newSegmentId: 21n },
+      path: "skeleton/split",
+      fields: { treenode_id: "202", downstream_annotation_map: "{}" },
+    },
+    {
+      name: "move",
+      call: (client) => client.moveNode(42n, 10, 11, 12),
+      response: { updated: 1 },
+      path: "node/update",
+      fields: {
+        "t[0][0]": "42",
+        "t[0][1]": "10",
+        "t[0][2]": "11",
+        "t[0][3]": "12",
+      },
+    },
+    {
+      name: "delete",
+      call: (client) => client.deleteNode(11n),
+      response: { success: "Removed treenode successfully." },
+      path: "treenode/delete",
+      fields: { treenode_id: "11" },
+    },
+    {
+      name: "radius",
+      call: (client) => client.updateRadius(11n, 25),
+      response: {},
+      path: "treenode/11/radius",
+      fields: { radius: "25" },
+    },
+    {
+      name: "confidence",
+      call: (client) => client.updateConfidence(11n, 75),
+      response: {},
+      path: "treenodes/11/confidence",
+      fields: {},
+    },
+  ];
+
+  it.each(editRows.map((row) => [row.name, row] as const))(
+    "sends the %s request with CATMAID's edition check turned off",
+    async (_name, { call, response, path, fields }) => {
+      const requests = makeCatmaidServer({
+        [path]: () => makeJsonResponse(response),
+      });
+
+      await call(makeClient());
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0].init.method).toBe("POST");
+      const form = getForm(requests[0]);
+      for (const [field, value] of Object.entries(fields)) {
+        expect(form.get(field)).toBe(value);
+      }
+      expect(form.get("nocheck")).toBeNull();
+      expect(form.get("state")).toBe(JSON.stringify({ nocheck: true }));
+    },
+  );
+
+  it.each(
+    editRows
+      .filter((row) => row.result !== undefined)
+      .map((row) => [row.name, row] as const),
+  )(
+    "reads CATMAID's reply to the %s request",
+    async (_name, { call, response, result, path }) => {
+      makeCatmaidServer({ [path]: () => makeJsonResponse(response) });
+
+      await expect(call(makeClient())).resolves.toEqual(result);
+    },
+  );
+
+  it.each([
+    [
+      "move",
+      "node/update",
+      (client: CatmaidClient) => client.moveNode(11n, 1, 2, 3),
+    ],
+    [
+      "delete",
+      "treenode/delete",
+      (client: CatmaidClient) => client.deleteNode(11n),
+    ],
+    [
+      "reroot",
+      "skeleton/reroot",
+      (client: CatmaidClient) => client.rerootSkeleton(11n),
+    ],
+    [
+      "true-end",
+      "label/treenode/11/update",
+      (client: CatmaidClient) => client.toggleTrueEnd(11n, true),
+    ],
+    [
+      "radius",
+      "treenode/11/radius",
+      (client: CatmaidClient) => client.updateRadius(11n, 25),
+    ],
+    [
+      "confidence",
+      "treenodes/11/confidence",
+      (client: CatmaidClient) => client.updateConfidence(11n, 75),
+    ],
+  ] as const)(
+    "accepts a %s acknowledgement without edition metadata",
+    async (_operation, path, call) => {
+      const requests = makeCatmaidServer({
+        [path]: () => makeJsonResponse({ success: true, newroot: 11 }),
+      });
+
+      await expect(call(makeClient())).resolves.toBeUndefined();
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it("rejects reroot when CATMAID reports a different new root", async () => {
+    const requests = makeCatmaidServer({
+      "skeleton/reroot": () =>
+        makeJsonResponse({
+          newroot: 203,
+          skeleton_id: 17,
+          edition_time: "2026-03-29T12:08:00Z",
+        }),
+    });
+
+    await expect(makeClient().rerootSkeleton(202n)).rejects.toThrow(
+      "CATMAID skeleton/reroot did not return the requested new root.",
+    );
+    expect(requests).toHaveLength(1);
+  });
+
+  it("rejects a created node ID above 2^53 instead of rounding it", async () => {
+    makeCatmaidServer({
+      "treenode/create": () =>
+        makeJsonResponse({ treenode_id: 2 ** 53 + 2, skeleton_id: 13 }),
+    });
+
+    await expect(makeClient().addNode(1, 2, 3)).rejects.toThrow(
+      /too large to read exactly/,
+    );
+  });
+
+  it("updates a description without CATMAID's edition check state", async () => {
+    const requests = makeCatmaidServer({
+      "label/treenode/11/update": () =>
+        makeJsonResponse({ edition_time: "2026-03-29T13:00:00Z" }),
+    });
+
+    await expect(
+      makeClient().updateDescription(11n, "updated description"),
+    ).resolves.toEqual({ description: "updated description" });
+
+    const form = getForm(requests[0]);
+    expect(form.get("state")).toBeNull();
+    expect(form.get("tags")).toBe("updated description");
+    expect(form.get("delete_existing")).toBe("true");
+  });
+
+  it("encodes comma descriptions as one comma-free CATMAID label", async () => {
+    const requests = makeCatmaidServer({
+      "label/treenode/11/update": () =>
+        makeJsonResponse({ edition_time: "2026-03-29T13:01:00Z" }),
+    });
+
+    await expect(
+      makeClient().updateDescription(
+        11n,
+        " left, branch \n LEFT, BRANCH \n ends ",
+      ),
+    ).resolves.toEqual({ description: "left, branch" });
+
+    const form = getForm(requests[0]);
+    expect(form.get("tags")).toBe(
+      "neuroglancer-description:v1:left%2C%20branch",
+    );
+    expect(form.get("delete_existing")).toBe("true");
+  });
+
+  it("encodes sentinel-prefixed descriptions even without commas", async () => {
+    const requests = makeCatmaidServer({
+      "label/treenode/11/update": () =>
+        makeJsonResponse({ edition_time: "2026-03-29T13:02:00Z" }),
+    });
+
+    await expect(
+      makeClient().updateDescription(11n, "neuroglancer-description:v1:left"),
+    ).resolves.toEqual({ description: "neuroglancer-description:v1:left" });
+
+    expect(getForm(requests[0]).get("tags")).toBe(
+      "neuroglancer-description:v1:neuroglancer-description%3Av1%3Aleft",
+    );
+  });
+
+  it.each([
+    ["description labels", "updated description", "updated description,ends"],
+    [
+      "comma descriptions",
+      "left, branch",
+      "neuroglancer-description:v1:left%2C%20branch,ends",
+    ],
+  ])(
+    "preserves true-end labels while replacing %s",
+    async (_case, description, tags) => {
+      const requests = makeCatmaidServer({
+        "label/treenode/11/update": () =>
+          makeJsonResponse({ edition_time: "2026-03-29T13:05:00Z" }),
+      });
+
+      await expect(
+        makeClient().updateDescription(11n, `${description}\nends`, {
+          isTrueEnd: true,
+        }),
+      ).resolves.toEqual({ description });
+
+      const form = getForm(requests[0]);
+      expect(form.get("tags")).toBe(tags);
+      expect(form.get("delete_existing")).toBe("true");
+    },
+  );
+
+  it("maps generic confidence percentages to CATMAID confidence levels", async () => {
+    const requests = makeCatmaidServer({
+      "treenodes/11/confidence": () =>
+        makeJsonResponse({
+          updated_partners: { "11": { edition_time: "2026-03-29T13:20:00Z" } },
+        }),
+    });
+
+    await expect(
+      makeClient().updateConfidence(11n, 75),
+    ).resolves.toBeUndefined();
+
+    expect(getForm(requests[0]).get("new_confidence")).toBe("4");
+  });
+
+  it("toggles a true end without CATMAID's edition check state", async () => {
+    const requests = makeCatmaidServer({
+      "label/treenode/11/update": () =>
+        makeJsonResponse({ edition_time: "2026-03-29T13:10:00Z" }),
+      "label/treenode/11/remove": () =>
+        makeJsonResponse({ edition_time: "2026-03-29T13:11:00Z" }),
+    });
+    const client = makeClient();
+
+    await expect(client.toggleTrueEnd(11n, true)).resolves.toBeUndefined();
+    await expect(client.toggleTrueEnd(11n, false)).resolves.toBeUndefined();
+
+    const addTagForm = getForm(requests[0]);
+    const removeTagForm = getForm(requests[1]);
+    expect(requests[0].url.pathname).toBe("/1/label/treenode/11/update");
+    expect(addTagForm.get("state")).toBeNull();
+    expect(addTagForm.get("tags")).toBe("ends");
+    expect(addTagForm.get("delete_existing")).toBe("false");
+    expect(requests[1].url.pathname).toBe("/1/label/treenode/11/remove");
+    expect(removeTagForm.get("state")).toBeNull();
+    expect(removeTagForm.get("tag")).toBe("ends");
+  });
+});
+
 describe("CatmaidClient error messages", () => {
   it("adds the detail of a refusal that has no error field", async () => {
     makeCatmaidServer({
@@ -777,6 +1098,84 @@ describe("CatmaidClient error messages", () => {
         'Fetching "https://catmaid.example/1/skeletons/456/compact-detail?with_tags=true" resulted in HTTP error 403. Read denied',
     });
   });
+
+  it("asks the user to refresh when CATMAID says the skeleton is out of date", async () => {
+    makeCatmaidServer({
+      "node/update": () =>
+        makeJsonResponse(
+          {
+            type: "StateMatchingError",
+            error:
+              "The provided state differs from the database state: {'edition_time': '2026-03-29T13:12:00Z'}",
+          },
+          { status: 400 },
+        ),
+    });
+
+    await expect(makeClient().moveNode(11n, 1, 2, 3)).rejects.toThrow(
+      "CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again.",
+    );
+  });
+
+  it("does not append a traceback to a state-validation error when error is blank", async () => {
+    makeCatmaidServer({
+      "treenode/delete": () =>
+        new Response(
+          JSON.stringify({
+            type: "StateMatchingError",
+            error: "",
+            detail: "Traceback (most recent call last): private server paths",
+          }),
+          { status: 400 },
+        ),
+    });
+
+    await expect(makeClient().deleteNode(7n)).rejects.toMatchObject({
+      name: "CatmaidStateValidationError",
+      message:
+        "CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again.",
+    });
+  });
+
+  it("keeps a CATMAID 400 that is not a stale-skeleton error as an HTTP error", async () => {
+    makeCatmaidServer({
+      "node/update": () =>
+        makeJsonResponse(
+          {
+            type: "ValueError",
+            error: "No valid state provided, missing edition time",
+          },
+          { status: 400 },
+        ),
+    });
+
+    await expect(makeClient().moveNode(11n, 1, 2, 3)).rejects.toMatchObject({
+      name: "HttpError",
+      status: 400,
+    });
+  });
+
+  it("surfaces deletion rejection instructions while preserving HTTP metadata", async () => {
+    const message =
+      "This skeleton is associated with a task and cannot be deleted. Link the task to a different skeleton first.";
+    const payload = {
+      error: message,
+      meta: { code: "task_skeleton_final_node" },
+    };
+    const response = makeJsonResponse(payload, {
+      status: 409,
+      statusText: "Conflict",
+    });
+    makeCatmaidServer({ "treenode/delete": () => response });
+
+    await expect(makeClient().deleteNode(7n)).rejects.toMatchObject({
+      name: "HttpError",
+      status: 409,
+      response,
+      message: `Fetching "https://catmaid.example/1/treenode/delete" resulted in HTTP error 409: Conflict. ${message}`,
+    });
+    await expect(response.json()).resolves.toEqual(payload);
+  });
 });
 
 describe("CatmaidClient authenticated requests", () => {
@@ -839,5 +1238,57 @@ describe("CatmaidClient authenticated requests", () => {
       undefined,
       { token: "expired-token", kind: "personal" },
     ]);
+  });
+
+  it("sends an edit only once when the gateway times out, because CATMAID may have saved it", async () => {
+    const { provider, invalidCredentials } = makeCredentialsProvider({
+      token: "personal-token",
+      kind: "personal",
+    });
+    const requests = makeCatmaidServer({
+      "node/update": () => makeJsonResponse({}, { status: 504 }),
+    });
+
+    await expect(makeClient(provider).moveNode(11n, 1, 2, 3)).rejects.toThrow(
+      "HTTP error 504",
+    );
+    expect(invalidCredentials).toEqual([undefined]);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("sends an edit again with a new token after CATMAID rejects the old one", async () => {
+    const { provider, invalidCredentials } = makeCredentialsProvider(
+      { token: "expired-token", kind: "personal" },
+      { token: "new-token", kind: "personal" },
+    );
+    const requests = makeCatmaidServer({
+      "node/update": ({ init }) =>
+        new Headers(init.headers).get("Authorization") === "Token new-token"
+          ? makeJsonResponse({})
+          : makeJsonResponse({ detail: "expired" }, { status: 401 }),
+    });
+
+    await makeClient(provider).moveNode(11n, 1, 2, 3);
+
+    expect(invalidCredentials).toEqual([
+      undefined,
+      { token: "expired-token", kind: "personal" },
+    ]);
+    expect(requests).toHaveLength(2);
+    expect(getForm(requests[1]).get("t[0][0]")).toBe("11");
+  });
+
+  it("sends an edit as a form with the user's token", async () => {
+    const requests = makeCatmaidServer({
+      "node/update": () => makeJsonResponse({}),
+    });
+
+    await makeClient().moveNode(11n, 1, 2, 3);
+
+    const headers = new Headers(requests[0].init.headers);
+    expect(headers.get("Authorization")).toBe("Token token");
+    expect(headers.get("Content-Type")).toBe(
+      "application/x-www-form-urlencoded",
+    );
   });
 });

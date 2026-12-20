@@ -16,19 +16,24 @@
 
 /**
  * @file Reads skeletons and spatial index metadata from a CATMAID project
- * through its HTTP API.
+ * through its HTTP API. Sends skeleton edits to it.
  */
 
 import { Unpackr } from "msgpackr";
 import type { BoundingBox } from "#src/coordinate_transform.js";
 import { fetchOkWithCredentials } from "#src/credentials_provider/http_request.js";
-import type { CredentialsProvider } from "#src/credentials_provider/index.js";
+import type {
+  CredentialsProvider,
+  CredentialsWithGeneration,
+} from "#src/credentials_provider/index.js";
 import type {
   SkeletonSpatialIndexLevel,
   SkeletonVector,
   SkeletonNode,
 } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditConflictError } from "#src/skeleton/edit_queue/api.js";
 import { setSkeletonNodeAttributes } from "#src/skeleton/node_attributes.js";
+import { bigintCompare } from "#src/util/bigint.js";
 import { HttpError } from "#src/util/http_request.js";
 import { parseUint64 } from "#src/util/json.js";
 
@@ -96,16 +101,86 @@ export interface CatmaidToken {
 export const credentialsKey = "CATMAID";
 const CATMAID_NO_MATCHING_NODE_PROVIDER_ERROR =
   "Could not find matching node provider for request";
+const CATMAID_STATE_MATCHING_ERROR_TYPE = "StateMatchingError";
 
 type CatmaidFetchPriority = "high" | "low" | "auto";
 type CatmaidRequestInit = RequestInit & { priority?: CatmaidFetchPriority };
 type CatmaidResponseFormat = "json" | "msgpack";
 type CatmaidRank3Vector = readonly [number, number, number];
 
+export interface CatmaidAddNodeResult {
+  nodeId: bigint;
+  segmentId: bigint;
+}
+
+export type CatmaidInsertNodeResult = CatmaidAddNodeResult;
+
+export interface CatmaidDescriptionUpdateResult {
+  description?: string;
+}
+
+export interface CatmaidDescriptionUpdateOptions {
+  isTrueEnd?: boolean;
+}
+
+export interface CatmaidMergeResult {
+  resultSegmentId: bigint | undefined;
+  deletedSegmentId: bigint | undefined;
+  directionAdjusted: boolean;
+}
+
+export interface CatmaidSplitResult {
+  existingSegmentId: bigint | undefined;
+  newSegmentId: bigint | undefined;
+}
+
+export interface CatmaidSpatialSkeletonEditApi {
+  addNode(
+    x: number,
+    y: number,
+    z: number,
+    parentId?: bigint,
+  ): Promise<CatmaidAddNodeResult>;
+  deleteNode(nodeId: bigint): Promise<void>;
+  moveNode(nodeId: bigint, x: number, y: number, z: number): Promise<void>;
+  splitSkeleton(nodeId: bigint): Promise<CatmaidSplitResult>;
+  mergeSkeletons(
+    fromNodeId: bigint,
+    toNodeId: bigint,
+  ): Promise<CatmaidMergeResult>;
+  toggleTrueEnd(nodeId: bigint, nextIsTrueEnd: boolean): Promise<void>;
+  insertNode(
+    x: number,
+    y: number,
+    z: number,
+    parentId: bigint,
+    childNodeIds: readonly bigint[],
+  ): Promise<CatmaidInsertNodeResult>;
+  rerootSkeleton(nodeId: bigint): Promise<void>;
+  updateDescription(
+    nodeId: bigint,
+    description: string,
+    options?: CatmaidDescriptionUpdateOptions,
+  ): Promise<CatmaidDescriptionUpdateResult>;
+  updateRadius(nodeId: bigint, radius: number): Promise<void>;
+  updateConfidence(nodeId: bigint, confidence: number): Promise<void>;
+}
+
 class CatmaidNotFoundError extends Error {
   constructor(detail?: string) {
     super(detail ?? "CATMAID resource not found.");
     this.name = "CatmaidNotFoundError";
+  }
+}
+
+export class CatmaidStateValidationError extends SpatialSkeletonEditConflictError {
+  constructor(detail?: string) {
+    super(
+      detail === undefined
+        ? "CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again."
+        : `CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again. ${detail}`,
+    );
+    this.name = "CatmaidStateValidationError";
   }
 }
 
@@ -173,6 +248,18 @@ function isCatmaidNotFoundPayload(payload: unknown): boolean {
   );
 }
 
+function isCatmaidStateMatchingErrorPayload(payload: unknown): boolean {
+  if (
+    payload === null ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  ) {
+    return false;
+  }
+  const value = payload as { type?: unknown };
+  return value.type === CATMAID_STATE_MATCHING_ERROR_TYPE;
+}
+
 interface ParsedCatmaidNodeLabel {
   label: string;
   time?: number;
@@ -191,6 +278,12 @@ function decodeCatmaidDescriptionLabel(label: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function makeCatmaidEncodedDescriptionLabel(description: string) {
+  return `${CATMAID_ENCODED_DESCRIPTION_LABEL_PREFIX}${encodeURIComponent(
+    description,
+  )}`;
 }
 
 function normalizeCatmaidDescription(
@@ -371,6 +464,35 @@ function mapCatmaidConfidenceToPercent(confidence: number | undefined) {
   return CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[normalized - 1];
 }
 
+function mapPercentConfidenceToCatmaid(confidence: number) {
+  const normalized = Math.max(
+    CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[0],
+    Math.min(
+      CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[
+        CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES.length - 1
+      ],
+      confidence,
+    ),
+  );
+  let bestIndex = 0;
+  let bestDistance = Math.abs(
+    CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[0] - normalized,
+  );
+  for (let i = 1; i < CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES.length; ++i) {
+    const candidate = CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[i];
+    const distance = Math.abs(candidate - normalized);
+    if (
+      distance < bestDistance ||
+      (distance === bestDistance &&
+        candidate > CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[bestIndex])
+    ) {
+      bestDistance = distance;
+      bestIndex = i;
+    }
+  }
+  return bestIndex + 1;
+}
+
 function getCatmaidProjectSpaceBounds(info: CatmaidStackInfo): BoundingBox {
   const { dimension, resolution, translation } = info;
   const offsetX = translation?.x ?? 0;
@@ -446,6 +568,13 @@ export function requireCatmaidPositiveRank3Vector(
   return values;
 }
 
+export function toCatmaidPositionInModelSpace(
+  position: SkeletonVector,
+  label: string,
+) {
+  return new Float32Array(requireCatmaidRank3Vector(position, label));
+}
+
 function requireCatmaidNonNegativeInt(value: unknown, label: string): number {
   const numberValue = Number(value);
   if (!Number.isInteger(numberValue) || numberValue < 0) {
@@ -497,6 +626,37 @@ export function getCatmaidSpatialSkeletonGridCellBounds(
   };
 }
 
+function appendNodeUpdateRows(
+  body: URLSearchParams,
+  key: string,
+  rows: Array<[bigint, number, number, number]>,
+) {
+  // CATMAID get_request_list parses nested lists from bracketed keys
+  // (e.g. t[0][0]=id, t[0][1]=x, ...), not from a JSON string.
+  for (let rowIndex = 0; rowIndex < rows.length; ++rowIndex) {
+    const row = rows[rowIndex];
+    for (let colIndex = 0; colIndex < row.length; ++colIndex) {
+      body.append(`${key}[${rowIndex}][${colIndex}]`, row[colIndex].toString());
+    }
+  }
+}
+
+function appendScalarList(
+  body: URLSearchParams,
+  key: string,
+  values: readonly bigint[],
+) {
+  for (let index = 0; index < values.length; ++index) {
+    body.append(`${key}[${index}]`, values[index].toString());
+  }
+}
+
+function appendUncheckedCatmaidState(body: URLSearchParams) {
+  // CATMAID requires an explicit state policy. Queue ordering and local cache
+  // revisions do not depend on server edition timestamps.
+  body.append("state", JSON.stringify({ nocheck: true }));
+}
+
 const CATMAID_LABEL_TIMESTAMP_WITH_SPACE_PATTERN =
   /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)(Z|[+-]\d{2}:\d{2})$/;
 
@@ -520,6 +680,24 @@ function getCatmaidLabelTimestamp(value: unknown) {
   return Number.isFinite(parsedValue) ? parsedValue : undefined;
 }
 
+function applyCatmaidToken(credentials: CatmaidToken, init: RequestInit) {
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Token ${credentials.token}`);
+  return { ...init, headers };
+}
+
+function requiresNewCatmaidCredentials(
+  error: HttpError,
+  credentials: CatmaidToken,
+) {
+  // Anonymous credentials may not have access to private projects. A 401 also
+  // indicates that a personal token must be replaced.
+  return (
+    error.status === 401 ||
+    (error.status === 403 && credentials.kind === "anonymous")
+  );
+}
+
 function fetchWithCatmaidCredentials(
   credentialsProvider: CredentialsProvider<CatmaidToken>,
   input: string,
@@ -529,23 +707,46 @@ function fetchWithCatmaidCredentials(
     credentialsProvider,
     input,
     init,
-    (credentials: CatmaidToken, init: RequestInit) => {
-      const headers = new Headers(init.headers);
-      headers.set("Authorization", `Token ${credentials.token}`);
-      return { ...init, headers };
-    },
+    applyCatmaidToken,
     (error, credentials) => {
-      const { status } = error;
-      if (
-        status === 401 ||
-        (status === 403 && credentials.kind === "anonymous")
-      ) {
-        // A 401 rejects any token, and a 403 may only refuse the anonymous token a private project.
-        return "refresh";
-      }
+      if (requiresNewCatmaidCredentials(error, credentials)) return "refresh";
       throw error;
     },
   );
+}
+
+const CATMAID_MAX_CREDENTIALS_ATTEMPTS = 3;
+
+// fetchOk retries a 504, and CATMAID may have applied the write before the
+// gateway timed out. A rejected token is safe to retry: the write was refused.
+async function sendOnceWithCatmaidCredentials(
+  credentialsProvider: CredentialsProvider<CatmaidToken>,
+  input: string,
+  init: CatmaidRequestInit,
+): Promise<Response> {
+  let credentials: CredentialsWithGeneration<CatmaidToken> | undefined;
+  for (let credentialsAttempt = 1; ; ++credentialsAttempt) {
+    credentials = await credentialsProvider.get(credentials, {
+      signal: init.signal ?? undefined,
+    });
+    let response: Response;
+    try {
+      response = await fetch(
+        input,
+        applyCatmaidToken(credentials.credentials, init),
+      );
+    } catch (error) {
+      throw HttpError.fromRequestError(input, error);
+    }
+    if (response.ok) return response;
+    const error = HttpError.fromResponse(response);
+    if (
+      credentialsAttempt === CATMAID_MAX_CREDENTIALS_ATTEMPTS ||
+      !requiresNewCatmaidCredentials(error, credentials.credentials)
+    ) {
+      throw error;
+    }
+  }
 }
 
 function parseCatmaidId(value: unknown): bigint {
@@ -575,7 +776,7 @@ function parseOptionalCatmaidId(value: unknown): bigint | undefined {
     : parseCatmaidId(value);
 }
 
-export class CatmaidClient {
+export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
   private readonly msgpackUnpackr = new Unpackr({
     mapsAsObjects: false,
     int64AsType: "bigint",
@@ -598,6 +799,9 @@ export class CatmaidClient {
       // An unreadable body keeps the original HTTP error.
       return error;
     }
+    if (isCatmaidStateMatchingErrorPayload(payload)) {
+      return new CatmaidStateValidationError(getCatmaidErrorMessage(payload));
+    }
     if (error.status === 404 && isCatmaidNotFoundPayload(payload)) {
       return new CatmaidNotFoundError(getCatmaidErrorMessage(payload));
     }
@@ -613,12 +817,22 @@ export class CatmaidClient {
     init: CatmaidRequestInit = {},
     format: CatmaidResponseFormat = "json",
   ): Promise<any> {
+    const headers = new Headers(init.headers);
+    // CATMAID API often expects form-encoded data for POST
+    if (init.method === "POST" && init.body instanceof URLSearchParams) {
+      headers.append("Content-Type", "application/x-www-form-urlencoded");
+    }
+
+    const send =
+      init.method === "POST"
+        ? sendOnceWithCatmaidCredentials
+        : fetchWithCatmaidCredentials;
     let response: Response;
     try {
-      response = await fetchWithCatmaidCredentials(
+      response = await send(
         this.credentialsProvider,
         `${this.baseUrl}/${this.projectId}/${endpoint}`,
-        init,
+        { ...init, headers },
       );
     } catch (error) {
       throw await this.normalizeFetchError(error);
@@ -862,5 +1076,299 @@ export class CatmaidClient {
     }
 
     return nodes;
+  }
+
+  async moveNode(
+    nodeId: bigint,
+    x: number,
+    y: number,
+    z: number,
+  ): Promise<void> {
+    const body = new URLSearchParams();
+    appendNodeUpdateRows(body, "t", [[nodeId, x, y, z]]);
+    appendUncheckedCatmaidState(body);
+
+    await this.fetchProjectEndpoint(`node/update`, {
+      method: "POST",
+      body: body,
+    });
+  }
+
+  async rerootSkeleton(nodeId: bigint): Promise<void> {
+    const body = new URLSearchParams({
+      treenode_id: nodeId.toString(),
+    });
+    appendUncheckedCatmaidState(body);
+    const response = await this.fetchProjectEndpoint(`skeleton/reroot`, {
+      method: "POST",
+      body,
+    });
+    if (parseOptionalCatmaidId(response?.newroot) !== nodeId) {
+      throw new Error(
+        "CATMAID skeleton/reroot did not return the requested new root.",
+      );
+    }
+  }
+
+  async deleteNode(nodeId: bigint): Promise<void> {
+    const body = new URLSearchParams({
+      treenode_id: nodeId.toString(),
+    });
+    appendUncheckedCatmaidState(body);
+    const response = await this.fetchProjectEndpoint(`treenode/delete`, {
+      method: "POST",
+      body: body,
+    });
+    if (response?.success === undefined) {
+      throw new Error("Delete endpoint returned an unexpected response.");
+    }
+  }
+
+  async addNode(
+    x: number,
+    y: number,
+    z: number,
+    parentId?: bigint,
+  ): Promise<CatmaidAddNodeResult> {
+    const body = new URLSearchParams({
+      x: x.toString(),
+      y: y.toString(),
+      z: z.toString(),
+      parent_id: (parentId ?? -1).toString(),
+    });
+    appendUncheckedCatmaidState(body);
+
+    const res = await this.fetchProjectEndpoint(`treenode/create`, {
+      method: "POST",
+      body: body,
+    });
+    return {
+      nodeId: parseCatmaidId(res?.treenode_id),
+      segmentId: parseCatmaidId(res?.skeleton_id),
+    };
+  }
+
+  async insertNode(
+    x: number,
+    y: number,
+    z: number,
+    parentId: bigint,
+    childNodeIds: readonly bigint[],
+  ): Promise<CatmaidInsertNodeResult> {
+    const normalizedChildIds = [...new Set(childNodeIds)].sort(bigintCompare);
+    if (normalizedChildIds.length === 0) {
+      throw new Error(
+        "CATMAID insert-node requires at least one child node to reattach.",
+      );
+    }
+    const body = new URLSearchParams({
+      x: x.toString(),
+      y: y.toString(),
+      z: z.toString(),
+      parent_id: parentId.toString(),
+      child_id: normalizedChildIds[0].toString(),
+    });
+    appendScalarList(body, "takeover_child_ids", normalizedChildIds.slice(1));
+    appendUncheckedCatmaidState(body);
+
+    const response = await this.fetchProjectEndpoint(`treenode/insert`, {
+      method: "POST",
+      body,
+    });
+    return {
+      nodeId: parseCatmaidId(response?.treenode_id),
+      segmentId: parseCatmaidId(response?.skeleton_id),
+    };
+  }
+
+  private async updateNodeLabel(
+    nodeId: bigint,
+    endpoint: "update" | "remove",
+    body: URLSearchParams,
+  ) {
+    return this.fetchProjectEndpoint(`label/treenode/${nodeId}/${endpoint}`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  private normalizeNodeLabels(labels: readonly string[]) {
+    const normalizedLabels: string[] = [];
+    const seen = new Set<string>();
+    for (const label of labels) {
+      const trimmed = label.trim();
+      if (trimmed.length === 0) continue;
+      if (trimmed.includes(",")) {
+        throw new Error(
+          "Node labels containing commas are not supported by the CATMAID label update endpoint.",
+        );
+      }
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalizedLabels.push(trimmed);
+    }
+    return normalizedLabels;
+  }
+
+  private normalizeDescriptionLabels(description: string) {
+    const normalizedLabels: string[] = [];
+    const seen = new Set<string>();
+    for (const label of description.split(/\r?\n/)) {
+      const trimmed = label.trim();
+      if (trimmed.length === 0 || isCatmaidClosedEndLabel(trimmed)) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalizedLabels.push(trimmed);
+    }
+    return normalizedLabels;
+  }
+
+  private buildDescriptionUpdate(description: string) {
+    const normalizedDescriptionLabels =
+      this.normalizeDescriptionLabels(description);
+    if (normalizedDescriptionLabels.length === 0) {
+      return { labels: [], description: undefined };
+    }
+    const normalizedDescription = normalizedDescriptionLabels.join("\n");
+    const requiresEncodedDescription =
+      normalizedDescription.includes(",") ||
+      normalizedDescriptionLabels.some((label) =>
+        label.startsWith(CATMAID_ENCODED_DESCRIPTION_LABEL_PREFIX),
+      );
+    return {
+      labels: requiresEncodedDescription
+        ? [makeCatmaidEncodedDescriptionLabel(normalizedDescription)]
+        : normalizedDescriptionLabels,
+      description: normalizedDescription,
+    };
+  }
+
+  private async replaceNodeLabels(nodeId: bigint, labels: readonly string[]) {
+    const normalizedLabels = this.normalizeNodeLabels(labels);
+    return this.updateNodeLabel(
+      nodeId,
+      "update",
+      new URLSearchParams({
+        tags: normalizedLabels.join(","),
+        delete_existing: "true",
+      }),
+    );
+  }
+
+  private async addNodeLabel(nodeId: bigint, label: string) {
+    const normalizedLabel = label.trim();
+    if (normalizedLabel.length === 0) {
+      throw new Error("Node label must not be empty.");
+    }
+    return this.updateNodeLabel(
+      nodeId,
+      "update",
+      new URLSearchParams({
+        tags: normalizedLabel,
+        delete_existing: "false",
+      }),
+    );
+  }
+
+  private async removeNodeLabel(nodeId: bigint, label: string) {
+    const normalizedLabel = label.trim();
+    if (normalizedLabel.length === 0) {
+      throw new Error("Node label must not be empty.");
+    }
+    return this.updateNodeLabel(
+      nodeId,
+      "remove",
+      new URLSearchParams({ tag: normalizedLabel }),
+    );
+  }
+
+  async updateDescription(
+    nodeId: bigint,
+    description: string,
+    options: CatmaidDescriptionUpdateOptions = {},
+  ): Promise<CatmaidDescriptionUpdateResult> {
+    const descriptionUpdate = this.buildDescriptionUpdate(description);
+    const labels =
+      options.isTrueEnd === true
+        ? [...descriptionUpdate.labels, CATMAID_TRUE_END_LABEL]
+        : descriptionUpdate.labels;
+    await this.replaceNodeLabels(nodeId, labels);
+    return {
+      description: descriptionUpdate.description,
+    };
+  }
+
+  async toggleTrueEnd(nodeId: bigint, nextIsTrueEnd: boolean): Promise<void> {
+    if (nextIsTrueEnd) {
+      await this.addNodeLabel(nodeId, CATMAID_TRUE_END_LABEL);
+    } else {
+      await this.removeNodeLabel(nodeId, CATMAID_TRUE_END_LABEL);
+    }
+  }
+
+  async updateRadius(nodeId: bigint, radius: number): Promise<void> {
+    if (!Number.isFinite(radius)) {
+      throw new Error("Radius must be a finite number.");
+    }
+    const body = new URLSearchParams({
+      radius: radius.toString(),
+    });
+    appendUncheckedCatmaidState(body);
+    await this.fetchProjectEndpoint(`treenode/${nodeId}/radius`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  async updateConfidence(nodeId: bigint, confidence: number): Promise<void> {
+    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 100) {
+      throw new Error("Confidence must be between 0 and 100.");
+    }
+    const body = new URLSearchParams({
+      new_confidence: mapPercentConfidenceToCatmaid(confidence).toString(),
+    });
+    appendUncheckedCatmaidState(body);
+    await this.fetchProjectEndpoint(`treenodes/${nodeId}/confidence`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  async mergeSkeletons(
+    fromNodeId: bigint,
+    toNodeId: bigint,
+  ): Promise<CatmaidMergeResult> {
+    const body = new URLSearchParams({
+      from_id: fromNodeId.toString(),
+      to_id: toNodeId.toString(),
+    });
+    appendUncheckedCatmaidState(body);
+    const response = await this.fetchProjectEndpoint(`skeleton/join`, {
+      method: "POST",
+      body,
+    });
+    return {
+      resultSegmentId: parseOptionalCatmaidId(response?.result_skeleton_id),
+      deletedSegmentId: parseOptionalCatmaidId(response?.deleted_skeleton_id),
+      directionAdjusted: Boolean(response?.stable_annotation_swap),
+    };
+  }
+
+  async splitSkeleton(nodeId: bigint): Promise<CatmaidSplitResult> {
+    const body = new URLSearchParams({
+      treenode_id: nodeId.toString(),
+      downstream_annotation_map: JSON.stringify({}),
+    });
+    appendUncheckedCatmaidState(body);
+    const response = await this.fetchProjectEndpoint(`skeleton/split`, {
+      method: "POST",
+      body,
+    });
+    return {
+      existingSegmentId: parseOptionalCatmaidId(response?.existing_skeleton_id),
+      newSegmentId: parseOptionalCatmaidId(response?.new_skeleton_id),
+    };
   }
 }
