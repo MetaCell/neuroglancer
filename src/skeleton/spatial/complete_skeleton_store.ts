@@ -25,6 +25,8 @@ import type {
   SkeletonNode,
   SkeletonNodeAttributes,
 } from "#src/skeleton/api.js";
+import type { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+import { createCompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { resolveSkeletonParents } from "#src/skeleton/topology.js";
 import { bigintCompare } from "#src/util/bigint.js";
@@ -81,13 +83,6 @@ function normalizeSkeletonNode(node: SkeletonNode): SkeletonNode | undefined {
       typeof node.description === "string" && node.description.length > 0
         ? node.description
         : undefined,
-  };
-}
-
-function cloneSkeletonNode(node: SkeletonNode): SkeletonNode {
-  return {
-    ...node,
-    position: new Float32Array(node.position),
   };
 }
 
@@ -168,12 +163,12 @@ class SkeletonGenerations {
 
 export class CompleteSkeletonStore {
   readonly changed = new NullarySignal();
-  private fullSegmentNodeCache = new Map<bigint, SkeletonNode[]>();
+  private completeSkeletons = new Map<bigint, CompleteSkeleton>();
   private readonly generations = new SkeletonGenerations();
   private pendingFullSegmentNodeFetches = new Map<
     bigint,
     {
-      promise: Promise<SkeletonNode[]>;
+      promise: Promise<readonly SkeletonNode[]>;
       abortController: AbortController;
     }
   >();
@@ -193,14 +188,14 @@ export class CompleteSkeletonStore {
 
   private get isEmpty() {
     return (
-      this.fullSegmentNodeCache.size === 0 &&
+      this.completeSkeletons.size === 0 &&
       this.pendingFullSegmentNodeFetches.size === 0 &&
       this.cachedNodesById.size === 0
     );
   }
 
-  getSegmentNodes(segmentId: bigint) {
-    return this.fullSegmentNodeCache.get(segmentId);
+  getSegmentNodes(segmentId: bigint): readonly SkeletonNode[] | undefined {
+    return this.completeSkeletons.get(segmentId)?.materialize();
   }
 
   /** Advances when a skeleton changes or is invalidated, whether or not it is cached. */
@@ -240,16 +235,18 @@ export class CompleteSkeletonStore {
         replacements.set(segmentId, { nodes: undefined });
         continue;
       }
-      const clonedNodes: SkeletonNode[] = [];
+      const nodes: SkeletonNode[] = [];
       for (const node of inputNodes) {
         if (node.nodeId === 0n) {
           throw new RangeError(
             `Invalid spatial skeleton node id: ${node.nodeId}`,
           );
         }
-        clonedNodes.push(cloneSkeletonNode({ ...node, segmentId }));
+        nodes.push(
+          node.segmentId === segmentId ? node : { ...node, segmentId },
+        );
       }
-      replacements.set(segmentId, { nodes: clonedNodes });
+      replacements.set(segmentId, { nodes });
     }
     const changedSegmentIds = this.applyCachedSegmentNodeReplacements(
       replacements,
@@ -283,7 +280,7 @@ export class CompleteSkeletonStore {
     for (const [segmentId, replacement] of replacements) {
       if (
         !cachedSegmentNodesEqual(
-          this.fullSegmentNodeCache.get(segmentId),
+          this.getSegmentNodes(segmentId),
           replacement.nodes,
         )
       ) {
@@ -295,32 +292,35 @@ export class CompleteSkeletonStore {
     }
     const changedSegmentIdSet = new Set(changedSegmentIds);
 
-    // The reverse index checks node ownership against unchanged skeletons without walking their nodes.
-    const nextChangedNodesById = new Map<bigint, SkeletonNode>();
-    for (const [segmentId, replacement] of replacements) {
-      if (
-        changedSegmentIdSet.has(segmentId) &&
-        replacement.nodes !== undefined
-      ) {
-        for (const node of replacement.nodes) {
-          const changedExisting = nextChangedNodesById.get(node.nodeId);
-          if (changedExisting !== undefined) {
-            throw new Error(
-              `Spatial skeleton node ${node.nodeId} is present in both segment ${changedExisting.segmentId} and segment ${segmentId}.`,
-            );
-          }
-          const unaffectedExisting = this.cachedNodesById.get(node.nodeId);
-          if (
-            unaffectedExisting !== undefined &&
-            !changedSegmentIdSet.has(unaffectedExisting.segmentId)
-          ) {
-            throw new Error(
-              `Spatial skeleton node ${node.nodeId} is present in both segment ${unaffectedExisting.segmentId} and segment ${segmentId}.`,
-            );
-          }
-          nextChangedNodesById.set(node.nodeId, node);
+    // Validate every replacement before changing either cache.
+    const nextSegmentIdByNodeId = new Map<bigint, bigint>();
+    for (const segmentId of changedSegmentIds) {
+      for (const node of replacements.get(segmentId)!.nodes ?? []) {
+        const changedOwner = nextSegmentIdByNodeId.get(node.nodeId);
+        if (changedOwner !== undefined) {
+          throw new Error(
+            `Spatial skeleton node ${node.nodeId} is present in both segment ${changedOwner} and segment ${segmentId}.`,
+          );
         }
+        const unaffectedExisting = this.cachedNodesById.get(node.nodeId);
+        if (
+          unaffectedExisting !== undefined &&
+          !changedSegmentIdSet.has(unaffectedExisting.segmentId)
+        ) {
+          throw new Error(
+            `Spatial skeleton node ${node.nodeId} is present in both segment ${unaffectedExisting.segmentId} and segment ${segmentId}.`,
+          );
+        }
+        nextSegmentIdByNodeId.set(node.nodeId, segmentId);
       }
+    }
+    const nextSkeletons = new Map<bigint, CompleteSkeleton | undefined>();
+    for (const segmentId of changedSegmentIds) {
+      const { nodes } = replacements.get(segmentId)!;
+      nextSkeletons.set(
+        segmentId,
+        nodes === undefined ? undefined : createCompleteSkeleton(nodes),
+      );
     }
 
     for (const segmentId of changedSegmentIds) {
@@ -329,46 +329,40 @@ export class CompleteSkeletonStore {
         "complete skeleton download replaced by a local change",
       );
     }
-    // The identity check keeps an entry that another skeleton owns.
+    // Compare identity to keep a newer entry if an invariant broke elsewhere.
     for (const segmentId of changedSegmentIds) {
-      const previousNodes = this.fullSegmentNodeCache.get(segmentId);
-      if (previousNodes === undefined) continue;
-      for (const node of previousNodes) {
+      for (const node of this.getSegmentNodes(segmentId) ?? []) {
         if (this.cachedNodesById.get(node.nodeId) === node) {
           this.cachedNodesById.delete(node.nodeId);
         }
       }
     }
-    for (const [segmentId, replacement] of replacements) {
-      if (!changedSegmentIdSet.has(segmentId)) continue;
-      if (replacement.nodes === undefined) {
-        this.fullSegmentNodeCache.delete(segmentId);
-      } else {
-        this.fullSegmentNodeCache.set(
-          segmentId,
-          replacement.nodes as SkeletonNode[],
-        );
+    for (const [segmentId, skeleton] of nextSkeletons) {
+      if (skeleton === undefined) {
+        this.completeSkeletons.delete(segmentId);
+        continue;
+      }
+      this.completeSkeletons.set(segmentId, skeleton);
+      for (const node of skeleton.materialize()) {
+        this.cachedNodesById.set(node.nodeId, node);
       }
     }
     for (const segmentId of changedSegmentIds) {
       this.generations.advance(segmentId);
     }
-    for (const [nodeId, node] of nextChangedNodesById) {
-      this.cachedNodesById.set(nodeId, node);
-    }
     return changedSegmentIds;
   }
 
   private deleteCachedSegment(segmentId: bigint) {
-    const previousSegmentNodes = this.fullSegmentNodeCache.get(segmentId);
-    if (previousSegmentNodes === undefined) return false;
-    for (const node of previousSegmentNodes) {
+    const previousSkeleton = this.completeSkeletons.get(segmentId);
+    if (previousSkeleton === undefined) return false;
+    for (const node of previousSkeleton.materialize()) {
       if (this.cachedNodesById.get(node.nodeId) === node) {
         this.cachedNodesById.delete(node.nodeId);
       }
     }
 
-    this.fullSegmentNodeCache.delete(segmentId);
+    this.completeSkeletons.delete(segmentId);
     this.generations.advance(segmentId);
     return true;
   }
@@ -385,7 +379,7 @@ export class CompleteSkeletonStore {
   evictInactive(activeSegmentIds: Iterable<bigint>) {
     const activeSegmentIdSet = new Set(activeSegmentIds);
     let changed = false;
-    for (const segmentId of this.fullSegmentNodeCache.keys()) {
+    for (const segmentId of this.completeSkeletons.keys()) {
       if (activeSegmentIdSet.has(segmentId)) continue;
       changed = this.deleteCachedSegment(segmentId) || changed;
     }
@@ -407,8 +401,8 @@ export class CompleteSkeletonStore {
   async fetchSegmentNodes(
     skeletonLayer: SpatiallyIndexedSkeletonLayer,
     segmentId: bigint,
-  ): Promise<SkeletonNode[]> {
-    const cached = this.fullSegmentNodeCache.get(segmentId);
+  ): Promise<readonly SkeletonNode[]> {
+    const cached = this.getSegmentNodes(segmentId);
     if (cached !== undefined) {
       return cached;
     }
@@ -423,7 +417,7 @@ export class CompleteSkeletonStore {
     const fetchGeneration = this.getSegmentGeneration(segmentId);
     const abortController = new AbortController();
     const pendingFetch: {
-      promise?: Promise<SkeletonNode[]>;
+      promise?: Promise<readonly SkeletonNode[]>;
     } = {};
     this.fullSegmentNodeFetchLimitLayer = skeletonLayer;
     const fetchPromise = this.fullSegmentNodeFetchLimiter
@@ -488,6 +482,7 @@ export class CompleteSkeletonStore {
             this.replaceSegmentNodes([[segmentId, normalizedNodes]], {
               expectedGenerations: new Map([[segmentId, fetchGeneration]]),
             });
+            return this.getSegmentNodes(segmentId) ?? normalizedNodes;
           }
           return normalizedNodes;
         },
@@ -519,7 +514,7 @@ export class CompleteSkeletonStore {
         "complete skeleton download is out of date",
       );
     }
-    this.fullSegmentNodeCache.clear();
+    this.completeSkeletons.clear();
     this.cachedNodesById.clear();
     if (heldData) this.changed.dispatch();
     return heldData;

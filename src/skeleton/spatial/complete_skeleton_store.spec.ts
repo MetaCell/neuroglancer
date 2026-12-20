@@ -23,6 +23,7 @@ import {
   type SkeletonFragmentNode,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
+import { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 
 function makeWholeSkeletonReads(
@@ -236,42 +237,60 @@ describe("complete skeleton store", () => {
       expect(store.getNode(2n)?.segmentId).toBe(11n);
     });
 
-    it("the cache and the caller never share a node", () => {
+    it("a cached node ignores later writes to the caller's input and to its own fields", () => {
       const store = new CompleteSkeletonStore();
-      const originalNodes = [
-        {
-          nodeId: 1n,
-          segmentId: 11n,
-          position: new Float32Array([1, 1, 1]),
-          parentNodeId: undefined,
-        },
-        {
-          nodeId: 2n,
-          segmentId: 11n,
-          position: new Float32Array([2, 2, 2]),
-          parentNodeId: 1n,
-        },
-        {
-          nodeId: 3n,
-          segmentId: 11n,
-          position: new Float32Array([3, 3, 3]),
-          parentNodeId: 2n,
-        },
-      ];
-      store.replaceSegmentNodes([[11n, originalNodes] as const]);
-
-      (store.getNode(2n)!.position as Float32Array)[0] = 99;
-      expect(originalNodes[1].position).toEqual(new Float32Array([2, 2, 2]));
-
-      const replacementNode = {
-        ...originalNodes[1],
-        position: new Float32Array([5, 5, 5]),
-      };
+      const inputPosition = [1, 2, 3];
       store.replaceSegmentNodes([
-        [11n, [originalNodes[0], replacementNode]] as const,
+        [11n, [{ nodeId: 1n, segmentId: 11n, position: inputPosition }]],
       ]);
-      replacementNode.position[0] = 123;
-      expect(store.getNode(2n)?.position).toEqual(new Float32Array([5, 5, 5]));
+
+      const node = store.getNode(1n)!;
+
+      inputPosition[0] = 9;
+      expect(() => {
+        (node as { description?: string }).description = "changed";
+      }).toThrow(TypeError);
+      expect(store.getNode(1n)).toEqual({
+        nodeId: 1n,
+        segmentId: 11n,
+        position: [1, 2, 3],
+      });
+    });
+
+    it("a cached position keeps the float32 precision of a download", async () => {
+      const store = new CompleteSkeletonStore();
+      const skeletonLayer = {
+        fragmentSource: makeWholeSkeletonReads(async () => [
+          { nodeId: 5n, segmentId: 11n, position: [0.1, 0.2, 0.3] },
+        ]),
+      } as any;
+
+      await store.fetchSegmentNodes(skeletonLayer, 11n);
+
+      expect(store.getNode(5n)?.position).toEqual([
+        Math.fround(0.1),
+        Math.fround(0.2),
+        Math.fround(0.3),
+      ]);
+    });
+
+    it("replacing a skeleton with equal nodes keeps the cached node objects", () => {
+      const store = new CompleteSkeletonStore();
+      const makeReplacement = () =>
+        [
+          [
+            11n,
+            [
+              { nodeId: 1n, segmentId: 11n, position: [1, 2, 3] },
+              { nodeId: 2n, segmentId: 11n, position: [4, 5, 6] },
+            ],
+          ],
+        ] as const;
+      store.replaceSegmentNodes(makeReplacement());
+      const cachedNodes = store.getSegmentNodes(11n);
+
+      expect(store.replaceSegmentNodes(makeReplacement())).toBe(false);
+      expect(store.getSegmentNodes(11n)).toBe(cachedNodes);
     });
 
     it("a skeleton known to have no nodes differs from one that is not loaded", () => {
@@ -318,33 +337,34 @@ describe("complete skeleton store", () => {
       ]);
       const unaffectedNodes = store.getSegmentNodes(13n)!;
       const unaffectedNode = store.getNode(2n);
-      const iterateUnaffected = vi.fn((): IterableIterator<SkeletonNode> => {
-        throw new Error("unaffected segment was iterated");
-      });
-      Object.defineProperty(unaffectedNodes, Symbol.iterator, {
-        configurable: true,
-        value: iterateUnaffected,
-      });
-
-      expect(
-        store.replaceSegmentNodes([
-          [
-            11n,
+      const materialize = vi.spyOn(CompleteSkeleton.prototype, "materialize");
+      let materializedNodeLists: unknown[];
+      try {
+        expect(
+          store.replaceSegmentNodes([
             [
-              {
-                nodeId: 1n,
-                segmentId: 11n,
-                position: new Float32Array([4, 5, 6]),
-              },
+              11n,
+              [
+                {
+                  nodeId: 1n,
+                  segmentId: 11n,
+                  position: new Float32Array([4, 5, 6]),
+                },
+              ],
             ],
-          ],
-        ]),
-      ).toBe(true);
+          ]),
+        ).toBe(true);
+        materializedNodeLists = materialize.mock.results.map(
+          (result) => result.value,
+        );
+      } finally {
+        materialize.mockRestore();
+      }
 
-      expect(iterateUnaffected).not.toHaveBeenCalled();
+      expect(materializedNodeLists).not.toContain(unaffectedNodes);
       expect(store.getNode(2n)).toBe(unaffectedNode);
       expect(store.getNode(3n)?.segmentId).toBe(13n);
-      expect(store.getNode(1n)?.position).toEqual(new Float32Array([4, 5, 6]));
+      expect(store.getNode(1n)?.position).toEqual([4, 5, 6]);
     });
 
     it("a replacement made against an outdated generation is refused", () => {
@@ -395,8 +415,36 @@ describe("complete skeleton store", () => {
           { expectedGenerations },
         ),
       ).toBe(false);
-      expect(store.getNode(5n)?.position).toEqual(new Float32Array([4, 5, 6]));
+      expect(store.getNode(5n)?.position).toEqual([4, 5, 6]);
       expect(store.getSegmentGeneration(11n)).toBe(currentGeneration);
+    });
+
+    it("a replacement that puts one node in two skeletons is refused and changes nothing", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [11n, [{ nodeId: 1n, segmentId: 11n, position: [1, 1, 1] }]],
+        [13n, [{ nodeId: 2n, segmentId: 13n, position: [2, 2, 2] }]],
+      ]);
+      const nodes11 = store.getSegmentNodes(11n);
+      const nodes13 = store.getSegmentNodes(13n);
+      const generations = getCachedSegmentGenerations(store, [11n, 13n]);
+      const notificationCount = store.changed.count;
+
+      expect(() =>
+        store.replaceSegmentNodes([
+          [11n, [{ nodeId: 3n, segmentId: 11n, position: [3, 3, 3] }]],
+          [13n, [{ nodeId: 3n, segmentId: 13n, position: [4, 4, 4] }]],
+        ]),
+      ).toThrow(/node 3 is present in both segment 11 and segment 13/);
+
+      expect(store.getSegmentNodes(11n)).toBe(nodes11);
+      expect(store.getSegmentNodes(13n)).toBe(nodes13);
+      expect(store.getNode(1n)).toBe(nodes11![0]);
+      expect(store.getNode(3n)).toBeUndefined();
+      expect(getCachedSegmentGenerations(store, [11n, 13n])).toEqual(
+        generations,
+      );
+      expect(store.changed.count).toBe(notificationCount);
     });
 
     it("a source reset forgets loaded skeletons", () => {
@@ -413,12 +461,12 @@ describe("complete skeleton store", () => {
           ],
         ],
       ]);
-      const generation = store.changed.count;
+      const nodeDataVersion = store.changed.count;
 
       expect(store.clear()).toBe(true);
       expect(store.getSegmentNodes(11n)).toBeUndefined();
       expect(store.getNode(5n)).toBeUndefined();
-      expect(store.changed.count).toBe(generation + 1);
+      expect(store.changed.count).toBe(nodeDataVersion + 1);
     });
   });
 
@@ -624,7 +672,7 @@ describe("complete skeleton store", () => {
         {
           nodeId: 5n,
           segmentId: 11n,
-          position: new Float32Array([1, 2, 3]),
+          position: [1, 2, 3],
           parentNodeId: undefined,
           description: undefined,
         },
@@ -634,7 +682,7 @@ describe("complete skeleton store", () => {
       expect(store.getNode(5n)).toEqual({
         nodeId: 5n,
         segmentId: 11n,
-        position: new Float32Array([1, 2, 3]),
+        position: [1, 2, 3],
         parentNodeId: undefined,
         description: undefined,
       });
