@@ -24,6 +24,7 @@ import { ChunkRenderLayerFrontend } from "#src/chunk_manager/frontend.js";
 import type {
   LayerView,
   MouseSelectionState,
+  PickState,
   VisibleLayerInfo,
 } from "#src/layer/index.js";
 import type { PerspectivePanel } from "#src/perspective_view/panel.js";
@@ -33,7 +34,10 @@ import type {
 } from "#src/perspective_view/render_layer.js";
 import { PerspectiveViewRenderLayer } from "#src/perspective_view/render_layer.js";
 import type { ProjectionParameters } from "#src/projection_parameters.js";
-import type { ChunkTransformParameters } from "#src/render_coordinate_transform.js";
+import type {
+  ChunkTransformParameters,
+  RenderLayerTransform,
+} from "#src/render_coordinate_transform.js";
 import { getChunkTransformParameters } from "#src/render_coordinate_transform.js";
 import type { RenderScaleHistogram } from "#src/render_scale_statistics.js";
 import type {
@@ -41,7 +45,10 @@ import type {
   ThreeDimensionalRenderLayerAttachmentState,
 } from "#src/renderlayer.js";
 import { update3dRenderLayerAttachment } from "#src/renderlayer.js";
-import { registerRedrawWhenSegmentationDisplayState3DChanged } from "#src/segmentation_display_state/frontend.js";
+import {
+  getBaseObjectColor,
+  registerRedrawWhenSegmentationDisplayState3DChanged,
+} from "#src/segmentation_display_state/frontend.js";
 import { SharedWatchableValue } from "#src/shared_watchable_value.js";
 import {
   SkeletonEdgeDirection,
@@ -49,6 +56,7 @@ import {
   type SkeletonNode,
 } from "#src/skeleton/api.js";
 import {
+  getSkeletonNodeDiameter,
   RenderHelper,
   type SkeletonDrawOptions,
   SkeletonGeometryKind,
@@ -81,8 +89,15 @@ import type {
   SkeletonOverlaySegments,
   SpatiallyIndexedSkeletonOverlayGeometry,
 } from "#src/skeleton/spatial/overlay_segments.js";
-import { resolveSpatiallyIndexedSkeletonSegmentPick } from "#src/skeleton/spatial/picking.js";
+import {
+  resolveSpatiallyIndexedSkeletonNodePick,
+  resolveSpatiallyIndexedSkeletonSegmentPick,
+} from "#src/skeleton/spatial/picking.js";
 import { SpatialSkeletonSegmentStates } from "#src/skeleton/spatial/segment_states.js";
+import type { SkeletonNodeHighlightSelection } from "#src/skeleton/spatial/skeleton_overlay_primitives.js";
+import { SkeletonOverlayPrimitives } from "#src/skeleton/spatial/skeleton_overlay_primitives.js";
+import type { SkeletonPanelView } from "#src/skeleton/spatial/skeleton_panel_overlay.js";
+import { SkeletonPanelOverlay } from "#src/skeleton/spatial/skeleton_panel_overlay.js";
 import { type TransformedSource } from "#src/sliceview/base.js";
 import type { ChunkLayout } from "#src/sliceview/chunk_layout.js";
 import type { SliceViewSingleResolutionSource } from "#src/sliceview/frontend.js";
@@ -103,11 +118,14 @@ import {
   makeCachedLazyDerivedWatchableValue,
   registerNested,
 } from "#src/trackable_value.js";
+import { gatherUpdate } from "#src/util/array.js";
 import { DataType } from "#src/util/data_type.js";
 import { RefCounted } from "#src/util/disposable.js";
 import type { ValueOrError } from "#src/util/error.js";
 import { makeValueOrError, valueOrThrow } from "#src/util/error.js";
+import type { vec3 } from "#src/util/geom.js";
 import { mat4 } from "#src/util/geom.js";
+import * as matrix from "#src/util/matrix.js";
 import { getObjectId } from "#src/util/object_id.js";
 import { NullarySignal } from "#src/util/signal.js";
 import {
@@ -131,11 +149,40 @@ interface VisibleChunk {
 
 const tempMat4 = mat4.create();
 
+type SkeletonDrawPass = "browse" | "overlay";
+
 interface SpatiallyIndexedSkeletonPickData {
-  readonly kind: "node" | "edge";
+  readonly pass: SkeletonDrawPass;
+  readonly element: "node" | "edge";
   readonly geometry: SkeletonPickGeometry;
 }
 
+function setMouseStatePositionFromSkeletonNode(
+  mouseState: MouseSelectionState,
+  nodePosition: Float32Array,
+  transform: RenderLayerTransform,
+) {
+  const { rank } = transform;
+  const modelPosition = new Float32Array(rank);
+  for (let i = 0; i < Math.min(nodePosition.length, rank); ++i) {
+    const v = nodePosition[i];
+    if (!Number.isFinite(v)) return;
+    modelPosition[i] = v;
+  }
+  const layerPosition = new Float32Array(rank);
+  matrix.transformPoint(
+    layerPosition,
+    transform.modelToRenderLayerTransform,
+    rank + 1,
+    modelPosition,
+    rank,
+  );
+  gatherUpdate(
+    mouseState.position,
+    layerPosition,
+    transform.globalToRenderLayerDimensions,
+  );
+}
 const overlayPositionTextureFormat = computeTextureFormat(
   new TextureFormat(),
   DataType.FLOAT32,
@@ -151,6 +198,7 @@ export interface SpatiallyIndexedSkeletonLayerOptions {
     readonly localPosition: WatchableValueInterface<Float32Array>;
   };
   readonly skeletonStore: CompleteSkeletonStore;
+  readonly nodeSelection: SkeletonNodeHighlightSelection;
   readonly overlaySegments: SkeletonOverlaySegments;
 }
 
@@ -264,6 +312,7 @@ export class SpatiallyIndexedSkeletonLayer
       readonly chunk: SkeletonOverlayChunk;
     }
   >();
+  readonly overlayPrimitives: SkeletonOverlayPrimitives;
 
   getUniqueChunkSources() {
     const sources = new Set<SpatiallyIndexedSkeletonSource>();
@@ -314,8 +363,13 @@ export class SpatiallyIndexedSkeletonLayer
 
   constructor(options: SpatiallyIndexedSkeletonLayerOptions) {
     super();
-    const { multiscaleSource, displayState, skeletonStore, overlaySegments } =
-      options;
+    const {
+      multiscaleSource,
+      displayState,
+      skeletonStore,
+      nodeSelection,
+      overlaySegments,
+    } = options;
     this.multiscaleSource = multiscaleSource;
     this.chunkManager = multiscaleSource.chunkManager;
     this.displayState = displayState;
@@ -354,6 +408,15 @@ export class SpatiallyIndexedSkeletonLayer
     this.overlaySegments = overlaySegments;
     this.segmentStates = new SpatialSkeletonSegmentStates(
       overlaySegments.browseExcludedSegments,
+    );
+    this.overlayPrimitives = this.registerDisposer(
+      new SkeletonOverlayPrimitives({
+        displayState,
+        nodeSelection,
+        skeletonStore,
+        getBaseSegmentColor: (segmentId) =>
+          getBaseObjectColor(displayState, segmentId) as vec3,
+      }),
     );
     registerRedrawWhenSegmentationDisplayState3DChanged(displayState, this);
     this.registerDisposer(
@@ -531,7 +594,7 @@ export class SpatiallyIndexedSkeletonLayer
     return ready;
   }
 
-  readonly hasPickableNodes = false;
+  readonly hasPickableNodes = true;
 
   get nodesChanged() {
     return this.skeletonStore.changed;
@@ -570,7 +633,7 @@ export class SpatiallyIndexedSkeletonLayer
           size: chunkLayout.size,
         },
         pickIds: renderContext.emitPickID
-          ? registerSkeletonPickIds(renderContext, layer, chunk)
+          ? registerSkeletonPickIds(renderContext, layer, chunk, "browse")
           : undefined,
       })),
     );
@@ -589,7 +652,12 @@ export class SpatiallyIndexedSkeletonLayer
       overlayChunks.map((overlayChunk) => ({
         geometry: overlayChunk,
         pickIds: renderContext.emitPickID
-          ? registerSkeletonPickIds(renderContext, layer, overlayChunk)
+          ? registerSkeletonPickIds(
+              renderContext,
+              layer,
+              overlayChunk,
+              "overlay",
+            )
           : undefined,
       })),
     );
@@ -643,6 +711,7 @@ function registerSkeletonPickIds(
   renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
   layer: RenderLayer,
   geometry: SkeletonPickGeometry,
+  pass: SkeletonDrawPass,
 ): { firstEdgePickId: number; firstNodePickId: number } {
   const { pickIDs } = renderContext;
   const numEdges = geometry.indices.length / 2;
@@ -652,33 +721,61 @@ function registerSkeletonPickIds(
       numEdges === 0
         ? 0
         : pickIDs.register(layer, numEdges, 0n, {
-            kind: "edge",
+            pass,
+            element: "edge",
             geometry,
           } satisfies SpatiallyIndexedSkeletonPickData),
     firstNodePickId:
       numVertices === 0
         ? 0
         : pickIDs.register(layer, numVertices, 0n, {
-            kind: "node",
+            pass,
+            element: "node",
             geometry,
           } satisfies SpatiallyIndexedSkeletonPickData),
   };
 }
 
-// The pick IDs of one draw share one picked value, so the segment comes from the geometry.
+function transformSpatiallyIndexedSkeletonPickedValue(
+  pickState: PickState,
+): bigint | undefined {
+  return pickState.pickedSpatialSkeleton?.segmentId;
+}
+
 function updateSpatiallyIndexedSkeletonMouseState(
+  base: SpatiallyIndexedSkeletonLayer,
   mouseState: MouseSelectionState,
   pickedOffset: number,
   data: SpatiallyIndexedSkeletonPickData | undefined,
 ): void {
   if (data === undefined) return;
-  const segmentId = resolveSpatiallyIndexedSkeletonSegmentPick(
-    data.geometry,
+  const { geometry } = data;
+  if (data.element === "edge") {
+    const segmentId = resolveSpatiallyIndexedSkeletonSegmentPick(
+      geometry,
+      pickedOffset,
+      "edge",
+    );
+    if (segmentId !== undefined) {
+      mouseState.pickedSpatialSkeleton = { segmentId };
+    }
+    return;
+  }
+  const pickedNode = resolveSpatiallyIndexedSkeletonNodePick(
+    geometry,
     pickedOffset,
-    data.kind,
+    base.skeletonStore,
   );
-  if (segmentId !== undefined) {
-    mouseState.pickedValue = segmentId;
+  if (pickedNode === undefined) return;
+  mouseState.pickedSpatialSkeleton = pickedNode;
+  if (data.pass === "browse") return;
+  const transform = base.displayState.transform.value;
+  if (transform.error === undefined) {
+    setMouseStatePositionFromSkeletonNode(
+      mouseState,
+      pickedNode.position,
+      transform,
+    );
   }
 }
 
@@ -711,6 +808,33 @@ function makeSpatialSkeletonRenderLayerBackend(
     ),
   });
   return backend;
+}
+
+function addSkeletonPanelOverlay(
+  attachment: VisibleLayerInfo<
+    PerspectivePanel | SliceViewPanel,
+    ThreeDimensionalRenderLayerAttachmentState
+  >,
+  base: SpatiallyIndexedSkeletonLayer,
+  renderOptions: ViewSpecificSkeletonRenderingOptions,
+  view: SkeletonPanelView,
+) {
+  const nodeDiameter = attachment.registerDisposer(
+    makeCachedDerivedWatchableValue(getSkeletonNodeDiameter, [
+      renderOptions.mode,
+      renderOptions.lineWidth,
+    ]),
+  );
+  attachment.registerDisposer(
+    attachment.view.addOverlay(
+      new SkeletonPanelOverlay(
+        attachment.view,
+        base.overlayPrimitives,
+        nodeDiameter,
+        view,
+      ),
+    ),
+  );
 }
 
 export function attachSpatiallyIndexedSkeletonLayer(
@@ -830,6 +954,7 @@ gl_Position = uChunkToClip * vec4(uTranslation + boxVertex * uChunkDataSize, 1.0
   ) {
     super.attach(attachment);
     attachSpatiallyIndexedSkeletonLayer(this.base, this, attachment);
+    addSkeletonPanelOverlay(attachment, this.base, this.renderOptions, "3d");
   }
 
   get gl() {
@@ -857,6 +982,10 @@ gl_Position = uChunkToClip * vec4(uTranslation + boxVertex * uChunkDataSize, 1.0
     return undefined;
   }
 
+  transformPickedValue(pickState: PickState) {
+    return transformSpatiallyIndexedSkeletonPickedValue(pickState);
+  }
+
   updateMouseState(
     mouseState: MouseSelectionState,
     _pickedValue: bigint,
@@ -864,6 +993,7 @@ gl_Position = uChunkToClip * vec4(uTranslation + boxVertex * uChunkDataSize, 1.0
     data: unknown,
   ) {
     updateSpatiallyIndexedSkeletonMouseState(
+      this.base,
       mouseState,
       pickedOffset,
       data as SpatiallyIndexedSkeletonPickData | undefined,
@@ -1005,6 +1135,10 @@ export class SliceViewPanelSpatiallyIndexedSkeletonLayer extends SliceViewPanelR
     return undefined;
   }
 
+  transformPickedValue(pickState: PickState) {
+    return transformSpatiallyIndexedSkeletonPickedValue(pickState);
+  }
+
   updateMouseState(
     mouseState: MouseSelectionState,
     _pickedValue: bigint,
@@ -1012,6 +1146,7 @@ export class SliceViewPanelSpatiallyIndexedSkeletonLayer extends SliceViewPanelR
     data: unknown,
   ) {
     updateSpatiallyIndexedSkeletonMouseState(
+      this.base,
       mouseState,
       pickedOffset,
       data as SpatiallyIndexedSkeletonPickData | undefined,
@@ -1026,6 +1161,7 @@ export class SliceViewPanelSpatiallyIndexedSkeletonLayer extends SliceViewPanelR
   ) {
     super.attach(attachment);
     attachSpatiallyIndexedSkeletonLayer(this.base, this, attachment);
+    addSkeletonPanelOverlay(attachment, this.base, this.renderOptions, "2d");
   }
 
   draw(
