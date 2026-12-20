@@ -14,11 +14,6 @@
  * limitations under the License.
  */
 
-/**
- * @file Moves skeleton chunk data from the worker into a message for the main
- * thread, transferring its buffers.
- */
-
 import type { TypedNumberArray } from "#src/util/array.js";
 
 export interface SkeletonChunkData {
@@ -29,9 +24,7 @@ export interface SkeletonChunkData {
   segmentIds?: BigUint64Array;
 }
 
-/**
- * Calculates the total byte size of vertex attributes including positions.
- */
+/** Includes the vertex positions. */
 export function getVertexAttributeBytes(data: SkeletonChunkData): number {
   let total = data.vertexPositions!.byteLength;
   const { vertexAttributes } = data;
@@ -43,10 +36,6 @@ export function getVertexAttributeBytes(data: SkeletonChunkData): number {
   return total;
 }
 
-/**
- * Serializes skeleton chunk data for transfer to frontend.
- * Packs vertex positions and attributes into a single Uint8Array for efficient transfer.
- */
 export function serializeSkeletonChunkData(
   data: SkeletonChunkData,
   msg: any,
@@ -104,9 +93,6 @@ export function serializeSkeletonChunkData(
   }
 }
 
-/**
- * Clears skeleton chunk data from memory.
- */
 export function freeSkeletonChunkSystemMemory(data: SkeletonChunkData): void {
   data.vertexPositions = data.indices = data.vertexAttributes = null;
   data.nodeIds = data.segmentIds = undefined;

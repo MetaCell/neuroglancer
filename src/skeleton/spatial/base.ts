@@ -15,9 +15,7 @@
  */
 
 /**
- * @file Chooses the spatial index level that a view draws, from each level's
- * node limit and the view's spacing target. Builds the chunk specification of
- * each level from the spatial index metadata.
+ * @file Chooses the spatial index level a view draws from each level's node limit and the view's spacing target.
  */
 
 import type { CoordinateSpace } from "#src/coordinate_transform.js";

@@ -14,10 +14,6 @@
  * limitations under the License.
  */
 
-/**
- * @file Resolves a pick in skeleton geometry to the picked skeleton.
- */
-
 import type { SkeletonPickGeometry } from "#src/skeleton/spatial/frontend.js";
 
 export function resolveSpatiallyIndexedSkeletonSegmentPick(

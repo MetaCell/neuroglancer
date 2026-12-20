@@ -18,12 +18,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
-import { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
-import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
+import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
+import "#layer/segmentation";
 import { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
-import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
-import { WatchableValue } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { Viewer } from "#src/viewer.js";
 
@@ -42,20 +40,6 @@ function makeSegmentationLayer() {
     makeLayer(viewer.layerSpecification, "test", { type: "segmentation" }),
   );
   return managedLayer.layer as SegmentationUserLayer;
-}
-
-function makeSkeletonSourceConnection(
-  spatialSkeletonEditSession: SpatialSkeletonEditSession,
-) {
-  return new SkeletonSourceConnection({
-    spatialSkeletonEditSession,
-    overlaySegments: new SkeletonOverlaySegments({
-      segmentationGroupState: new WatchableValue({} as any),
-      editSession: spatialSkeletonEditSession,
-    }),
-    skeletonNodeAccess: new WatchableValue(undefined),
-    spatiallyIndexedSkeletonLayer: new WatchableValue(undefined),
-  });
 }
 
 describe("segmentation layer skeleton node selection", () => {
@@ -89,29 +73,6 @@ describe("segmentation layer skeleton node selection", () => {
   });
 });
 
-function makeActivatingSegmentationLayer() {
-  const spatialSkeletonEditSession = new SpatialSkeletonEditSession();
-  const layer = Object.assign(Object.create(SegmentationUserLayer.prototype), {
-    spatialSkeletonEditSession,
-    displayState: {
-      linkedSegmentationGroup: { root: { value: undefined } },
-      segmentationGroupState: { value: {} },
-      originalSegmentationGroupState: {
-        segmentPropertyMap: new WatchableValue(undefined),
-        graph: new WatchableValue(undefined),
-      },
-      hasVolume: new WatchableValue(false),
-    },
-  });
-  layer.skeletonSourceConnection = makeSkeletonSourceConnection(
-    spatialSkeletonEditSession,
-  );
-  Object.defineProperty(layer, "manager", {
-    value: { chunkManager: { memoize: { getUncounted: () => undefined } } },
-  });
-  return { layer };
-}
-
 function makeLoadedSubsource(subsource: object) {
   return {
     subsourceEntry: { subsource },
@@ -139,13 +100,16 @@ function makeSkeletonSubsource() {
   return { ...makeLoadedSubsource({ spatialSkeleton }), activate: vi.fn() };
 }
 
-describe("layer/segmentation spatial skeleton sources", () => {
+describe("spatial skeleton sources of a segmentation layer", () => {
   it("shows only the first spatial skeleton source and reports the second as unsupported", () => {
-    const { layer } = makeActivatingSegmentationLayer();
+    const layer = makeSegmentationLayer();
     const firstSkeleton = makeSkeletonSubsource();
     const secondSkeleton = makeSkeletonSubsource();
 
-    layer.activateDataSubsources([firstSkeleton, secondSkeleton]);
+    layer.activateDataSubsources([
+      firstSkeleton,
+      secondSkeleton,
+    ] as unknown as LoadedDataSubsource[]);
 
     expect(firstSkeleton.activate).toHaveBeenCalled();
     expect(firstSkeleton.errorMessage).toBeUndefined();

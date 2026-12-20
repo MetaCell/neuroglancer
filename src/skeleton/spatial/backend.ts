@@ -15,9 +15,7 @@
  */
 
 /**
- * @file Downloads the visible chunks of the selected spatial index level for
- * each view and packs their nodes into vertex, edge and ID arrays. It runs on
- * the chunk worker.
+ * @file Packs the nodes of each downloaded spatial index chunk into vertex, edge and ID arrays.
  */
 
 import { withChunkManager } from "#src/chunk_manager/backend.js";

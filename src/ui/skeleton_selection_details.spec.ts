@@ -27,8 +27,8 @@ import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/in
 import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
 import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { WatchableValue } from "#src/trackable_value.js";
@@ -57,7 +57,7 @@ function makeDetailsLayer(
     loadedSegmentNodes?: SkeletonNode[];
   } = {},
 ) {
-  const spatialSkeletonEditSession = new SpatialSkeletonEditSession();
+  const skeletonStore = new CompleteSkeletonStore();
   const layerSelectedValues = {
     changed: new NullarySignal(),
     mouseState: { active: false },
@@ -109,19 +109,19 @@ function makeDetailsLayer(
     layer: userLayer,
     skeletonNodeAccess,
     spatiallyIndexedSkeletonLayer,
-    spatialSkeletonEditSession,
+    skeletonStore,
   });
   const skeletonSourceConnection = new SkeletonSourceConnection({
-    spatialSkeletonEditSession,
+    skeletonStore,
     overlaySegments: new SkeletonOverlaySegments({
       segmentationGroupState: new WatchableValue({} as any),
-      editSession: spatialSkeletonEditSession,
+      skeletonStore: skeletonStore,
     }),
     skeletonNodeAccess,
     spatiallyIndexedSkeletonLayer,
   });
   return {
-    spatialSkeletonEditSession,
+    skeletonStore,
     skeletonSourceConnection,
     skeletonNodeSelection,
     skeletonNodeAccess,
@@ -161,7 +161,7 @@ describe("skeleton selection details", () => {
     const layer = makeDetailsLayer({
       layerDimensionNames: ["a", "b", "c"],
     });
-    layer.spatialSkeletonEditSession.replaceCachedSegmentSnapshots([
+    layer.skeletonStore.replaceSegmentNodes([
       [5n, [makeNode(1n, { position: [10.4, 20.6, 30] })]],
     ]);
     const parent = showSelectedNode(layer, 1n);
@@ -174,7 +174,7 @@ describe("skeleton selection details", () => {
 
   it("lists the node id before the node type, for a cached node and for a node only on screen", () => {
     const fullLayer = makeDetailsLayer();
-    fullLayer.spatialSkeletonEditSession.replaceCachedSegmentSnapshots([
+    fullLayer.skeletonStore.replaceSegmentNodes([
       [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
     ]);
     expect(

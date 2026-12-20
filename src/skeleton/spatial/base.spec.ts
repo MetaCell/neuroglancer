@@ -31,77 +31,102 @@ import { makeSliceViewChunkSpecification } from "#src/sliceview/base.js";
 import { ChunkLayout } from "#src/sliceview/chunk_layout.js";
 import { mat4, vec3 } from "#src/util/geom.js";
 
-describe("forEachVisibleSpatialSkeletonChunk", () => {
-  function makeProjectionParameters() {
-    const projectionParameters = new ProjectionParameters();
-    projectionParameters.width = 1000;
-    projectionParameters.height = 1000;
-    projectionParameters.logicalWidth = 1000;
-    projectionParameters.logicalHeight = 1000;
-    projectionParameters.visibleWidthFraction = 1;
-    projectionParameters.visibleHeightFraction = 1;
-    projectionParameters.globalPosition = new Float32Array(0);
-    projectionParameters.displayDimensionRenderInfo = {
-      voxelPhysicalScales: Float32Array.of(1, 1, 1),
-    } as any;
-    return projectionParameters;
-  }
+function makeProjectionParameters() {
+  const projectionParameters = new ProjectionParameters();
+  projectionParameters.width = 1000;
+  projectionParameters.height = 1000;
+  projectionParameters.logicalWidth = 1000;
+  projectionParameters.logicalHeight = 1000;
+  projectionParameters.visibleWidthFraction = 1;
+  projectionParameters.visibleHeightFraction = 1;
+  projectionParameters.globalPosition = new Float32Array(0);
+  projectionParameters.displayDimensionRenderInfo = {
+    voxelPhysicalScales: Float32Array.of(1, 1, 1),
+  } as any;
+  return projectionParameters;
+}
 
-  function makeTransformedSource(
-    label: string,
-    chunkSize: number,
-    limit: number,
-  ) {
-    const chunkDataSize = Uint32Array.of(chunkSize, chunkSize, chunkSize);
-    const chunkLayout = new ChunkLayout(
-      vec3.fromValues(chunkSize, chunkSize, chunkSize),
-      mat4.create(),
-      3,
-    );
-    const spec = {
-      ...makeSliceViewChunkSpecification({
-        rank: 3,
-        chunkDataSize,
-        lowerVoxelBound: Float32Array.of(0, 0, 0),
-        upperVoxelBound: Float32Array.of(chunkSize, chunkSize, chunkSize),
-      }),
-      chunkLayout,
-      limit,
-    };
-    return {
-      label,
-      renderLayer: {
-        localPosition: { value: new Float32Array(0) },
-        renderScaleTarget: { value: 1 },
+function makeTransformedSource(
+  label: string,
+  chunkSize: number,
+  limit: number,
+) {
+  const chunkDataSize = Uint32Array.of(chunkSize, chunkSize, chunkSize);
+  const chunkLayout = new ChunkLayout(
+    vec3.fromValues(chunkSize, chunkSize, chunkSize),
+    mat4.create(),
+    3,
+  );
+  const spec = {
+    ...makeSliceViewChunkSpecification({
+      rank: 3,
+      chunkDataSize,
+      lowerVoxelBound: Float32Array.of(0, 0, 0),
+      upperVoxelBound: Float32Array.of(chunkSize, chunkSize, chunkSize),
+    }),
+    chunkLayout,
+    limit,
+  };
+  return {
+    label,
+    renderLayer: {
+      localPosition: { value: new Float32Array(0) },
+      renderScaleTarget: { value: 1 },
+    },
+    source: { label, spec, dispose: () => {} },
+    effectiveVoxelSize: vec3.fromValues(1, 1, 1),
+    chunkLayout,
+    nonDisplayLowerClipBound: Float32Array.of(
+      Number.NEGATIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ),
+    nonDisplayUpperClipBound: Float32Array.of(
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+    ),
+    lowerClipBound: Float32Array.of(0, 0, 0),
+    upperClipBound: Float32Array.of(chunkSize, chunkSize, chunkSize),
+    lowerClipDisplayBound: vec3.fromValues(0, 0, 0),
+    upperClipDisplayBound: vec3.fromValues(1, 1, 1),
+    lowerChunkDisplayBound: vec3.fromValues(0, 0, 0),
+    upperChunkDisplayBound: vec3.fromValues(1, 1, 1),
+    chunkDisplayDimensionIndices: [0, 1, 2],
+    layerRank: 3,
+    combinedGlobalLocalToChunkTransform: Float32Array.of(0, 0, 0),
+    fixedLayerToChunkTransform: Float32Array.of(0, 0, 0),
+    curPositionInChunks: Float32Array.of(0, 0, 0),
+    fixedPositionWithinChunk: new Uint32Array(3),
+  };
+}
+
+function makeNanometerSpace(
+  lowerBounds: number[],
+  upperBounds: number[],
+  rank = 3,
+) {
+  return makeCoordinateSpace({
+    names: ["x", "y", "z", "t"].slice(0, rank),
+    units: Array(rank).fill("m"),
+    scales: Float64Array.from(Array(rank).fill(1e-9)),
+    boundingBoxes: [
+      {
+        box: {
+          lowerBounds: Float64Array.from(lowerBounds),
+          upperBounds: Float64Array.from(upperBounds),
+        },
+        transform: Float64Array.from(
+          Array.from({ length: rank * (rank + 1) }, (_, index) =>
+            index % rank === Math.floor(index / rank) ? 1 : 0,
+          ),
+        ),
       },
-      source: { label, spec, dispose: () => {} },
-      effectiveVoxelSize: vec3.fromValues(1, 1, 1),
-      chunkLayout,
-      nonDisplayLowerClipBound: Float32Array.of(
-        Number.NEGATIVE_INFINITY,
-        Number.NEGATIVE_INFINITY,
-        Number.NEGATIVE_INFINITY,
-      ),
-      nonDisplayUpperClipBound: Float32Array.of(
-        Number.POSITIVE_INFINITY,
-        Number.POSITIVE_INFINITY,
-        Number.POSITIVE_INFINITY,
-      ),
-      lowerClipBound: Float32Array.of(0, 0, 0),
-      upperClipBound: Float32Array.of(chunkSize, chunkSize, chunkSize),
-      lowerClipDisplayBound: vec3.fromValues(0, 0, 0),
-      upperClipDisplayBound: vec3.fromValues(1, 1, 1),
-      lowerChunkDisplayBound: vec3.fromValues(0, 0, 0),
-      upperChunkDisplayBound: vec3.fromValues(1, 1, 1),
-      chunkDisplayDimensionIndices: [0, 1, 2],
-      layerRank: 3,
-      combinedGlobalLocalToChunkTransform: Float32Array.of(0, 0, 0),
-      fixedLayerToChunkTransform: Float32Array.of(0, 0, 0),
-      curPositionInChunks: Float32Array.of(0, 0, 0),
-      fixedPositionWithinChunk: new Uint32Array(3),
-    };
-  }
+    ],
+  });
+}
 
+describe("forEachVisibleSpatialSkeletonChunk", () => {
   it("visits only the selected source level", () => {
     const projectionParameters = makeProjectionParameters();
     const coarse = makeTransformedSource("coarse", 4, 1);
@@ -126,7 +151,7 @@ describe("forEachVisibleSpatialSkeletonChunk", () => {
     expect(visited).toEqual(["fine"]);
   });
 
-  it("reports every source level scale while marking only the selected source", () => {
+  it("shows every level in the resolution histogram and marks only the drawn one", () => {
     const projectionParameters = makeProjectionParameters();
     const coarse = makeTransformedSource("coarse", 4, 1);
     const fine = makeTransformedSource("fine", 1, 1000);
@@ -151,8 +176,8 @@ describe("forEachVisibleSpatialSkeletonChunk", () => {
   });
 });
 
-describe("skeleton/source_selection", () => {
-  it("selects exactly one coarse source when it satisfies the density target", () => {
+describe("spatial index level selection", () => {
+  it("draws the coarse level when its node limit meets the density target", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -179,7 +204,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.physicalDensity).toBeCloseTo(0.2);
   });
 
-  it("selects a finer positive-limit source when coarser sources are too sparse", () => {
+  it("draws a finer level when coarser levels are too sparse", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -206,7 +231,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.physicalDensity).toBeCloseTo(4);
   });
 
-  it("falls back to the finest positive-limit source when no source satisfies the target", () => {
+  it("draws the finest level when no level meets the density target", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -233,7 +258,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.physicalDensity).toBeCloseTo(0.08);
   });
 
-  it("selects a finest zero-limit source when positive-limit sources are too sparse", () => {
+  it("draws an unlimited finest level when the limited levels are too sparse", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -262,7 +287,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.pixelSpacing).toBe(0);
   });
 
-  it("places the zero-limit finest source left of every capped source in the histogram", () => {
+  it("shows an unlimited finest level left of every limited level in the histogram", () => {
     const [coarse, finest] = getSpatialSkeletonSourceScalesByLimit(
       [
         {
@@ -298,7 +323,7 @@ describe("skeleton/source_selection", () => {
     expect(binOf(coarse.physicalSpacing)).toBeGreaterThan(0);
   });
 
-  it("does not select a finest zero-limit source if a coarser source satisfies the target", () => {
+  it("draws a coarser level over an unlimited finest level when it meets the density target", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -324,7 +349,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.source).toBe("coarse");
   });
 
-  it("rejects a non-finest zero-limit source", () => {
+  it("rejects an unlimited level that is not the finest", () => {
     expect(() =>
       selectSpatialSkeletonSourceByLimit(
         [
@@ -350,7 +375,7 @@ describe("skeleton/source_selection", () => {
     ).toThrow(SPATIAL_SKELETON_ZERO_LIMIT_FINEST_ERROR);
   });
 
-  it("rejects multiple zero-limit sources unless there is only one source", () => {
+  it("accepts one unlimited level on its own and rejects two", () => {
     expect(() =>
       selectSpatialSkeletonSourceByLimit(
         [
@@ -393,7 +418,7 @@ describe("skeleton/source_selection", () => {
     ).toBe("single-complete");
   });
 
-  it("uses the provided source order rather than sorting by physical volume", () => {
+  it("keeps the level order of the source rather than sorting by volume", () => {
     const selection = selectSpatialSkeletonSourceByLimit(
       [
         {
@@ -419,7 +444,7 @@ describe("skeleton/source_selection", () => {
     expect(selection?.source).toBe("fine");
   });
 
-  it("reports all source scales in source order for histogram indicators", () => {
+  it("shows every level in the histogram in the order of the source", () => {
     const scales = getSpatialSkeletonSourceScalesByLimit(
       [
         {
@@ -446,31 +471,6 @@ describe("skeleton/source_selection", () => {
     expect(scales[1].physicalDensity).toBeCloseTo(0.2);
   });
 });
-
-function makeNanometerSpace(
-  lowerBounds: number[],
-  upperBounds: number[],
-  rank = 3,
-) {
-  return makeCoordinateSpace({
-    names: ["x", "y", "z", "t"].slice(0, rank),
-    units: Array(rank).fill("m"),
-    scales: Float64Array.from(Array(rank).fill(1e-9)),
-    boundingBoxes: [
-      {
-        box: {
-          lowerBounds: Float64Array.from(lowerBounds),
-          upperBounds: Float64Array.from(upperBounds),
-        },
-        transform: Float64Array.from(
-          Array.from({ length: rank * (rank + 1) }, (_, index) =>
-            index % rank === Math.floor(index / rank) ? 1 : 0,
-          ),
-        ),
-      },
-    ],
-  });
-}
 
 describe("getSpatialSkeletonLevelSpecs", () => {
   it("draws levels that share one cell size in the order the metadata gives", () => {

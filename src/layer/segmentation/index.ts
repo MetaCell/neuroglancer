@@ -92,7 +92,6 @@ import type {
 import { SegmentationGraphSourceTab } from "#src/segmentation_graph/source.js";
 import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import { SharedWatchableValue } from "#src/shared_watchable_value.js";
-import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   PerspectiveViewSkeletonLayer,
   SkeletonLayer,
@@ -101,6 +100,7 @@ import {
 } from "#src/skeleton/frontend.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { SkeletonBrowseState } from "#src/skeleton/node_attributes.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import {
@@ -909,9 +909,7 @@ export class SegmentationUserLayer extends Base {
   voxelEditingPreviewRenderScaleHistogram = new RenderScaleHistogram();
   sliceViewRenderScaleTarget = trackableRenderScaleTarget(1);
   codeVisible = new TrackableBoolean(true);
-  readonly spatialSkeletonEditSession = this.registerDisposer(
-    new SpatialSkeletonEditSession(),
-  );
+  readonly skeletonStore = new CompleteSkeletonStore();
   readonly skeletonNodeSelection: SkeletonNodeSelection;
   readonly skeletonOverlaySegments: SkeletonOverlaySegments;
   readonly skeletonSourceConnection: SkeletonSourceConnection;
@@ -1111,18 +1109,18 @@ export class SegmentationUserLayer extends Base {
         layer: this,
         skeletonNodeAccess: this.skeletonNodeAccess,
         spatiallyIndexedSkeletonLayer: this.spatiallyIndexedSkeletonLayer,
-        spatialSkeletonEditSession: this.spatialSkeletonEditSession,
+        skeletonStore: this.skeletonStore,
       }),
     );
     this.skeletonOverlaySegments = this.registerDisposer(
       new SkeletonOverlaySegments({
         segmentationGroupState: this.displayState.segmentationGroupState,
-        editSession: this.spatialSkeletonEditSession,
+        skeletonStore: this.skeletonStore,
       }),
     );
     this.skeletonSourceConnection = this.registerDisposer(
       new SkeletonSourceConnection({
-        spatialSkeletonEditSession: this.spatialSkeletonEditSession,
+        skeletonStore: this.skeletonStore,
         overlaySegments: this.skeletonOverlaySegments,
         skeletonNodeAccess: this.skeletonNodeAccess,
         spatiallyIndexedSkeletonLayer: this.spatiallyIndexedSkeletonLayer,
@@ -1240,7 +1238,7 @@ export class SegmentationUserLayer extends Base {
     const base = new SpatiallyIndexedSkeletonLayer({
       multiscaleSource: source,
       displayState,
-      editSession: this.spatialSkeletonEditSession,
+      skeletonStore: this.skeletonStore,
       overlaySegments: this.skeletonOverlaySegments,
     });
     loadedSubsource.addRenderLayer(

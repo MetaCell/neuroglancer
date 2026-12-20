@@ -87,7 +87,7 @@ describe("selection of layers added before initialization", () => {
     vi.useRealTimers();
   });
 
-  it("omits an uninitialized layer from selection reads and serialization", () => {
+  it("leaves a layer out of the selection until it initializes", () => {
     const layer = fixture.createLayer("layer");
 
     expect(fixture.selected.get(layer)).toBeUndefined();
@@ -99,7 +99,7 @@ describe("selection of layers added before initialization", () => {
     expect(fixture.selected.toJSON()).toEqual({ layer: {} });
   });
 
-  it("resamples live selection after initialization without mouse movement", () => {
+  it("adds a layer to the live selection once it initializes, without a mouse move", () => {
     fixture.persistent.unpin();
     vi.runAllTimers();
 

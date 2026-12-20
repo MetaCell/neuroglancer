@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import type { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
@@ -23,7 +23,7 @@ import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
 export interface SkeletonSourceConnectionOptions {
-  readonly spatialSkeletonEditSession: SpatialSkeletonEditSession;
+  readonly skeletonStore: CompleteSkeletonStore;
   readonly overlaySegments: SkeletonOverlaySegments;
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
@@ -40,8 +40,8 @@ export class SkeletonSourceConnection extends RefCounted {
     super();
   }
 
-  get spatialSkeletonEditSession() {
-    return this.options.spatialSkeletonEditSession;
+  get skeletonStore() {
+    return this.options.skeletonStore;
   }
 
   getSpatiallyIndexedSkeletonLayer() {
@@ -59,7 +59,7 @@ export class SkeletonSourceConnection extends RefCounted {
     const previousSource = this.activeSource;
     this.activeSource = source;
     if (previousSource !== undefined && previousSource !== source) {
-      this.spatialSkeletonEditSession.clearRuntimeState();
+      this.skeletonStore.clear();
       this.options.overlaySegments.clear();
     }
   }
