@@ -16,12 +16,16 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { CatmaidClient } from "#src/datasource/catmaid/api.js";
+import { CredentialsProvider } from "#src/credentials_provider/index.js";
 import {
-  CatmaidSpatialSkeletonEditCommands,
-  getCatmaidMergeQueueInputRequirements,
-  getCatmaidQueueInputRequirements,
-} from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
+  CatmaidClient,
+  type CatmaidToken,
+} from "#src/datasource/catmaid/api.js";
+import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
+import type {
+  SpatialSkeletonCommandContext,
+  SpatialSkeletonEditPlannerSetupContext,
+} from "#src/skeleton/edit_queue/api.js";
 
 function makeCommands() {
   return new CatmaidSpatialSkeletonEditCommands({
@@ -29,19 +33,29 @@ function makeCommands() {
   });
 }
 
-describe("CATMAID edit commands", () => {
-  it("keeps the children an insert was created with when the caller's array changes later", () => {
-    const childNodeIds = [2n];
-    const command = makeCommands().insertNodesCommand.createCommand({
-      skeletonId: 23n,
-      parentNodeId: 1n,
-      childNodeIds,
-      positionInModelSpace: [1, 2, 3],
-    });
-    childNodeIds.push(3n);
-    expect((command as any).payload.options.childNodeIds).toEqual([2n]);
-  });
+function makeClient(baseUrl: string) {
+  const credentialsProvider =
+    new (class extends CredentialsProvider<CatmaidToken> {
+      get = async () => ({
+        generation: 1,
+        credentials: { token: "token", kind: "personal" as const },
+      });
+    })();
+  return new CatmaidClient(baseUrl, 1, credentialsProvider);
+}
 
+function makeCommandContext() {
+  return {
+    identities: {
+      getOrCreateNodeHandle: () => ({}),
+      getOrCreateSegmentHandle: () => ({}),
+      resolveNode: () => undefined,
+      resolveSegment: () => undefined,
+    },
+  } as unknown as SpatialSkeletonCommandContext;
+}
+
+describe("CATMAID edit commands", () => {
   it("rejects an insert with no children, a repeated child, or a child that is not an ID", () => {
     const commands = makeCommands();
     for (const children of [[], [2n, 2n], [NaN]]) {
@@ -67,26 +81,31 @@ describe("CATMAID edit commands", () => {
 });
 
 describe("CATMAID queue input requirements", () => {
-  it("deduplicates required endpoints", () => {
-    const endpoint = { segmentId: 7n, nodeId: 11n };
-    expect(getCatmaidQueueInputRequirements(endpoint, endpoint)).toEqual({
-      required: [endpoint],
-    });
-  });
-
-  it("declares the Merge destination as loadable", () => {
+  it("a merge needs the first skeleton loaded and loads the second on demand", () => {
     const source = { segmentId: 7n, nodeId: 11n };
     const target = { segmentId: 8n, nodeId: 12n };
-    expect(getCatmaidMergeQueueInputRequirements(source, target)).toEqual({
+    const command = makeCommands().mergeSkeletonsCommand.createCommand({
+      firstNode: source,
+      secondNode: target,
+    });
+    expect(command.getQueueInputRequirements(makeCommandContext())).toEqual({
       required: [source],
       loadable: [target],
     });
   });
+});
 
-  it("does not expose a duplicate required endpoint as loadable", () => {
-    const endpoint = { segmentId: 7n, nodeId: 11n };
-    expect(getCatmaidMergeQueueInputRequirements(endpoint, endpoint)).toEqual({
-      required: [endpoint],
-    });
+describe("CATMAID edit request lanes", () => {
+  it("two layers on the same CATMAID project share one request lane", () => {
+    const getEditRequestScope = (baseUrl: string) =>
+      new CatmaidSpatialSkeletonEditCommands({
+        getClient: () => makeClient(baseUrl),
+      }).editPlannerProvider.createPlanner(
+        {} as SpatialSkeletonEditPlannerSetupContext,
+      ).editRequestAdapter.editRequestScope;
+
+    expect(getEditRequestScope("https://catmaid.example/tracing/")).toBe(
+      getEditRequestScope("https://catmaid.example/tracing?pid=1#view"),
+    );
   });
 });

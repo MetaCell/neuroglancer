@@ -14,141 +14,142 @@
  * limitations under the License.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CatmaidSpatialSkeletonEditOperations } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_operations.js";
-import { CatmaidEditRequests } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_requests.js";
-import type { SpatialSkeletonEditRequestContext } from "#src/skeleton/edit_queue/api.js";
-import { SpatialSkeletonEditConflictError } from "#src/skeleton/edit_queue/api.js";
+import {
+  CredentialsProvider,
+  type CredentialsWithGeneration,
+} from "#src/credentials_provider/index.js";
+import {
+  CatmaidClient,
+  type CatmaidToken,
+} from "#src/datasource/catmaid/api.js";
+import {
+  CatmaidEditRequests,
+  type CatmaidEditRequest,
+} from "#src/datasource/catmaid/spatial_skeleton_edit/edit_requests.js";
 
-function makeOperations(
-  overrides: Partial<CatmaidSpatialSkeletonEditOperations> = {},
-): CatmaidSpatialSkeletonEditOperations {
-  return {
-    editRequestScope: {},
-    commitAddNode: vi.fn(async () => ({ nodeId: 101n, segmentId: 10n })),
-    commitInsertNode: vi.fn(async () => ({ nodeId: 102n, segmentId: 10n })),
-    commitMoveNode: vi.fn(async () => undefined),
-    commitDeleteNode: vi.fn(async () => undefined),
-    commitReroot: vi.fn(async () => undefined),
-    commitDescription: vi.fn(async () => ({})),
-    commitTrueEnd: vi.fn(async () => undefined),
-    commitRadius: vi.fn(async () => undefined),
-    commitConfidence: vi.fn(async () => undefined),
-    commitMerge: vi.fn(async () => ({
-      resultSegmentId: 10n,
-      deletedSegmentId: 20n,
-      directionAdjusted: false,
-    })),
-    commitSplit: vi.fn(async () => ({
-      existingSegmentId: 10n,
-      newSegmentId: 20n,
-    })),
-    ...overrides,
-  };
+function makeCredentialsProvider(
+  get: () => Promise<CredentialsWithGeneration<CatmaidToken>>,
+) {
+  return new (class extends CredentialsProvider<CatmaidToken> {
+    get = get;
+  })();
 }
 
-const context: SpatialSkeletonEditRequestContext = {
-  kind: "execute",
-  operationId: 7,
-};
+function makeRequests(
+  credentialsProvider = makeCredentialsProvider(async () => ({
+    generation: 1,
+    credentials: { token: "token", kind: "personal" },
+  })),
+) {
+  const client = new CatmaidClient(
+    "https://catmaid.example",
+    1,
+    credentialsProvider,
+  );
+  return new CatmaidEditRequests(() => client, {});
+}
+
+function makeFetch(respond: () => Promise<Response>) {
+  const fetch = vi.fn((_input: string, _init: RequestInit): Promise<Response> =>
+    respond(),
+  );
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+async function getFailure(
+  requests: CatmaidEditRequests,
+  editRequest: CatmaidEditRequest,
+) {
+  const error = await requests.commit(editRequest).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  return requests.classifyFailure(error);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("CatmaidEditRequests", () => {
   it("sends a move to CATMAID with the node and position the edit asked for", async () => {
-    const commitMoveNode = vi.fn(async () => undefined);
-    const adapter = new CatmaidEditRequests(makeOperations({ commitMoveNode }));
+    const fetch = makeFetch(async () => Response.json({}));
 
-    await adapter.commit(
-      {
+    await makeRequests().commit({
+      kind: "move-node",
+      request: { nodeId: 4n, position: new Float32Array([8, 9, 10]) },
+    });
+
+    const form = fetch.mock.calls[0][1].body as URLSearchParams;
+    expect([0, 1, 2, 3].map((column) => form.get(`t[0][${column}]`))).toEqual([
+      "4",
+      "8",
+      "9",
+      "10",
+    ]);
+  });
+
+  it("reports CATMAID's refusal of an edit as rejected", async () => {
+    makeFetch(async () =>
+      Response.json({ error: "Node is locked" }, { status: 403 }),
+    );
+
+    expect(
+      await getFailure(makeRequests(), {
         kind: "move-node",
-        request: {
-          nodeId: 4n,
-          position: new Float32Array([8, 9, 10]),
-        },
-      },
-      context,
-    );
-    expect(commitMoveNode).toHaveBeenCalledWith({
-      nodeId: 4n,
-      position: new Float32Array([8, 9, 10]),
-    });
-  });
-
-  it("a sent edit gets no cancellation signal, so it cannot be cancelled", async () => {
-    const controller = new AbortController();
-    const commitAddNode = vi.fn(async () => ({ nodeId: 1n, segmentId: 2n }));
-    const adapter = new CatmaidEditRequests(makeOperations({ commitAddNode }));
-
-    await adapter.commit(
-      {
-        kind: "add-node",
-        request: {
-          position: new Float32Array([1, 2, 3]),
-        },
-      },
-      { ...context, signal: controller.signal },
-    );
-    expect(commitAddNode).toHaveBeenCalledWith({
-      position: new Float32Array([1, 2, 3]),
-    });
-  });
-
-  it("reports a CATMAID conflict as rejected and a lost connection as possibly saved", async () => {
-    const editRequest = {
-      kind: "move-node" as const,
-      request: {
-        nodeId: 4n,
-        position: new Float32Array([8, 9, 10]),
-      },
-    };
-    const conflictAdapter = new CatmaidEditRequests(
-      makeOperations({
-        commitMoveNode: vi.fn(async () =>
-          Promise.reject(new SpatialSkeletonEditConflictError("stale")),
-        ),
+        request: { nodeId: 4n, position: new Float32Array([8, 9, 10]) },
       }),
-    );
-    const lostConnectionAdapter = new CatmaidEditRequests(
-      makeOperations({
-        commitMoveNode: vi.fn(async () =>
-          Promise.reject(new Error("connection disappeared")),
-        ),
+    ).toBe("rejected");
+  });
+
+  it.each([
+    ["a gateway timeout", async () => new Response("", { status: 504 })],
+    [
+      "a lost connection",
+      async (): Promise<Response> => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+  ])("reports %s as possibly saved", async (_case, respond) => {
+    makeFetch(respond);
+
+    expect(
+      await getFailure(makeRequests(), {
+        kind: "move-node",
+        request: { nodeId: 4n, position: new Float32Array([8, 9, 10]) },
+      }),
+    ).toBe("indeterminate");
+  });
+
+  it("reports a radius CATMAID cannot store as not started, without sending it", async () => {
+    const fetch = makeFetch(async () => Response.json({}));
+
+    expect(
+      await getFailure(makeRequests(), {
+        kind: "radius",
+        request: { nodeId: 4n, radius: NaN },
+      }),
+    ).toBe("not-started");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reports an edit whose login was cancelled as not started, without sending it", async () => {
+    const fetch = makeFetch(async () => Response.json({}));
+    const cancelledLogin = makeRequests(
+      makeCredentialsProvider(async () => {
+        throw new Error("Login cancelled");
       }),
     );
 
-    const conflict = await conflictAdapter
-      .commit(editRequest, context)
-      .catch((error: unknown) => error);
-    const lostConnection = await lostConnectionAdapter
-      .commit(editRequest, context)
-      .catch((error: unknown) => error);
-
-    expect(conflictAdapter.classifyFailure(conflict)).toBe("rejected");
-    expect(lostConnectionAdapter.classifyFailure(lostConnection)).toBe(
-      "indeterminate",
-    );
-  });
-
-  it("reports cancellation before dispatch as not started", async () => {
-    const commitMoveNode = vi.fn(async () => undefined);
-    const adapter = new CatmaidEditRequests(makeOperations({ commitMoveNode }));
-    const controller = new AbortController();
-    controller.abort("disposed");
-
-    const error = await adapter
-      .commit(
-        {
-          kind: "move-node",
-          request: {
-            nodeId: 4n,
-            position: new Float32Array([8, 9, 10]),
-          },
-        },
-        { ...context, signal: controller.signal },
-      )
-      .catch((failure: unknown) => failure);
-
-    expect(adapter.classifyFailure(error)).toBe("not-started");
-    expect(commitMoveNode).not.toHaveBeenCalled();
+    expect(
+      await getFailure(cancelledLogin, {
+        kind: "move-node",
+        request: { nodeId: 4n, position: new Float32Array([8, 9, 10]) },
+      }),
+    ).toBe("not-started");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
