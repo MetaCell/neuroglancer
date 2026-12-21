@@ -14,12 +14,14 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
+import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
+import { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { Viewer } from "#src/viewer.js";
 
@@ -68,5 +70,52 @@ describe("segmentation layer skeleton node selection", () => {
 
     expect(copiedState.nodeId).toBe(23n);
     expect(copiedState.value).toBe(7n);
+  });
+});
+
+function makeLoadedSubsource(subsource: object) {
+  return {
+    subsourceEntry: { subsource },
+    loadedDataSource: { dataSource: { state: undefined } },
+    activated: undefined as RefCounted | undefined,
+    errorMessage: undefined as string | undefined,
+    activate(callback: (refCounted: RefCounted) => void) {
+      this.errorMessage = undefined;
+      if (this.activated !== undefined) return;
+      this.activated = new RefCounted();
+      callback(this.activated);
+    },
+    deactivate(message: string) {
+      this.errorMessage = message;
+      this.activated?.dispose();
+      this.activated = undefined;
+    },
+  };
+}
+
+function makeSkeletonSubsource() {
+  const spatialSkeleton = Object.create(
+    MultiscaleSpatiallyIndexedSkeletonSource.prototype,
+  );
+  return { ...makeLoadedSubsource({ spatialSkeleton }), activate: vi.fn() };
+}
+
+describe("spatial skeleton sources of a segmentation layer", () => {
+  it("shows only the first spatial skeleton source and reports the second as unsupported", () => {
+    const layer = makeSegmentationLayer();
+    const firstSkeleton = makeSkeletonSubsource();
+    const secondSkeleton = makeSkeletonSubsource();
+
+    layer.activateDataSubsources([
+      firstSkeleton,
+      secondSkeleton,
+    ] as unknown as LoadedDataSubsource[]);
+
+    expect(firstSkeleton.activate).toHaveBeenCalled();
+    expect(firstSkeleton.errorMessage).toBeUndefined();
+    expect(secondSkeleton.activate).not.toHaveBeenCalled();
+    expect(secondSkeleton.errorMessage).toBe(
+      "Only one spatially indexed skeleton source is supported",
+    );
   });
 });

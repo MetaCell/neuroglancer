@@ -28,6 +28,8 @@ import {
   SkeletonNavigator,
   type SkeletonNodeAccess,
 } from "#src/skeleton/navigation.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { StatusMessage } from "#src/status.js";
 import {
   WatchableValue,
@@ -92,6 +94,10 @@ export interface SkeletonNodeSelectionOptions {
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
+  readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
+    SpatiallyIndexedSkeletonLayer | undefined
+  >;
+  readonly skeletonStore: CompleteSkeletonStore;
 }
 
 export class SkeletonNodeSelection extends RefCounted {
@@ -108,14 +114,14 @@ export class SkeletonNodeSelection extends RefCounted {
 
   constructor(private readonly options: SkeletonNodeSelectionOptions) {
     super();
-    const { layer } = options;
+    const { layer, skeletonStore } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
+    const updateSelected = () => this.updateSelected();
     this.registerDisposer(
-      layer.manager.root.selectionState.changed.add(() =>
-        this.updateSelected(),
-      ),
+      layer.manager.root.selectionState.changed.add(updateSelected),
     );
-    this.updateSelected();
+    this.registerDisposer(skeletonStore.changed.add(updateSelected));
+    updateSelected();
   }
 
   select(
@@ -123,8 +129,10 @@ export class SkeletonNodeSelection extends RefCounted {
     pin: SkeletonSelectionPin = false,
     node: { segmentId?: bigint; position?: ArrayLike<number> } = {},
   ): void {
-    const segmentId = undefinedIfZero(node.segmentId);
-    const position = node.position ?? this.getKnownPosition(nodeId);
+    const loadedNode = this.findNode(nodeId);
+    const segmentId = undefinedIfZero(node.segmentId ?? loadedNode?.segmentId);
+    const position =
+      node.position ?? loadedNode?.position ?? this.getKnownPosition(nodeId);
     if (position !== undefined) {
       this.knownPosition = { nodeId, position: new Float32Array(position) };
     }
@@ -276,6 +284,13 @@ export class SkeletonNodeSelection extends RefCounted {
       | undefined;
   }
 
+  private findNode(nodeId: bigint) {
+    return (
+      this.options.spatiallyIndexedSkeletonLayer.value?.getNode(nodeId) ??
+      this.options.skeletonStore.getNode(nodeId)
+    );
+  }
+
   private getKnownPosition(nodeId: bigint) {
     const { knownPosition } = this;
     return knownPosition?.nodeId === nodeId
@@ -300,7 +315,11 @@ export class SkeletonNodeSelection extends RefCounted {
       return;
     }
     const segmentId = getSegmentIdFromLayerSelectionValue(entryState);
-    const position = this.getKnownPosition(nodeId);
+    const loadedPosition = toFloat32Position(this.findNode(nodeId)?.position);
+    if (loadedPosition !== undefined) {
+      this.knownPosition = { nodeId, position: loadedPosition };
+    }
+    const position = loadedPosition ?? this.getKnownPosition(nodeId);
     const previous = this.selectedValue.value;
     if (
       previous?.nodeId === nodeId &&
@@ -311,6 +330,13 @@ export class SkeletonNodeSelection extends RefCounted {
     }
     this.selectedValue.value = { nodeId, segmentId, position };
   }
+}
+
+function toFloat32Position(position: ArrayLike<number> | undefined) {
+  if (position === undefined || position instanceof Float32Array) {
+    return position;
+  }
+  return new Float32Array(position);
 }
 
 function undefinedIfZero(value: bigint | undefined) {

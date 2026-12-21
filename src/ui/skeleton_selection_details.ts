@@ -28,18 +28,72 @@ import {
   getNodeIdFromLayerSelectionState,
   getSegmentIdFromLayerSelectionValue,
 } from "#src/layer/segmentation/skeleton_node_selection.js";
+import type { RenderLayerTransformOrError } from "#src/render_coordinate_transform.js";
+import type { SkeletonNode } from "#src/skeleton/api.js";
 import {
+  getSkeletonNodeConfidence,
+  getSkeletonNodeRadius,
   isSkeletonNodeTrueEnd,
   classifySkeletonDisplayNodeType,
   getSkeletonNodeTypeLabel,
+  type SkeletonDisplayNodeType,
 } from "#src/skeleton/node_attributes.js";
+import { getSkeletonNodeTypeIcon } from "#src/ui/skeleton_node_icons.js";
 import { RefCounted } from "#src/util/disposable.js";
+import * as matrix from "#src/util/matrix.js";
 import type { DependentViewContext } from "#src/widget/dependent_view_widget.js";
+import { makeIcon } from "#src/widget/icon.js";
 
 export type SkeletonNodeDetailsLayer = Pick<
   SegmentationUserLayer,
-  "skeletonNodeSelection" | "skeletonNodeAccess"
+  | "skeletonStore"
+  | "skeletonSourceConnection"
+  | "skeletonNodeSelection"
+  | "skeletonNodeAccess"
 >;
+
+interface FormattedSkeletonNodePosition {
+  readonly copyText: string;
+  readonly displayText: string;
+  readonly fullText: string;
+}
+
+function formatPosition(
+  position: ArrayLike<number>,
+  dimensionNames: readonly string[] = ["x", "y", "z"],
+): FormattedSkeletonNodePosition {
+  const [x, y, z] = [0, 1, 2].map((index) =>
+    Math.round(Number(position[index])),
+  );
+  return {
+    copyText: `${x}, ${y}, ${z}`,
+    displayText: `${x} ${y} ${z}`,
+    fullText: `${dimensionNames[0]}: ${x} ${dimensionNames[1]}: ${y} ${dimensionNames[2]}: ${z}`,
+  };
+}
+
+function formatSkeletonNodePosition(
+  modelPosition: ArrayLike<number>,
+  transform: RenderLayerTransformOrError | undefined,
+): FormattedSkeletonNodePosition {
+  if (transform === undefined || transform.error !== undefined) {
+    return formatPosition(modelPosition);
+  }
+  const { rank } = transform;
+  const paddedModelPosition = new Float32Array(rank);
+  for (let i = 0; i < Math.min(modelPosition.length, rank); i++) {
+    paddedModelPosition[i] = Number(modelPosition[i]);
+  }
+  const layerPosition = new Float32Array(rank);
+  matrix.transformPoint(
+    layerPosition,
+    transform.modelToRenderLayerTransform,
+    rank + 1,
+    paddedModelPosition,
+    rank,
+  );
+  return formatPosition(layerPosition, transform.layerDimensionNames);
+}
 
 export function displaySkeletonNodeSelection(
   layer: SkeletonNodeDetailsLayer,
@@ -63,6 +117,7 @@ export function displaySkeletonNodeSelection(
 enum SkeletonNodeDetailsKind {
   MISSING,
   OUTLINE,
+  COMPLETE,
 }
 
 interface SkeletonNodeOutline {
@@ -70,37 +125,68 @@ interface SkeletonNodeOutline {
   readonly nodeTypeLabel: string | undefined;
 }
 
+interface CompleteSkeletonNode {
+  readonly kind: SkeletonNodeDetailsKind.COMPLETE;
+  readonly node: SkeletonNode;
+  readonly nodeType: SkeletonDisplayNodeType;
+  readonly nodeIsTrueEnd: boolean;
+  readonly position: FormattedSkeletonNodePosition;
+}
+
 type SkeletonNodeDetailsModel =
   | { readonly kind: SkeletonNodeDetailsKind.MISSING }
-  | SkeletonNodeOutline;
+  | SkeletonNodeOutline
+  | CompleteSkeletonNode;
 
 function readSkeletonNodeDetails(
   layer: SkeletonNodeDetailsLayer,
   nodeId: bigint,
   selectedSegmentId: bigint | undefined,
 ): SkeletonNodeDetailsModel {
-  const { skeletonNodeSelection: selection } = layer;
-  const selected = selection.selected.value;
-  const segmentId =
-    (selected?.nodeId === nodeId ? selected.segmentId : undefined) ??
-    selectedSegmentId;
-  if (segmentId === undefined) {
-    return { kind: SkeletonNodeDetailsKind.MISSING };
-  }
-  const graph = selection.navigator.getGraph(segmentId);
-  const graphNode = graph?.nodeById.get(nodeId);
-  return {
-    kind: SkeletonNodeDetailsKind.OUTLINE,
-    nodeTypeLabel:
-      graphNode === undefined
-        ? undefined
-        : getSkeletonNodeTypeLabel(
-            classifySkeletonDisplayNodeType(
-              graphNode,
-              graph!.childrenByParent.get(nodeId)?.length ?? 0,
+  const {
+    skeletonStore,
+    skeletonSourceConnection: connection,
+    skeletonNodeSelection: selection,
+  } = layer;
+  const transform = layer.skeletonNodeAccess.value?.displayState.transform
+    .value as RenderLayerTransformOrError | undefined;
+  const skeletonLayer = connection.getSpatiallyIndexedSkeletonLayer();
+  const cachedNode = skeletonStore.getNode(nodeId);
+  const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
+  if (node === undefined) {
+    const selected = selection.selected.value;
+    const segmentId =
+      (selected?.nodeId === nodeId ? selected.segmentId : undefined) ??
+      selectedSegmentId;
+    if (segmentId === undefined) {
+      return { kind: SkeletonNodeDetailsKind.MISSING };
+    }
+    const graph = selection.navigator.getGraph(segmentId);
+    const graphNode = graph?.nodeById.get(nodeId);
+    return {
+      kind: SkeletonNodeDetailsKind.OUTLINE,
+      nodeTypeLabel:
+        graphNode === undefined
+          ? undefined
+          : getSkeletonNodeTypeLabel(
+              classifySkeletonDisplayNodeType(
+                graphNode,
+                graph!.childrenByParent.get(nodeId)?.length ?? 0,
+              ),
+              isSkeletonNodeTrueEnd(graphNode),
             ),
-            isSkeletonNodeTrueEnd(graphNode),
-          ),
+    };
+  }
+  const segmentNodes = skeletonStore.getSegmentNodes(node.segmentId);
+  const childCount = segmentNodes?.filter(
+    (candidate) => candidate.parentNodeId === node.nodeId,
+  ).length;
+  return {
+    kind: SkeletonNodeDetailsKind.COMPLETE,
+    node,
+    nodeType: classifySkeletonDisplayNodeType(node, childCount),
+    nodeIsTrueEnd: isSkeletonNodeTrueEnd(node),
+    position: formatSkeletonNodePosition(node.position, transform),
   };
 }
 
@@ -119,6 +205,10 @@ function makePropertyRow(label: string, value: string | HTMLElement) {
   valueElement.append(value);
   row.append(nameElement, valueElement);
   return row;
+}
+
+function formatEditableNumber(value: number | undefined, fallback = "0") {
+  return value === undefined ? fallback : `${value}`;
 }
 
 // Swapping children only on change keeps the focused element's focus.
@@ -148,8 +238,9 @@ class SkeletonNodeDetails extends RefCounted {
   ) {
     super();
     this.element.classList.add("neuroglancer-selection-details-skeleton");
-    const { skeletonNodeAccess, skeletonNodeSelection } = layer;
+    const { skeletonStore, skeletonNodeAccess, skeletonNodeSelection } = layer;
     const update = () => this.update();
+    this.registerDisposer(skeletonStore.changed.add(update));
     this.registerDisposer(skeletonNodeSelection.selected.changed.add(update));
     let unbindNodesChanged: (() => void) | undefined;
     const bindNodeAccess = () => {
@@ -179,17 +270,30 @@ class SkeletonNodeDetails extends RefCounted {
   private readInputs(): readonly unknown[] {
     const { layer } = this;
     const nodeId = this.selectedNodeId;
-    const { skeletonNodeSelection } = layer;
+    const { skeletonStore, skeletonNodeSelection } = layer;
+    const skeletonLayer =
+      layer.skeletonSourceConnection.getSpatiallyIndexedSkeletonLayer();
+    const cachedNode = skeletonStore.getNode(nodeId);
+    const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
     const selected = skeletonNodeSelection.selected.value;
     const segmentId =
+      node?.segmentId ??
       (selected?.nodeId === nodeId ? selected.segmentId : undefined) ??
       this.selectedSegmentId;
     const nodeAccess = layer.skeletonNodeAccess.value;
     return [
+      node,
+      cachedNode,
+      segmentId === undefined
+        ? undefined
+        : skeletonStore.getSegmentNodes(segmentId),
       segmentId === undefined
         ? undefined
         : nodeAccess?.getSegmentNodes(segmentId),
+      nodeAccess?.displayState.transform.value,
       selected,
+      skeletonStore.changed.count,
+      skeletonLayer,
     ];
   }
 
@@ -224,6 +328,8 @@ class SkeletonNodeDetails extends RefCounted {
       }
       case SkeletonNodeDetailsKind.OUTLINE:
         return this.buildOutline();
+      case SkeletonNodeDetailsKind.COMPLETE:
+        return this.buildComplete();
     }
   }
 
@@ -240,6 +346,65 @@ class SkeletonNodeDetails extends RefCounted {
         rows.push(nodeTypeRow);
       }
       showChildren(this.element, rows);
+    };
+  }
+
+  private buildComplete() {
+    const summary = document.createElement("div");
+    summary.classList.add("neuroglancer-selection-details-skeleton-summary");
+    const icon = document.createElement("span");
+    icon.classList.add("neuroglancer-selection-details-skeleton-summary-icon");
+    const coordinates = document.createElement("span");
+    coordinates.classList.add(
+      "neuroglancer-selection-details-skeleton-summary-coordinates",
+    );
+    summary.append(icon, coordinates);
+    let shownIconSvg: string | undefined;
+
+    const nodeIdRow = new SkeletonNodeIdRow();
+    const nodeTypeValue = document.createElement("span");
+    const nodeTypeRow = makePropertyRow("Node type", nodeTypeValue);
+    const radiusValue = document.createElement("span");
+    const radiusRow = makePropertyRow("Radius", radiusValue);
+    const confidenceValue = document.createElement("span");
+    const confidenceRow = makePropertyRow("Confidence level", confidenceValue);
+    const readonlyDescription = document.createElement("div");
+    readonlyDescription.classList.add(
+      "neuroglancer-selection-details-skeleton-description",
+    );
+
+    return (model: SkeletonNodeDetailsModel) => {
+      if (model.kind !== SkeletonNodeDetailsKind.COMPLETE) return;
+      const { node, nodeType, nodeIsTrueEnd, position } = model;
+      const nodeTypeLabel = getSkeletonNodeTypeLabel(nodeType, nodeIsTrueEnd);
+      const iconSvg = getSkeletonNodeTypeIcon(nodeType, nodeIsTrueEnd);
+      if (iconSvg !== shownIconSvg) {
+        shownIconSvg = iconSvg;
+        icon.replaceChildren(makeIcon({ svg: iconSvg, clickable: false }));
+      }
+      icon.title = nodeTypeLabel;
+      coordinates.textContent = position.displayText;
+      coordinates.title = position.fullText;
+      nodeTypeValue.textContent = nodeTypeLabel;
+      radiusValue.textContent = formatEditableNumber(
+        getSkeletonNodeRadius(node),
+        "Unavailable",
+      );
+      confidenceValue.textContent = formatEditableNumber(
+        getSkeletonNodeConfidence(node),
+        "Unavailable",
+      );
+      const description = node.description ?? "";
+      readonlyDescription.textContent = description;
+      nodeIdRow.update(node.nodeId);
+      showChildren(this.element, [
+        summary,
+        nodeIdRow.element,
+        nodeTypeRow,
+        radiusRow,
+        confidenceRow,
+        ...(description.length > 0 ? [readonlyDescription] : []),
+      ]);
     };
   }
 }
