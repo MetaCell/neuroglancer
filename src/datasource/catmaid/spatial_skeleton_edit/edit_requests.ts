@@ -15,80 +15,94 @@
  */
 
 /**
- * @file Commits each CATMAID edit request through CATMAID's edit operations and
+ * @file Sends each CATMAID edit request through the CATMAID client and
  * classifies its failure as not started, rejected or indeterminate. Its edit
  * request scope is one CATMAID server and project.
  */
 
-import type { CatmaidClient } from "#src/datasource/catmaid/api.js";
 import type {
-  CatmaidSpatialSkeletonAddNodeRequest,
-  CatmaidSpatialSkeletonAddNodeResult,
-  CatmaidSpatialSkeletonConfidenceUpdateRequest,
-  CatmaidSpatialSkeletonDeleteNodeRequest,
-  CatmaidSpatialSkeletonDescriptionUpdateRequest,
-  CatmaidSpatialSkeletonDescriptionUpdateResult,
-  CatmaidSpatialSkeletonInsertNodeRequest,
-  CatmaidSpatialSkeletonInsertNodeResult,
-  CatmaidSpatialSkeletonMergeRequest,
-  CatmaidSpatialSkeletonMergeResult,
-  CatmaidSpatialSkeletonMoveNodeRequest,
-  CatmaidSpatialSkeletonRadiusUpdateRequest,
-  CatmaidSpatialSkeletonRerootRequest,
-  CatmaidSpatialSkeletonSplitRequest,
-  CatmaidSpatialSkeletonSplitResult,
-  CatmaidSpatialSkeletonTrueEndUpdateRequest,
-  CatmaidSpatialSkeletonEditOperations,
-} from "#src/datasource/catmaid/spatial_skeleton_edit/edit_operations.js";
+  CatmaidAddNodeResult,
+  CatmaidClient,
+  CatmaidDescriptionUpdateResult,
+  CatmaidInsertNodeResult,
+  CatmaidMergeResult,
+  CatmaidSplitResult,
+} from "#src/datasource/catmaid/api.js";
+import {
+  CatmaidEditNotSentError,
+  CatmaidNotFoundError,
+} from "#src/datasource/catmaid/api.js";
+import type { SkeletonVector } from "#src/skeleton/api.js";
 import type {
-  SpatialSkeletonEditRequestContext,
   SpatialSkeletonEditRequestAdapter,
+  SpatialSkeletonEditRequestFailureDisposition,
 } from "#src/skeleton/edit_queue/api.js";
 import { SpatialSkeletonEditConflictError } from "#src/skeleton/edit_queue/api.js";
 import { HttpError } from "#src/util/http_request.js";
 
-const catmaidEditRequestScopes = new Map<string, object>();
-
-export function getCatmaidEditRequestScope(client: CatmaidClient) {
-  if (
-    typeof client.baseUrl !== "string" ||
-    !Number.isSafeInteger(client.projectId)
-  ) {
-    return client;
-  }
-  let normalizedBaseUrl: string;
-  try {
-    const url = new URL(client.baseUrl);
-    url.hash = "";
-    url.search = "";
-    url.pathname = url.pathname.replace(/\/+$/, "");
-    normalizedBaseUrl = url.toString().replace(/\/+$/, "");
-  } catch {
-    normalizedBaseUrl = client.baseUrl.trim().replace(/\/+$/, "");
-  }
-  const key = `${normalizedBaseUrl}/${client.projectId}`;
-  let scope = catmaidEditRequestScopes.get(key);
-  if (scope === undefined) {
-    scope = Object.freeze({ key });
-    catmaidEditRequestScopes.set(key, scope);
-  }
-  return scope;
+export interface CatmaidSpatialSkeletonAddNodeRequest {
+  readonly position: SkeletonVector;
+  readonly parentNodeId?: bigint;
 }
 
-/**
- * CATMAID edit requests as seen by datasource-neutral optimistic machinery.
- *
- * Transport controls such as CATMAID's `nocheck` flag deliberately do not
- * cross this boundary. The CATMAID client applies its fixed transport policy.
- */
+export interface CatmaidSpatialSkeletonInsertNodeRequest {
+  readonly position: SkeletonVector;
+  readonly parentNodeId: bigint;
+  readonly childNodeIds: readonly bigint[];
+}
+
+export interface CatmaidSpatialSkeletonMoveNodeRequest {
+  readonly nodeId: bigint;
+  readonly position: SkeletonVector;
+}
+
+export interface CatmaidSpatialSkeletonDeleteNodeRequest {
+  readonly nodeId: bigint;
+}
+
+export interface CatmaidSpatialSkeletonSplitRequest {
+  readonly nodeId: bigint;
+}
+
+export interface CatmaidSpatialSkeletonMergeRequest {
+  readonly fromNodeId: bigint;
+  readonly toNodeId: bigint;
+}
+
+export interface CatmaidSpatialSkeletonRerootRequest {
+  readonly nodeId: bigint;
+}
+
+export interface CatmaidSpatialSkeletonDescriptionUpdateRequest {
+  readonly nodeId: bigint;
+  readonly description: string;
+  readonly isTrueEnd: boolean;
+}
+
+export interface CatmaidSpatialSkeletonTrueEndUpdateRequest {
+  readonly nodeId: bigint;
+  readonly isTrueEnd: boolean;
+}
+
+export interface CatmaidSpatialSkeletonRadiusUpdateRequest {
+  readonly nodeId: bigint;
+  readonly radius: number;
+}
+
+export interface CatmaidSpatialSkeletonConfidenceUpdateRequest {
+  readonly nodeId: bigint;
+  readonly confidence: number;
+}
+
+/** Leaves out transport flags such as `nocheck`, which the CATMAID client sets. */
 export interface CatmaidEditRequestMap {
   "add-node": {
     request: CatmaidSpatialSkeletonAddNodeRequest;
-    result: CatmaidSpatialSkeletonAddNodeResult;
+    result: CatmaidAddNodeResult;
   };
   "insert-node": {
     request: CatmaidSpatialSkeletonInsertNodeRequest;
-    result: CatmaidSpatialSkeletonInsertNodeResult;
+    result: CatmaidInsertNodeResult;
   };
   "move-node": {
     request: CatmaidSpatialSkeletonMoveNodeRequest;
@@ -104,7 +118,7 @@ export interface CatmaidEditRequestMap {
   };
   description: {
     request: CatmaidSpatialSkeletonDescriptionUpdateRequest;
-    result: CatmaidSpatialSkeletonDescriptionUpdateResult;
+    result: CatmaidDescriptionUpdateResult;
   };
   "true-end": {
     request: CatmaidSpatialSkeletonTrueEndUpdateRequest;
@@ -120,11 +134,11 @@ export interface CatmaidEditRequestMap {
   };
   merge: {
     request: CatmaidSpatialSkeletonMergeRequest;
-    result: CatmaidSpatialSkeletonMergeResult;
+    result: CatmaidMergeResult;
   };
   split: {
     request: CatmaidSpatialSkeletonSplitRequest;
-    result: CatmaidSpatialSkeletonSplitResult;
+    result: CatmaidSplitResult;
   };
 }
 
@@ -145,21 +159,11 @@ export type CatmaidEditRequestResult<
   TKind extends CatmaidEditRequestKind = CatmaidEditRequestKind,
 > = CatmaidEditRequestMap[TKind]["result"];
 
-/** A generic cancellation was observed before any CATMAID operation began. */
-export class CatmaidEditRequestNotStartedError extends Error {
-  constructor(readonly reason: unknown) {
-    super("The CATMAID edit request was cancelled before its request started.");
-    this.name = "CatmaidEditRequestNotStartedError";
-  }
-}
-
-/** Whether an error proves that CATMAID did not commit the edit request. */
-export function isDefinitiveCatmaidEditRequestRejection(error: unknown) {
-  return (
-    error instanceof SpatialSkeletonEditConflictError ||
-    (error instanceof HttpError && error.status >= 400 && error.status < 500) ||
-    (error instanceof Error && error.name === "CatmaidNotFoundError")
-  );
+export function getCatmaidEditPosition(
+  position: SkeletonVector,
+): readonly [number, number, number] {
+  const value = Array.from(position, Number);
+  return Object.freeze([value[0]!, value[1]!, value[2]!] as const);
 }
 
 export class CatmaidEditRequests implements SpatialSkeletonEditRequestAdapter<
@@ -167,58 +171,78 @@ export class CatmaidEditRequests implements SpatialSkeletonEditRequestAdapter<
   CatmaidEditRequestResult
 > {
   constructor(
-    private readonly editOperations: CatmaidSpatialSkeletonEditOperations,
+    private readonly getClient: () => CatmaidClient,
+    readonly editRequestScope: object,
   ) {}
-
-  get editRequestScope() {
-    return this.editOperations.editRequestScope;
-  }
 
   commit<TKind extends CatmaidEditRequestKind>(
     editRequest: CatmaidEditRequest<TKind>,
-    context: SpatialSkeletonEditRequestContext,
   ): Promise<CatmaidEditRequestResult<TKind>>;
-  commit(
-    editRequest: CatmaidEditRequest,
-    context: SpatialSkeletonEditRequestContext,
-  ): Promise<CatmaidEditRequestResult> {
-    if (context.signal?.aborted) {
-      return Promise.reject(
-        new CatmaidEditRequestNotStartedError(context.signal.reason),
-      );
-    }
+  commit(editRequest: CatmaidEditRequest): Promise<CatmaidEditRequestResult> {
+    const client = this.getClient();
     switch (editRequest.kind) {
-      case "add-node":
-        return this.editOperations.commitAddNode(editRequest.request);
-      case "insert-node":
-        return this.editOperations.commitInsertNode(editRequest.request);
-      case "move-node":
-        return this.editOperations.commitMoveNode(editRequest.request);
+      case "add-node": {
+        const { position, parentNodeId } = editRequest.request;
+        const [x, y, z] = getCatmaidEditPosition(position);
+        return client.addNode(x, y, z, parentNodeId);
+      }
+      case "insert-node": {
+        const { position, parentNodeId, childNodeIds } = editRequest.request;
+        const [x, y, z] = getCatmaidEditPosition(position);
+        return client.insertNode(x, y, z, parentNodeId, childNodeIds);
+      }
+      case "move-node": {
+        const { nodeId, position } = editRequest.request;
+        const [x, y, z] = getCatmaidEditPosition(position);
+        return client.moveNode(nodeId, x, y, z);
+      }
       case "delete-node":
-        return this.editOperations.commitDeleteNode(editRequest.request);
+        return client.deleteNode(editRequest.request.nodeId);
       case "reroot":
-        return this.editOperations.commitReroot(editRequest.request);
-      case "description":
-        return this.editOperations.commitDescription(editRequest.request);
-      case "true-end":
-        return this.editOperations.commitTrueEnd(editRequest.request);
-      case "radius":
-        return this.editOperations.commitRadius(editRequest.request);
-      case "confidence":
-        return this.editOperations.commitConfidence(editRequest.request);
-      case "merge":
-        return this.editOperations.commitMerge(editRequest.request);
+        return client.rerootSkeleton(editRequest.request.nodeId);
+      case "description": {
+        const { nodeId, description, isTrueEnd } = editRequest.request;
+        return client.updateDescription(nodeId, description, { isTrueEnd });
+      }
+      case "true-end": {
+        const { nodeId, isTrueEnd } = editRequest.request;
+        return client.toggleTrueEnd(nodeId, isTrueEnd);
+      }
+      case "radius": {
+        const { nodeId, radius } = editRequest.request;
+        return client.updateRadius(nodeId, radius);
+      }
+      case "confidence": {
+        const { nodeId, confidence } = editRequest.request;
+        return client.updateConfidence(nodeId, confidence);
+      }
+      case "merge": {
+        const { fromNodeId, toNodeId } = editRequest.request;
+        return client.mergeSkeletons(fromNodeId, toNodeId);
+      }
       case "split":
-        return this.editOperations.commitSplit(editRequest.request);
+        return client.splitSkeleton(editRequest.request.nodeId);
     }
   }
 
-  classifyFailure(error: unknown) {
-    if (error instanceof CatmaidEditRequestNotStartedError) {
-      return "not-started" as const;
+  classifyFailure(
+    error: unknown,
+  ): SpatialSkeletonEditRequestFailureDisposition {
+    if (error instanceof CatmaidEditNotSentError) return "not-started";
+    if (
+      error instanceof SpatialSkeletonEditConflictError ||
+      error instanceof CatmaidNotFoundError
+    ) {
+      return "rejected";
     }
-    return isDefinitiveCatmaidEditRequestRejection(error)
-      ? ("rejected" as const)
-      : ("indeterminate" as const);
+    // Assumes CATMAID sets ATOMIC_REQUESTS, so a refused request saved nothing.
+    if (
+      error instanceof HttpError &&
+      error.status >= 400 &&
+      error.status < 500
+    ) {
+      return "rejected";
+    }
+    return "indeterminate";
   }
 }
