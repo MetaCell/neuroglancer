@@ -6,6 +6,7 @@ import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
 import {
   PerspectiveViewSkeletonLayer,
+  type SkeletonChunk,
   SkeletonLayer,
   SkeletonSource,
   SliceViewPanelSkeletonLayer,
@@ -17,7 +18,6 @@ import { NullarySignal } from "#src/util/signal.js";
 import { Viewer } from "#src/viewer.js";
 import { VisibilityPriorityAggregator } from "#src/visibility_priority/frontend.js";
 import { GLBuffer } from "#src/webgl/buffer.js";
-import { drawLines } from "#src/webgl/lines.js";
 import {
   FramebufferConfiguration,
   makeTextureBuffers,
@@ -302,6 +302,8 @@ describe.each([true, false])(
             computeTextureFormat(new TextureFormat(), DataType.FLOAT32, 3),
             new Float32Array([-1, 0, 0, 1, 0, 0]),
           );
+          const { params2d, params3d } = displayState.skeletonRenderingOptions;
+          (targetIsSliceView ? params2d : params3d).lineWidth.value = 3;
           displayState.skeletonRenderingOptions.shader.value = useDefaultColor
             ? "void main() { emitDefault(); }"
             : "void main() { emitRGB(vec3(1.0, 0.5, 0.25)); }";
@@ -313,47 +315,27 @@ vec4 segmentColor(vec4 color, bool hasProperties, bool isStated) {
 }`;
             for (const layerAlpha of [1, 0.5]) {
               displayState.objectAlpha.value = layerAlpha;
-              const result = renderHelper.edgeShaderGetter(emitColor);
-              expect(result.fallback).toBe(false);
-              const shader = result.shader!;
-              expect(shader).not.toBeNull();
-              shader.bind();
-              renderHelper.beginLayer(
-                gl,
-                shader,
-                result.extraParameters,
-                renderContext,
-                mat4.create(),
-              );
-              displayState.segmentationColorUserShader.enable(
-                gl,
-                shader,
-                result.parameters.segmentColorShaderBuilderState,
-                { fallback: result.fallback, binding: resources },
-                result.parameters.segmentColorParameters,
-              );
-              renderHelper.setEdgeSizeUniforms(
-                gl,
-                shader,
-                result.extraParameters,
-                renderContext.projectionParameters,
-                /*lineWidth=*/ 3,
-                /*nodeDiameter=*/ 0,
-              );
-              const textureUnit = gl.getUniform(
-                shader.program,
-                shader.uniform("uVertexAttributeSampler0")!,
-              ) as number;
-              gl.activeTexture(gl.TEXTURE0 + textureUnit);
-              gl.bindTexture(gl.TEXTURE_2D, texture);
-              const attribute = shader.attribute("aVertexIndex");
-              indexBuffer.bindToVertexAttribI(attribute, 2);
-              gl.vertexAttribDivisor(attribute, 1);
               framebuffer.bind(9, 9);
               gl.disable(gl.BLEND);
               gl.clearColor(0, 0, 0, 0);
               gl.clear(gl.COLOR_BUFFER_BIT);
-              drawLines(gl, 1, 1);
+              renderHelper.draw(
+                { ...renderContext, emitter: emitColor, emitPickID: false },
+                mat4.create(),
+                resources as unknown as Parameters<typeof renderHelper.draw>[2],
+                () => [
+                  {
+                    skeleton: {
+                      indexBuffer,
+                      numIndices: 2,
+                      numVertices: 2,
+                      vertexAttributeTextures: [texture],
+                    } as unknown as SkeletonChunk,
+                    pickIndex: 0,
+                    colorObjectId: 1n,
+                  },
+                ],
+              );
               const pixel = new Uint8Array(4);
               gl.readPixels(4, 4, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
               const alpha = layerAlpha * (useDefaultColor ? segmentAlpha : 1);
@@ -365,9 +347,6 @@ vec4 segmentColor(vec4 color, bool hasProperties, bool isStated) {
                   Math.abs(pixel[component] / 255 - value * rgbScale),
                 ).toBeLessThan(2 / 255);
               }
-              gl.vertexAttribDivisor(attribute, 0);
-              gl.disableVertexAttribArray(attribute);
-              renderHelper.endLayer(gl, result);
             }
           }
         } finally {

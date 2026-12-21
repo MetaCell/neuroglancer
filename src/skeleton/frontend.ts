@@ -270,7 +270,7 @@ vec4 premultiplyAlpha(vec4 color) {
   constructor(
     public base: SkeletonLayer,
     public targetIsSliceView: boolean,
-    renderOptions: ViewSpecificSkeletonRenderingOptions,
+    private readonly renderOptions: ViewSpecificSkeletonRenderingOptions,
   ) {
     super();
 
@@ -539,7 +539,7 @@ void emitDefault() {
     return "(1.0)";
   }
 
-  beginLayer(
+  private beginLayer(
     gl: GL,
     shader: ShaderProgram,
     raycastEnabled: boolean,
@@ -629,7 +629,7 @@ void emitDefault() {
     );
   }
 
-  setEdgeSizeUniforms(
+  private setEdgeSizeUniforms(
     gl: GL,
     shader: ShaderProgram,
     raycastEnabled: boolean,
@@ -653,7 +653,7 @@ void emitDefault() {
     }
   }
 
-  setNodeSizeUniforms(
+  private setNodeSizeUniforms(
     gl: GL,
     shader: ShaderProgram,
     raycastEnabled: boolean,
@@ -670,11 +670,11 @@ void emitDefault() {
     }
   }
 
-  setPickID(gl: GL, shader: ShaderProgram, pickID: number) {
+  private setPickID(gl: GL, shader: ShaderProgram, pickID: number) {
     gl.uniform1ui(shader.uniform("uPickID"), pickID);
   }
 
-  setID(gl: GL, shader: ShaderProgram, id: bigint) {
+  private setID(gl: GL, shader: ShaderProgram, id: bigint) {
     gl.uniform2ui(
       shader.uniform("uID"),
       Number(id & 0xffffffffn),
@@ -702,11 +702,11 @@ void emitDefault() {
     }
   }
 
-  beginEdges(gl: GL, shader: ShaderProgram) {
+  private beginEdges(gl: GL, shader: ShaderProgram) {
     gl.vertexAttribDivisor(shader.attribute("aVertexIndex"), 1);
   }
 
-  drawEdges(
+  private drawEdges(
     gl: GL,
     shader: ShaderProgram,
     raycastEnabled: boolean,
@@ -726,14 +726,14 @@ void emitDefault() {
     }
   }
 
-  endEdges(gl: GL, shader: ShaderProgram) {
+  private endEdges(gl: GL, shader: ShaderProgram) {
     const edgeAttributeIndex = shader.attribute("aVertexIndex");
     gl.vertexAttribDivisor(edgeAttributeIndex, 0);
     gl.disableVertexAttribArray(edgeAttributeIndex);
   }
 
   // Every render mode draws nodes, so that no gap shows between edges.
-  drawNodes(
+  private drawNodes(
     gl: GL,
     shader: ShaderProgram,
     raycastEnabled: boolean,
@@ -747,7 +747,130 @@ void emitDefault() {
     }
   }
 
-  endLayer(
+  draw(
+    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
+    modelMatrix: mat4,
+    attachment: VisibleLayerInfo<
+      LayerView,
+      ThreeDimensionalRenderLayerAttachmentState
+    >,
+    collectVisibleSkeletons: () => readonly VisibleSkeletonToDraw[],
+  ) {
+    const { gl, renderOptions } = this;
+    const lineWidth = renderOptions.lineWidth.value;
+    const nodeDiameter = hasEnlargedNodes(renderOptions.mode.value)
+      ? Math.max(5, lineWidth * 2)
+      : lineWidth;
+
+    const edgeShaderResult = this.edgeShaderGetter(renderContext.emitter);
+    const nodeShaderResult = this.nodeShaderGetter(renderContext.emitter);
+    const { shader: edgeShader, extraParameters: edgeRaycastEnabled } =
+      edgeShaderResult;
+    const { shader: nodeShader, extraParameters: nodeRaycastEnabled } =
+      nodeShaderResult;
+    if (edgeShader === null && nodeShader === null) return;
+
+    const { projectionParameters } = renderContext;
+
+    const visibleSkeletons = collectVisibleSkeletons();
+
+    if (edgeShader !== null) {
+      edgeShader.bind();
+      this.beginLayer(
+        gl,
+        edgeShader,
+        edgeRaycastEnabled,
+        renderContext,
+        modelMatrix,
+      );
+      this.enableShaderControls(edgeShader, edgeShaderResult, attachment);
+      this.setEdgeSizeUniforms(
+        gl,
+        edgeShader,
+        edgeRaycastEnabled,
+        projectionParameters,
+        lineWidth,
+        nodeDiameter,
+      );
+      this.beginEdges(gl, edgeShader);
+      this.drawPass(renderContext, visibleSkeletons, edgeShader, (skeleton) =>
+        this.drawEdges(gl, edgeShader, edgeRaycastEnabled, skeleton),
+      );
+      this.endEdges(gl, edgeShader);
+    }
+
+    if (nodeShader !== null) {
+      nodeShader.bind();
+      this.beginLayer(
+        gl,
+        nodeShader,
+        nodeRaycastEnabled,
+        renderContext,
+        modelMatrix,
+      );
+      this.setNodeSizeUniforms(
+        gl,
+        nodeShader,
+        nodeRaycastEnabled,
+        projectionParameters,
+        nodeDiameter,
+      );
+      this.enableShaderControls(nodeShader, nodeShaderResult, attachment);
+      this.drawPass(renderContext, visibleSkeletons, nodeShader, (skeleton) =>
+        this.drawNodes(gl, nodeShader, nodeRaycastEnabled, skeleton),
+      );
+    }
+
+    this.endLayer(gl, edgeShaderResult, nodeShaderResult);
+  }
+
+  private enableShaderControls(
+    shader: ShaderProgram,
+    shaderResult: ParameterizedShaderGetterResult<SkeletonShaderParameters>,
+    attachment: VisibleLayerInfo<
+      LayerView,
+      ThreeDimensionalRenderLayerAttachmentState
+    >,
+  ) {
+    const { gl } = this;
+    const { displayState } = this.base;
+    const { shaderControlState } = displayState.skeletonRenderingOptions;
+    const { parameters, fallback } = shaderResult;
+    shaderControlState.activeControls.trackShader(
+      { ...shaderResult, parameters: parameters.skeletonShaderBuilderState },
+      attachment,
+    );
+    setControlsInShader(
+      gl,
+      shader,
+      shaderControlState,
+      parameters.skeletonShaderBuilderState.parseResult,
+    );
+    displayState.segmentationColorUserShader.enable(
+      gl,
+      shader,
+      parameters.segmentColorShaderBuilderState,
+      { fallback, binding: attachment },
+      parameters.segmentColorParameters,
+    );
+  }
+
+  private drawPass(
+    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
+    visibleSkeletons: readonly VisibleSkeletonToDraw[],
+    shader: ShaderProgram,
+    drawCallback: (skeleton: SkeletonChunk) => void,
+  ) {
+    const { gl } = this;
+    const { emitPickID } = renderContext;
+    for (const { skeleton, pickIndex, colorObjectId } of visibleSkeletons) {
+      this.setID(gl, shader, colorObjectId);
+      if (emitPickID) this.setPickID(gl, shader, pickIndex);
+      drawCallback(skeleton);
+    }
+  }
+
+  private endLayer(
     gl: GL,
     ...shaderResults: ParameterizedShaderGetterResult<SkeletonShaderParameters>[]
   ) {
@@ -965,14 +1088,12 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
     renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
     layer: RenderLayer,
     renderHelper: RenderHelper,
-    renderOptions: ViewSpecificSkeletonRenderingOptions,
     attachment: VisibleLayerInfo<
       LayerView,
       ThreeDimensionalRenderLayerAttachmentState
     >,
   ) {
-    const lineWidth = renderOptions.lineWidth.value;
-    const { gl, displayState } = this;
+    const { displayState } = this;
     if (displayState.objectAlpha.value <= 0.0) {
       // Skip drawing.
       return;
@@ -983,113 +1104,8 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
       attachment,
     );
     if (modelMatrix === undefined) return;
-    const nodeDiameter = hasEnlargedNodes(renderOptions.mode.value)
-      ? Math.max(5, lineWidth * 2)
-      : lineWidth;
-
-    const edgeShaderResult = renderHelper.edgeShaderGetter(
-      renderContext.emitter,
-    );
-    const nodeShaderResult = renderHelper.nodeShaderGetter(
-      renderContext.emitter,
-    );
-    const { shader: edgeShader, extraParameters: edgeRaycastEnabled } =
-      edgeShaderResult;
-    const { shader: nodeShader, extraParameters: nodeRaycastEnabled } =
-      nodeShaderResult;
-    if (edgeShader === null && nodeShader === null) return;
-
-    const { projectionParameters } = renderContext;
-
-    const visibleSkeletons = this.collectVisibleSkeletons(layer, renderContext);
-
-    if (edgeShader !== null) {
-      edgeShader.bind();
-      renderHelper.beginLayer(
-        gl,
-        edgeShader,
-        edgeRaycastEnabled,
-        renderContext,
-        modelMatrix,
-      );
-      this.enableShaderControls(edgeShader, edgeShaderResult, attachment);
-      renderHelper.setEdgeSizeUniforms(
-        gl,
-        edgeShader,
-        edgeRaycastEnabled,
-        projectionParameters,
-        lineWidth,
-        nodeDiameter,
-      );
-      renderHelper.beginEdges(gl, edgeShader);
-      this.drawPass(
-        renderContext,
-        visibleSkeletons,
-        renderHelper,
-        edgeShader,
-        (skeleton) =>
-          renderHelper.drawEdges(gl, edgeShader, edgeRaycastEnabled, skeleton),
-      );
-      renderHelper.endEdges(gl, edgeShader);
-    }
-
-    if (nodeShader !== null) {
-      nodeShader.bind();
-      renderHelper.beginLayer(
-        gl,
-        nodeShader,
-        nodeRaycastEnabled,
-        renderContext,
-        modelMatrix,
-      );
-      renderHelper.setNodeSizeUniforms(
-        gl,
-        nodeShader,
-        nodeRaycastEnabled,
-        projectionParameters,
-        nodeDiameter,
-      );
-      this.enableShaderControls(nodeShader, nodeShaderResult, attachment);
-      this.drawPass(
-        renderContext,
-        visibleSkeletons,
-        renderHelper,
-        nodeShader,
-        (skeleton) =>
-          renderHelper.drawNodes(gl, nodeShader, nodeRaycastEnabled, skeleton),
-      );
-    }
-
-    renderHelper.endLayer(gl, edgeShaderResult, nodeShaderResult);
-  }
-
-  private enableShaderControls(
-    shader: ShaderProgram,
-    shaderResult: ParameterizedShaderGetterResult<SkeletonShaderParameters>,
-    attachment: VisibleLayerInfo<
-      LayerView,
-      ThreeDimensionalRenderLayerAttachmentState
-    >,
-  ) {
-    const { gl, displayState } = this;
-    const { shaderControlState } = displayState.skeletonRenderingOptions;
-    const { parameters, fallback } = shaderResult;
-    shaderControlState.activeControls.trackShader(
-      { ...shaderResult, parameters: parameters.skeletonShaderBuilderState },
-      attachment,
-    );
-    setControlsInShader(
-      gl,
-      shader,
-      shaderControlState,
-      parameters.skeletonShaderBuilderState.parseResult,
-    );
-    displayState.segmentationColorUserShader.enable(
-      gl,
-      shader,
-      parameters.segmentColorShaderBuilderState,
-      { fallback, binding: attachment },
-      parameters.segmentColorParameters,
+    renderHelper.draw(renderContext, modelMatrix, attachment, () =>
+      this.collectVisibleSkeletons(layer, renderContext),
     );
   }
 
@@ -1121,22 +1137,6 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
       },
     );
     return visibleSkeletons;
-  }
-
-  private drawPass(
-    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
-    visibleSkeletons: readonly VisibleSkeletonToDraw[],
-    renderHelper: RenderHelper,
-    shader: ShaderProgram,
-    drawCallback: (skeleton: SkeletonChunk) => void,
-  ) {
-    const { gl } = this;
-    const { emitPickID } = renderContext;
-    for (const { skeleton, pickIndex, colorObjectId } of visibleSkeletons) {
-      renderHelper.setID(gl, shader, colorObjectId);
-      if (emitPickID) renderHelper.setPickID(gl, shader, pickIndex);
-      drawCallback(skeleton);
-    }
   }
 
   isReady() {
@@ -1216,13 +1216,7 @@ export class PerspectiveViewSkeletonLayer extends PerspectiveViewRenderLayer {
       // No need for a separate pick ID pass.
       return;
     }
-    this.base.draw(
-      renderContext,
-      this,
-      this.renderHelper,
-      this.renderOptions,
-      attachment,
-    );
+    this.base.draw(renderContext, this, this.renderHelper, attachment);
   }
 
   isReady() {
@@ -1262,13 +1256,7 @@ export class SliceViewPanelSkeletonLayer extends SliceViewPanelRenderLayer {
       ThreeDimensionalRenderLayerAttachmentState
     >,
   ) {
-    this.base.draw(
-      renderContext,
-      this,
-      this.renderHelper,
-      this.renderOptions,
-      attachment,
-    );
+    this.base.draw(renderContext, this, this.renderHelper, attachment);
   }
 
   isReady() {
