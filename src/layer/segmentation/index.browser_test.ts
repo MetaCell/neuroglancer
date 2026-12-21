@@ -21,6 +21,7 @@ import { makeLayer } from "#src/layer/index.js";
 import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
+import { RenderLayer } from "#src/renderlayer.js";
 import { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { Viewer } from "#src/viewer.js";
@@ -70,6 +71,40 @@ describe("segmentation layer skeleton node selection", () => {
 
     expect(copiedState.nodeId).toBe(23n);
     expect(copiedState.value).toBe(7n);
+  });
+
+  it("clicking a skeleton node selects the node and its skeleton, not the voxel below it", () => {
+    const layer = makeSegmentationLayer();
+    const skeletonRenderLayer = new RenderLayer();
+    layer.addRenderLayer(skeletonRenderLayer);
+    const state: any = {};
+    layer.initializeSelectionState(state);
+
+    layer.captureSelectionState(state, {
+      active: true,
+      position: new Float32Array(3),
+      pickedRenderLayer: skeletonRenderLayer,
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 9n },
+    } as any);
+
+    expect(state.nodeId).toBe(31n);
+    expect(state.value).toBe(9n);
+  });
+
+  it("a node picked in another layer's skeleton does not change this layer's selection", () => {
+    const layer = makeSegmentationLayer();
+    const state: any = {};
+    layer.initializeSelectionState(state);
+
+    layer.captureSelectionState(state, {
+      active: true,
+      position: new Float32Array(3),
+      pickedRenderLayer: resources.registerDisposer(new RenderLayer()),
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 9n },
+    } as any);
+
+    expect(state.nodeId).toBeUndefined();
+    expect(state.value).toBeUndefined();
   });
 });
 
