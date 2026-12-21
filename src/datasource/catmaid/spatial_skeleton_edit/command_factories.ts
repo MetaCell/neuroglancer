@@ -29,40 +29,24 @@ import {
   requireCatmaidNodeConfidenceCommandOptions,
   requireCatmaidNodeDescriptionCommandOptions,
   requireCatmaidNodeRadiusCommandOptions,
+  requireCatmaidNodeReferenceCommandPayload,
   requireCatmaidNodeTrueEndCommandOptions,
-  requireCatmaidRerootCommandPayload,
-  requireCatmaidSplitCommandPayload,
   type CatmaidSpatialSkeletonCommandPayload,
 } from "#src/datasource/catmaid/spatial_skeleton_edit/command_payloads.js";
-import type {
-  CatmaidSpatialSkeletonAddNodeRequest,
-  CatmaidSpatialSkeletonAddNodeResult,
-  CatmaidSpatialSkeletonConfidenceUpdateRequest,
-  CatmaidSpatialSkeletonDeleteNodeRequest,
-  CatmaidSpatialSkeletonDescriptionUpdateRequest,
-  CatmaidSpatialSkeletonDescriptionUpdateResult,
-  CatmaidSpatialSkeletonInsertNodeRequest,
-  CatmaidSpatialSkeletonInsertNodeResult,
-  CatmaidSpatialSkeletonMergeRequest,
-  CatmaidSpatialSkeletonMergeResult,
-  CatmaidSpatialSkeletonMoveNodeRequest,
-  CatmaidSpatialSkeletonRadiusUpdateRequest,
-  CatmaidSpatialSkeletonRerootRequest,
-  CatmaidSpatialSkeletonSplitRequest,
-  CatmaidSpatialSkeletonSplitResult,
-  CatmaidSpatialSkeletonTrueEndUpdateRequest,
-  CatmaidSpatialSkeletonEditOperations,
-} from "#src/datasource/catmaid/spatial_skeleton_edit/edit_operations.js";
-import type { CatmaidSpatialSkeletonCommandDescriptor } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_planner.js";
 import {
-  CATMAID_PROVISIONAL_NUMERIC_ID_POLICY,
+  resolveCurrentNodeId,
+  resolveCurrentSegmentId,
+} from "#src/datasource/catmaid/spatial_skeleton_edit/edit_plan.js";
+import type { CatmaidSpatialSkeletonEditCommand } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_planner.js";
+import {
+  CATMAID_PROVISIONAL_PHYSICAL_ID_POLICY,
   CatmaidEditPlanner,
 } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_planner.js";
 import {
   CatmaidEditRequests,
-  getCatmaidEditRequestScope,
+  getCatmaidEditPosition,
 } from "#src/datasource/catmaid/spatial_skeleton_edit/edit_requests.js";
-import type { SkeletonNode, SkeletonVector } from "#src/skeleton/api.js";
+import type { SkeletonNode } from "#src/skeleton/api.js";
 import type {
   SpatialSkeletonAction,
   SpatialSkeletonCommandContext,
@@ -75,34 +59,24 @@ import type {
 } from "#src/skeleton/edit_queue/api.js";
 import { SpatialSkeletonActions } from "#src/skeleton/edit_queue/api.js";
 
-/** Resolve the current skeleton/node IDs required by a CATMAID queue input. */
 function getCatmaidQueueInputRequirement(
   context: SpatialSkeletonCommandContext,
-  stableSegmentId: bigint | undefined,
-  stableNodeId: bigint | undefined,
+  segmentId: bigint,
+  nodeId: bigint,
 ): SpatialSkeletonQueueInputRequirement | undefined {
-  const segmentId =
-    stableSegmentId === undefined
-      ? undefined
-      : (context.identities.resolveSegment(
-          context.identities.getOrCreateSegmentHandle(stableSegmentId),
-        ) ?? stableSegmentId);
-  if (segmentId === undefined || segmentId === 0n) {
-    return undefined;
-  }
-  const nodeId =
-    stableNodeId === undefined
-      ? undefined
-      : (context.identities.resolveNode(
-          context.identities.getOrCreateNodeHandle(stableNodeId),
-        ) ?? stableNodeId);
-  return {
+  const currentSegmentId = resolveCurrentSegmentId(
+    context.identities,
     segmentId,
-    nodeId: nodeId === 0n ? undefined : nodeId,
+  );
+  if (currentSegmentId === 0n) return undefined;
+  const currentNodeId = resolveCurrentNodeId(context.identities, nodeId);
+  return {
+    segmentId: currentSegmentId,
+    nodeId: currentNodeId === 0n ? undefined : currentNodeId,
   };
 }
 
-export function getCatmaidQueueInputRequirements(
+function getCatmaidQueueInputRequirements(
   ...requirements: readonly (SpatialSkeletonQueueInputRequirement | undefined)[]
 ): SpatialSkeletonQueueInputRequirements {
   const unique = new Map<string, SpatialSkeletonQueueInputRequirement>();
@@ -114,7 +88,7 @@ export function getCatmaidQueueInputRequirements(
   return Object.freeze({ required: Object.freeze([...unique.values()]) });
 }
 
-export function getCatmaidMergeQueueInputRequirements(
+function getCatmaidMergeQueueInputRequirements(
   required: SpatialSkeletonQueueInputRequirement | undefined,
   mergeTarget: SpatialSkeletonQueueInputRequirement | undefined,
 ): SpatialSkeletonQueueInputRequirements {
@@ -138,11 +112,27 @@ export interface CatmaidSpatialSkeletonEditCommandContext {
   getClient(): CatmaidClient;
 }
 
-function getCatmaidEditPosition(
-  position: SkeletonVector,
-): readonly [number, number, number] {
-  const value = Array.from(position, Number);
-  return Object.freeze([value[0]!, value[1]!, value[2]!] as const);
+const catmaidEditRequestScopes = new Map<string, object>();
+
+function getCatmaidEditRequestScope(client: CatmaidClient) {
+  if (!Number.isSafeInteger(client.projectId)) return client;
+  let normalizedBaseUrl: string;
+  try {
+    const url = new URL(client.baseUrl);
+    url.hash = "";
+    url.search = "";
+    url.pathname = url.pathname.replace(/\/+$/, "");
+    normalizedBaseUrl = url.toString().replace(/\/+$/, "");
+  } catch {
+    normalizedBaseUrl = client.baseUrl.trim().replace(/\/+$/, "");
+  }
+  const key = `${normalizedBaseUrl}/${client.projectId}`;
+  let scope = catmaidEditRequestScopes.get(key);
+  if (scope === undefined) {
+    scope = Object.freeze({ key });
+    catmaidEditRequestScopes.set(key, scope);
+  }
+  return scope;
 }
 
 function cloneNode(node: SkeletonNode) {
@@ -155,17 +145,23 @@ function cloneNode(node: SkeletonNode) {
 function freezePayload(
   payload: CatmaidSpatialSkeletonCommandPayload,
 ): CatmaidSpatialSkeletonCommandPayload {
-  switch (payload.kind) {
+  switch (payload.operation) {
     case "add-node":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         options: Object.freeze({
           ...payload.options,
-          ...(payload.options.childNodeIds === undefined
-            ? {}
-            : {
-                childNodeIds: Object.freeze([...payload.options.childNodeIds]),
-              }),
+          positionInModelSpace: getCatmaidEditPosition(
+            payload.options.positionInModelSpace,
+          ),
+        }),
+      });
+    case "insert-node":
+      return Object.freeze({
+        operation: payload.operation,
+        options: Object.freeze({
+          ...payload.options,
+          childNodeIds: Object.freeze([...payload.options.childNodeIds]),
           positionInModelSpace: getCatmaidEditPosition(
             payload.options.positionInModelSpace,
           ),
@@ -173,7 +169,7 @@ function freezePayload(
       });
     case "move-node":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         options: Object.freeze({
           node: cloneNode(payload.options.node),
           nextPositionInModelSpace: getCatmaidEditPosition(
@@ -183,13 +179,13 @@ function freezePayload(
       });
     case "delete-node":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         node: cloneNode(payload.node),
       });
     case "reroot":
     case "split":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         node: Object.freeze({
           ...payload.node,
           ...(payload.node.position === undefined
@@ -204,7 +200,7 @@ function freezePayload(
     case "radius":
     case "confidence":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         options: Object.freeze({
           ...payload.options,
           node: cloneNode(payload.options.node),
@@ -212,7 +208,7 @@ function freezePayload(
       }) as CatmaidSpatialSkeletonCommandPayload;
     case "merge":
       return Object.freeze({
-        kind: payload.kind,
+        operation: payload.operation,
         options: Object.freeze({
           firstNode: Object.freeze({
             ...payload.options.firstNode,
@@ -243,7 +239,7 @@ function getQueueInputRequirements(
   payload: CatmaidSpatialSkeletonCommandPayload,
   context: SpatialSkeletonCommandContext,
 ): SpatialSkeletonQueueInputRequirements {
-  switch (payload.kind) {
+  switch (payload.operation) {
     case "add-node":
       if (payload.options.parentNodeId === undefined) {
         return getCatmaidQueueInputRequirements();
@@ -254,7 +250,15 @@ function getQueueInputRequirements(
           payload.options.skeletonId,
           payload.options.parentNodeId,
         ),
-        ...(payload.options.childNodeIds ?? []).map((nodeId) =>
+      );
+    case "insert-node":
+      return getCatmaidQueueInputRequirements(
+        getCatmaidQueueInputRequirement(
+          context,
+          payload.options.skeletonId,
+          payload.options.parentNodeId,
+        ),
+        ...payload.options.childNodeIds.map((nodeId) =>
           getCatmaidQueueInputRequirement(
             context,
             payload.options.skeletonId,
@@ -275,13 +279,6 @@ function getQueueInputRequirements(
         ),
       );
     case "delete-node":
-      return getCatmaidQueueInputRequirements(
-        getCatmaidQueueInputRequirement(
-          context,
-          payload.node.segmentId,
-          payload.node.nodeId,
-        ),
-      );
     case "reroot":
     case "split":
       return getCatmaidQueueInputRequirements(
@@ -307,18 +304,18 @@ function getQueueInputRequirements(
   }
 }
 
-function makeCommandDescriptor(
+function makeCommand(
   action: SpatialSkeletonAction,
   label: string,
   payload: CatmaidSpatialSkeletonCommandPayload,
-): CatmaidSpatialSkeletonCommandDescriptor {
-  const retainedPayload = freezePayload(payload);
+): CatmaidSpatialSkeletonEditCommand {
+  const frozenPayload = freezePayload(payload);
   return Object.freeze({
     action,
     label,
-    payload: retainedPayload,
+    payload: frozenPayload,
     getQueueInputRequirements(context: SpatialSkeletonCommandContext) {
-      return getQueueInputRequirements(retainedPayload, context);
+      return getQueueInputRequirements(frozenPayload, context);
     },
   });
 }
@@ -334,38 +331,22 @@ function makeCatmaidCommandFactory<TAction extends SpatialSkeletonAction>(
 }
 
 export class CatmaidSpatialSkeletonEditCommands {
-  private readonly editOperations: CatmaidSpatialSkeletonEditOperations;
+  private editRequestScope: object | undefined;
 
   constructor(
     private readonly context: CatmaidSpatialSkeletonEditCommandContext,
-  ) {
-    let editRequestScope: object | undefined;
-    this.editOperations = Object.freeze<CatmaidSpatialSkeletonEditOperations>({
-      get editRequestScope() {
-        return (editRequestScope ??= getCatmaidEditRequestScope(
-          context.getClient(),
-        ));
-      },
-      commitAddNode: (request) => this.commitAddNode(request),
-      commitInsertNode: (request) => this.commitInsertNode(request),
-      commitMoveNode: (request) => this.commitMoveNode(request),
-      commitDeleteNode: (request) => this.commitDeleteNode(request),
-      commitReroot: (request) => this.commitReroot(request),
-      commitDescription: (request) => this.commitDescription(request),
-      commitTrueEnd: (request) => this.commitTrueEnd(request),
-      commitRadius: (request) => this.commitRadius(request),
-      commitConfidence: (request) => this.commitConfidence(request),
-      commitMerge: (request) => this.commitMerge(request),
-      commitSplit: (request) => this.commitSplit(request),
-    });
-  }
+  ) {}
 
   readonly editPlannerProvider: SpatialSkeletonEditPlannerProvider = {
     createPlanner: ({ identities, provisionalIds }) => {
+      const getClient = () => this.context.getClient();
       const registration: SpatialSkeletonEditPlannerRegistration = {
         planner: new CatmaidEditPlanner(identities, provisionalIds),
-        editRequestAdapter: new CatmaidEditRequests(this.editOperations),
-        provisionalPhysicalIdPolicy: CATMAID_PROVISIONAL_NUMERIC_ID_POLICY,
+        editRequestAdapter: new CatmaidEditRequests(
+          getClient,
+          (this.editRequestScope ??= getCatmaidEditRequestScope(getClient())),
+        ),
+        provisionalPhysicalIdPolicy: CATMAID_PROVISIONAL_PHYSICAL_ID_POLICY,
       };
       return registration;
     },
@@ -374,8 +355,8 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly addNodesCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.addNodes,
     (payload) =>
-      makeCommandDescriptor(SpatialSkeletonActions.addNodes, "Add node", {
-        kind: "add-node",
+      makeCommand(SpatialSkeletonActions.addNodes, "Add node", {
+        operation: "add-node",
         options: requireCatmaidAddNodeCommandOptions(payload),
       }),
   );
@@ -383,8 +364,8 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly insertNodesCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.insertNodes,
     (payload) =>
-      makeCommandDescriptor(SpatialSkeletonActions.insertNodes, "Insert node", {
-        kind: "add-node",
+      makeCommand(SpatialSkeletonActions.insertNodes, "Insert node", {
+        operation: "insert-node",
         options: requireCatmaidInsertNodeCommandOptions(payload),
       }),
   );
@@ -392,8 +373,8 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly moveNodesCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.moveNodes,
     (payload) =>
-      makeCommandDescriptor(SpatialSkeletonActions.moveNodes, "Move node", {
-        kind: "move-node",
+      makeCommand(SpatialSkeletonActions.moveNodes, "Move node", {
+        operation: "move-node",
         options: requireCatmaidMoveNodeCommandOptions(payload),
       }),
   );
@@ -401,8 +382,8 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly deleteNodesCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.deleteNodes,
     (payload) =>
-      makeCommandDescriptor(SpatialSkeletonActions.deleteNodes, "Delete node", {
-        kind: "delete-node",
+      makeCommand(SpatialSkeletonActions.deleteNodes, "Delete node", {
+        operation: "delete-node",
         node: requireCatmaidDeleteNodeCommandPayload(payload),
       }),
   );
@@ -410,20 +391,20 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly rerootCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.reroot,
     (payload) =>
-      makeCommandDescriptor(SpatialSkeletonActions.reroot, "Reroot skeleton", {
-        kind: "reroot",
-        node: requireCatmaidRerootCommandPayload(payload),
+      makeCommand(SpatialSkeletonActions.reroot, "Reroot skeleton", {
+        operation: "reroot",
+        node: requireCatmaidNodeReferenceCommandPayload(payload, "reroot"),
       }),
   );
 
   readonly editNodeDescriptionCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.editNodeDescription,
     (payload) =>
-      makeCommandDescriptor(
+      makeCommand(
         SpatialSkeletonActions.editNodeDescription,
         "Edit node description",
         {
-          kind: "description",
+          operation: "description",
           options: requireCatmaidNodeDescriptionCommandOptions(payload),
         },
       ),
@@ -432,11 +413,11 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly editNodeTrueEndCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.editNodeTrueEnd,
     (payload) =>
-      makeCommandDescriptor(
+      makeCommand(
         SpatialSkeletonActions.editNodeTrueEnd,
         "Edit node true end state",
         {
-          kind: "true-end",
+          operation: "true-end",
           options: requireCatmaidNodeTrueEndCommandOptions(payload),
         },
       ),
@@ -445,24 +426,20 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly editNodeRadiusCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.editNodeRadius,
     (payload) =>
-      makeCommandDescriptor(
-        SpatialSkeletonActions.editNodeRadius,
-        "Edit node radius",
-        {
-          kind: "radius",
-          options: requireCatmaidNodeRadiusCommandOptions(payload),
-        },
-      ),
+      makeCommand(SpatialSkeletonActions.editNodeRadius, "Edit node radius", {
+        operation: "radius",
+        options: requireCatmaidNodeRadiusCommandOptions(payload),
+      }),
   );
 
   readonly editNodeConfidenceCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.editNodeConfidence,
     (payload) =>
-      makeCommandDescriptor(
+      makeCommand(
         SpatialSkeletonActions.editNodeConfidence,
         "Edit node confidence",
         {
-          kind: "confidence",
+          operation: "confidence",
           options: requireCatmaidNodeConfidenceCommandOptions(payload),
         },
       ),
@@ -471,107 +448,18 @@ export class CatmaidSpatialSkeletonEditCommands {
   readonly mergeSkeletonsCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.mergeSkeletons,
     (payload) =>
-      makeCommandDescriptor(
-        SpatialSkeletonActions.mergeSkeletons,
-        "Merge skeletons",
-        {
-          kind: "merge",
-          options: requireCatmaidMergeCommandPayload(payload),
-        },
-      ),
+      makeCommand(SpatialSkeletonActions.mergeSkeletons, "Merge skeletons", {
+        operation: "merge",
+        options: requireCatmaidMergeCommandPayload(payload),
+      }),
   );
 
   readonly splitSkeletonsCommand = makeCatmaidCommandFactory(
     SpatialSkeletonActions.splitSkeletons,
     (payload) =>
-      makeCommandDescriptor(
-        SpatialSkeletonActions.splitSkeletons,
-        "Split skeleton",
-        {
-          kind: "split",
-          node: requireCatmaidSplitCommandPayload(payload),
-        },
-      ),
+      makeCommand(SpatialSkeletonActions.splitSkeletons, "Split skeleton", {
+        operation: "split",
+        node: requireCatmaidNodeReferenceCommandPayload(payload, "split"),
+      }),
   );
-
-  private get client() {
-    return this.context.getClient();
-  }
-
-  private commitAddNode(
-    request: CatmaidSpatialSkeletonAddNodeRequest,
-  ): Promise<CatmaidSpatialSkeletonAddNodeResult> {
-    const [x, y, z] = getCatmaidEditPosition(request.position);
-    return this.client.addNode(x, y, z, request.parentNodeId);
-  }
-
-  private commitInsertNode(
-    request: CatmaidSpatialSkeletonInsertNodeRequest,
-  ): Promise<CatmaidSpatialSkeletonInsertNodeResult> {
-    const [x, y, z] = getCatmaidEditPosition(request.position);
-    return this.client.insertNode(
-      x,
-      y,
-      z,
-      request.parentNodeId,
-      request.childNodeIds,
-    );
-  }
-
-  private commitMoveNode(
-    request: CatmaidSpatialSkeletonMoveNodeRequest,
-  ): Promise<void> {
-    const [x, y, z] = getCatmaidEditPosition(request.position);
-    return this.client.moveNode(request.nodeId, x, y, z);
-  }
-
-  private commitDeleteNode(
-    request: CatmaidSpatialSkeletonDeleteNodeRequest,
-  ): Promise<void> {
-    return this.client.deleteNode(request.nodeId);
-  }
-
-  private commitReroot(
-    request: CatmaidSpatialSkeletonRerootRequest,
-  ): Promise<void> {
-    return this.client.rerootSkeleton(request.nodeId);
-  }
-
-  private commitDescription(
-    request: CatmaidSpatialSkeletonDescriptionUpdateRequest,
-  ): Promise<CatmaidSpatialSkeletonDescriptionUpdateResult> {
-    return this.client.updateDescription(request.nodeId, request.description, {
-      isTrueEnd: request.isTrueEnd,
-    });
-  }
-
-  private commitTrueEnd(
-    request: CatmaidSpatialSkeletonTrueEndUpdateRequest,
-  ): Promise<void> {
-    return this.client.toggleTrueEnd(request.nodeId, request.isTrueEnd);
-  }
-
-  private commitRadius(
-    request: CatmaidSpatialSkeletonRadiusUpdateRequest,
-  ): Promise<void> {
-    return this.client.updateRadius(request.nodeId, request.radius);
-  }
-
-  private commitConfidence(
-    request: CatmaidSpatialSkeletonConfidenceUpdateRequest,
-  ): Promise<void> {
-    return this.client.updateConfidence(request.nodeId, request.confidence);
-  }
-
-  private commitMerge(
-    request: CatmaidSpatialSkeletonMergeRequest,
-  ): Promise<CatmaidSpatialSkeletonMergeResult> {
-    return this.client.mergeSkeletons(request.fromNodeId, request.toNodeId);
-  }
-
-  private commitSplit(
-    request: CatmaidSpatialSkeletonSplitRequest,
-  ): Promise<CatmaidSpatialSkeletonSplitResult> {
-    return this.client.splitSkeleton(request.nodeId);
-  }
 }

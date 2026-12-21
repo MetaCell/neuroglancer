@@ -31,7 +31,6 @@ import type {
   SkeletonVector,
   SkeletonNode,
 } from "#src/skeleton/api.js";
-import { SpatialSkeletonEditConflictError } from "#src/skeleton/edit_queue/api.js";
 import { setSkeletonNodeAttributes } from "#src/skeleton/node_attributes.js";
 import { bigintCompare } from "#src/util/bigint.js";
 import { HttpError } from "#src/util/http_request.js";
@@ -101,7 +100,6 @@ export interface CatmaidToken {
 export const credentialsKey = "CATMAID";
 const CATMAID_NO_MATCHING_NODE_PROVIDER_ERROR =
   "Could not find matching node provider for request";
-const CATMAID_STATE_MATCHING_ERROR_TYPE = "StateMatchingError";
 
 type CatmaidFetchPriority = "high" | "low" | "auto";
 type CatmaidRequestInit = RequestInit & { priority?: CatmaidFetchPriority };
@@ -109,78 +107,42 @@ type CatmaidResponseFormat = "json" | "msgpack";
 type CatmaidRank3Vector = readonly [number, number, number];
 
 export interface CatmaidAddNodeResult {
-  nodeId: bigint;
-  segmentId: bigint;
+  readonly nodeId: bigint;
+  readonly segmentId: bigint;
 }
 
 export type CatmaidInsertNodeResult = CatmaidAddNodeResult;
 
 export interface CatmaidDescriptionUpdateResult {
-  description?: string;
+  readonly description?: string;
 }
 
 export interface CatmaidDescriptionUpdateOptions {
-  isTrueEnd?: boolean;
+  readonly isTrueEnd?: boolean;
 }
 
 export interface CatmaidMergeResult {
-  resultSegmentId: bigint | undefined;
-  deletedSegmentId: bigint | undefined;
-  directionAdjusted: boolean;
+  readonly resultSegmentId: bigint | undefined;
+  readonly deletedSegmentId: bigint | undefined;
+  readonly reversed: boolean;
 }
 
 export interface CatmaidSplitResult {
-  existingSegmentId: bigint | undefined;
-  newSegmentId: bigint | undefined;
+  readonly existingSegmentId: bigint | undefined;
+  readonly newSegmentId: bigint | undefined;
 }
 
-export interface CatmaidSpatialSkeletonEditApi {
-  addNode(
-    x: number,
-    y: number,
-    z: number,
-    parentId?: bigint,
-  ): Promise<CatmaidAddNodeResult>;
-  deleteNode(nodeId: bigint): Promise<void>;
-  moveNode(nodeId: bigint, x: number, y: number, z: number): Promise<void>;
-  splitSkeleton(nodeId: bigint): Promise<CatmaidSplitResult>;
-  mergeSkeletons(
-    fromNodeId: bigint,
-    toNodeId: bigint,
-  ): Promise<CatmaidMergeResult>;
-  toggleTrueEnd(nodeId: bigint, nextIsTrueEnd: boolean): Promise<void>;
-  insertNode(
-    x: number,
-    y: number,
-    z: number,
-    parentId: bigint,
-    childNodeIds: readonly bigint[],
-  ): Promise<CatmaidInsertNodeResult>;
-  rerootSkeleton(nodeId: bigint): Promise<void>;
-  updateDescription(
-    nodeId: bigint,
-    description: string,
-    options?: CatmaidDescriptionUpdateOptions,
-  ): Promise<CatmaidDescriptionUpdateResult>;
-  updateRadius(nodeId: bigint, radius: number): Promise<void>;
-  updateConfidence(nodeId: bigint, confidence: number): Promise<void>;
-}
-
-class CatmaidNotFoundError extends Error {
+export class CatmaidNotFoundError extends Error {
   constructor(detail?: string) {
     super(detail ?? "CATMAID resource not found.");
     this.name = "CatmaidNotFoundError";
   }
 }
 
-export class CatmaidStateValidationError extends SpatialSkeletonEditConflictError {
-  constructor(detail?: string) {
-    super(
-      detail === undefined
-        ? "CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again."
-        : `CATMAID rejected the edit because the inspected skeleton is out of date. Refresh the skeleton and try again. ${detail}`,
-    );
-    this.name = "CatmaidStateValidationError";
+export class CatmaidEditNotSentError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "CatmaidEditNotSentError";
   }
 }
 
@@ -246,18 +208,6 @@ function isCatmaidNotFoundPayload(payload: unknown): boolean {
   return (
     typeof value.detail === "string" && value.detail.includes("doesn't exist")
   );
-}
-
-function isCatmaidStateMatchingErrorPayload(payload: unknown): boolean {
-  if (
-    payload === null ||
-    typeof payload !== "object" ||
-    Array.isArray(payload)
-  ) {
-    return false;
-  }
-  const value = payload as { type?: unknown };
-  return value.type === CATMAID_STATE_MATCHING_ERROR_TYPE;
 }
 
 interface ParsedCatmaidNodeLabel {
@@ -465,32 +415,7 @@ function mapCatmaidConfidenceToPercent(confidence: number | undefined) {
 }
 
 function mapPercentConfidenceToCatmaid(confidence: number) {
-  const normalized = Math.max(
-    CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[0],
-    Math.min(
-      CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[
-        CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES.length - 1
-      ],
-      confidence,
-    ),
-  );
-  let bestIndex = 0;
-  let bestDistance = Math.abs(
-    CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[0] - normalized,
-  );
-  for (let i = 1; i < CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES.length; ++i) {
-    const candidate = CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[i];
-    const distance = Math.abs(candidate - normalized);
-    if (
-      distance < bestDistance ||
-      (distance === bestDistance &&
-        candidate > CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES[bestIndex])
-    ) {
-      bestDistance = distance;
-      bestIndex = i;
-    }
-  }
-  return bestIndex + 1;
+  return Math.round(confidence / 25) + 1;
 }
 
 function getCatmaidProjectSpaceBounds(info: CatmaidStackInfo): BoundingBox {
@@ -568,13 +493,6 @@ export function requireCatmaidPositiveRank3Vector(
   return values;
 }
 
-export function toCatmaidPositionInModelSpace(
-  position: SkeletonVector,
-  label: string,
-) {
-  return new Float32Array(requireCatmaidRank3Vector(position, label));
-}
-
 function requireCatmaidNonNegativeInt(value: unknown, label: string): number {
   const numberValue = Number(value);
   if (!Number.isInteger(numberValue) || numberValue < 0) {
@@ -631,12 +549,14 @@ function appendNodeUpdateRows(
   key: string,
   rows: Array<[bigint, number, number, number]>,
 ) {
-  // CATMAID get_request_list parses nested lists from bracketed keys
-  // (e.g. t[0][0]=id, t[0][1]=x, ...), not from a JSON string.
+  // CATMAID reads nested lists from bracketed keys, not from a JSON string.
   for (let rowIndex = 0; rowIndex < rows.length; ++rowIndex) {
     const row = rows[rowIndex];
-    for (let colIndex = 0; colIndex < row.length; ++colIndex) {
-      body.append(`${key}[${rowIndex}][${colIndex}]`, row[colIndex].toString());
+    for (let columnIndex = 0; columnIndex < row.length; ++columnIndex) {
+      body.append(
+        `${key}[${rowIndex}][${columnIndex}]`,
+        row[columnIndex].toString(),
+      );
     }
   }
 }
@@ -652,8 +572,7 @@ function appendScalarList(
 }
 
 function appendUncheckedCatmaidState(body: URLSearchParams) {
-  // CATMAID requires an explicit state policy. Queue ordering and local cache
-  // revisions do not depend on server edition timestamps.
+  // The queue orders edits, so CATMAID's edition-time check is skipped.
   body.append("state", JSON.stringify({ nocheck: true }));
 }
 
@@ -690,8 +609,7 @@ function requiresNewCatmaidCredentials(
   error: HttpError,
   credentials: CatmaidToken,
 ) {
-  // Anonymous credentials may not have access to private projects. A 401 also
-  // indicates that a personal token must be replaced.
+  // A private project may refuse the anonymous token with a 403.
   return (
     error.status === 401 ||
     (error.status === 403 && credentials.kind === "anonymous")
@@ -717,8 +635,7 @@ function fetchWithCatmaidCredentials(
 
 const CATMAID_MAX_CREDENTIALS_ATTEMPTS = 3;
 
-// fetchOk retries a 504, and CATMAID may have applied the write before the
-// gateway timed out. A rejected token is safe to retry: the write was refused.
+// Not fetchOk, which retries a 504 that may follow an applied write.
 async function sendOnceWithCatmaidCredentials(
   credentialsProvider: CredentialsProvider<CatmaidToken>,
   input: string,
@@ -726,9 +643,16 @@ async function sendOnceWithCatmaidCredentials(
 ): Promise<Response> {
   let credentials: CredentialsWithGeneration<CatmaidToken> | undefined;
   for (let credentialsAttempt = 1; ; ++credentialsAttempt) {
-    credentials = await credentialsProvider.get(credentials, {
-      signal: init.signal ?? undefined,
-    });
+    try {
+      credentials = await credentialsProvider.get(credentials, {
+        signal: init.signal ?? undefined,
+      });
+    } catch (error) {
+      throw new CatmaidEditNotSentError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
     let response: Response;
     try {
       response = await fetch(
@@ -740,6 +664,7 @@ async function sendOnceWithCatmaidCredentials(
     }
     if (response.ok) return response;
     const error = HttpError.fromResponse(response);
+    // A refused token saved nothing, so the write is safe to send again.
     if (
       credentialsAttempt === CATMAID_MAX_CREDENTIALS_ATTEMPTS ||
       !requiresNewCatmaidCredentials(error, credentials.credentials)
@@ -776,7 +701,7 @@ function parseOptionalCatmaidId(value: unknown): bigint | undefined {
     : parseCatmaidId(value);
 }
 
-export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
+export class CatmaidClient {
   private readonly msgpackUnpackr = new Unpackr({
     mapsAsObjects: false,
     int64AsType: "bigint",
@@ -799,9 +724,6 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
       // An unreadable body keeps the original HTTP error.
       return error;
     }
-    if (isCatmaidStateMatchingErrorPayload(payload)) {
-      return new CatmaidStateValidationError(getCatmaidErrorMessage(payload));
-    }
     if (error.status === 404 && isCatmaidNotFoundPayload(payload)) {
       return new CatmaidNotFoundError(getCatmaidErrorMessage(payload));
     }
@@ -817,12 +739,6 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
     init: CatmaidRequestInit = {},
     format: CatmaidResponseFormat = "json",
   ): Promise<any> {
-    const headers = new Headers(init.headers);
-    // CATMAID API often expects form-encoded data for POST
-    if (init.method === "POST" && init.body instanceof URLSearchParams) {
-      headers.append("Content-Type", "application/x-www-form-urlencoded");
-    }
-
     const send =
       init.method === "POST"
         ? sendOnceWithCatmaidCredentials
@@ -832,7 +748,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
       response = await send(
         this.credentialsProvider,
         `${this.baseUrl}/${this.projectId}/${endpoint}`,
-        { ...init, headers },
+        init,
       );
     } catch (error) {
       throw await this.normalizeFetchError(error);
@@ -1138,13 +1054,13 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
     });
     appendUncheckedCatmaidState(body);
 
-    const res = await this.fetchProjectEndpoint(`treenode/create`, {
+    const response = await this.fetchProjectEndpoint(`treenode/create`, {
       method: "POST",
       body: body,
     });
     return {
-      nodeId: parseCatmaidId(res?.treenode_id),
-      segmentId: parseCatmaidId(res?.skeleton_id),
+      nodeId: parseCatmaidId(response?.treenode_id),
+      segmentId: parseCatmaidId(response?.skeleton_id),
     };
   }
 
@@ -1157,7 +1073,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
   ): Promise<CatmaidInsertNodeResult> {
     const normalizedChildIds = [...new Set(childNodeIds)].sort(bigintCompare);
     if (normalizedChildIds.length === 0) {
-      throw new Error(
+      throw new CatmaidEditNotSentError(
         "CATMAID insert-node requires at least one child node to reattach.",
       );
     }
@@ -1199,7 +1115,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
       const trimmed = label.trim();
       if (trimmed.length === 0) continue;
       if (trimmed.includes(",")) {
-        throw new Error(
+        throw new CatmaidEditNotSentError(
           "Node labels containing commas are not supported by the CATMAID label update endpoint.",
         );
       }
@@ -1310,7 +1226,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
 
   async updateRadius(nodeId: bigint, radius: number): Promise<void> {
     if (!Number.isFinite(radius)) {
-      throw new Error("Radius must be a finite number.");
+      throw new CatmaidEditNotSentError("Radius must be a finite number.");
     }
     const body = new URLSearchParams({
       radius: radius.toString(),
@@ -1324,7 +1240,9 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
 
   async updateConfidence(nodeId: bigint, confidence: number): Promise<void> {
     if (!Number.isFinite(confidence) || confidence < 0 || confidence > 100) {
-      throw new Error("Confidence must be between 0 and 100.");
+      throw new CatmaidEditNotSentError(
+        "Confidence must be between 0 and 100.",
+      );
     }
     const body = new URLSearchParams({
       new_confidence: mapPercentConfidenceToCatmaid(confidence).toString(),
@@ -1352,7 +1270,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
     return {
       resultSegmentId: parseOptionalCatmaidId(response?.result_skeleton_id),
       deletedSegmentId: parseOptionalCatmaidId(response?.deleted_skeleton_id),
-      directionAdjusted: Boolean(response?.stable_annotation_swap),
+      reversed: Boolean(response?.stable_annotation_swap),
     };
   }
 

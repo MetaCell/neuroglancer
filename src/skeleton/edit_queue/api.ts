@@ -57,7 +57,6 @@ export type {
   SpatialSkeletonEditDelta,
   SpatialSkeletonEditNodeAttributes,
 } from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
-export { getSkeletonNodeChanges } from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
 export type {
   SpatialSkeletonAction,
   SpatialSkeletonCommandContext,
@@ -79,6 +78,7 @@ export type {
 } from "#src/skeleton/edit_queue/logical_id_map.js";
 export {
   getSpatialSkeletonLogicalResourceKey,
+  SpatialSkeletonLogicalIdMap,
   spatialSkeletonLogicalNode,
   spatialSkeletonLogicalSegment,
 } from "#src/skeleton/edit_queue/logical_id_map.js";

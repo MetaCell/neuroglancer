@@ -22,93 +22,103 @@
 import type { SkeletonNode, SkeletonVector } from "#src/skeleton/api.js";
 
 export interface CatmaidSpatialSkeletonAddNodeCommandOptions {
-  skeletonId: bigint;
-  parentNodeId: bigint | undefined;
-  positionInModelSpace: SkeletonVector;
-  childNodeIds?: readonly bigint[];
+  readonly skeletonId: bigint;
+  readonly parentNodeId: bigint | undefined;
+  readonly positionInModelSpace: SkeletonVector;
+}
+
+export interface CatmaidSpatialSkeletonInsertNodeCommandOptions {
+  readonly skeletonId: bigint;
+  readonly parentNodeId: bigint;
+  readonly positionInModelSpace: SkeletonVector;
+  readonly childNodeIds: readonly bigint[];
 }
 
 export interface CatmaidSpatialSkeletonMoveNodeCommandOptions {
-  node: SkeletonNode;
-  nextPositionInModelSpace: SkeletonVector;
+  readonly node: SkeletonNode;
+  readonly nextPositionInModelSpace: SkeletonVector;
 }
 
 export interface CatmaidSpatialSkeletonNodeDescriptionCommandOptions {
-  node: SkeletonNode;
-  nextDescription?: string;
+  readonly node: SkeletonNode;
+  readonly nextDescription?: string;
 }
 
 export interface CatmaidSpatialSkeletonNodeTrueEndCommandOptions {
-  node: SkeletonNode;
-  nextIsTrueEnd: boolean;
+  readonly node: SkeletonNode;
+  readonly nextIsTrueEnd: boolean;
 }
 
 export interface CatmaidSpatialSkeletonNodeRadiusCommandOptions {
-  node: SkeletonNode;
-  nextRadius: number;
+  readonly node: SkeletonNode;
+  readonly nextRadius: number;
 }
 
 export interface CatmaidSpatialSkeletonNodeConfidenceCommandOptions {
-  node: SkeletonNode;
-  nextConfidence: number;
+  readonly node: SkeletonNode;
+  readonly nextConfidence: number;
 }
 
+export type CatmaidSpatialSkeletonNodeReference = Pick<
+  SkeletonNode,
+  "nodeId" | "segmentId" | "parentNodeId"
+> &
+  Partial<Pick<SkeletonNode, "position">>;
+
 export interface CatmaidSpatialSkeletonMergeEndpoint {
-  nodeId: bigint;
-  segmentId: bigint;
-  position?: SkeletonVector;
+  readonly nodeId: bigint;
+  readonly segmentId: bigint;
+  readonly position?: SkeletonVector;
 }
 
 export interface CatmaidSpatialSkeletonMergeCommandPayload {
-  firstNode: CatmaidSpatialSkeletonMergeEndpoint;
-  secondNode: CatmaidSpatialSkeletonMergeEndpoint;
+  readonly firstNode: CatmaidSpatialSkeletonMergeEndpoint;
+  readonly secondNode: CatmaidSpatialSkeletonMergeEndpoint;
 }
 
-/** Payloads accepted by CATMAID skeleton command factories and plans. */
 export type CatmaidSpatialSkeletonCommandPayload =
   | {
-      readonly kind: "add-node";
+      readonly operation: "add-node";
       readonly options: CatmaidSpatialSkeletonAddNodeCommandOptions;
     }
   | {
-      readonly kind: "move-node";
+      readonly operation: "insert-node";
+      readonly options: CatmaidSpatialSkeletonInsertNodeCommandOptions;
+    }
+  | {
+      readonly operation: "move-node";
       readonly options: CatmaidSpatialSkeletonMoveNodeCommandOptions;
     }
   | {
-      readonly kind: "delete-node";
+      readonly operation: "delete-node";
       readonly node: SkeletonNode;
     }
   | {
-      readonly kind: "reroot";
-      readonly node: Pick<
-        SkeletonNode,
-        "nodeId" | "segmentId" | "parentNodeId"
-      > &
-        Partial<Pick<SkeletonNode, "position">>;
+      readonly operation: "reroot";
+      readonly node: CatmaidSpatialSkeletonNodeReference;
     }
   | {
-      readonly kind: "description";
+      readonly operation: "split";
+      readonly node: CatmaidSpatialSkeletonNodeReference;
+    }
+  | {
+      readonly operation: "description";
       readonly options: CatmaidSpatialSkeletonNodeDescriptionCommandOptions;
     }
   | {
-      readonly kind: "true-end";
+      readonly operation: "true-end";
       readonly options: CatmaidSpatialSkeletonNodeTrueEndCommandOptions;
     }
   | {
-      readonly kind: "radius";
+      readonly operation: "radius";
       readonly options: CatmaidSpatialSkeletonNodeRadiusCommandOptions;
     }
   | {
-      readonly kind: "confidence";
+      readonly operation: "confidence";
       readonly options: CatmaidSpatialSkeletonNodeConfidenceCommandOptions;
     }
   | {
-      readonly kind: "split";
-      readonly node: Pick<SkeletonNode, "nodeId" | "segmentId"> &
-        Partial<Pick<SkeletonNode, "parentNodeId" | "position">>;
-    }
-  | {
-      readonly kind: "merge";
+      readonly operation: "merge";
       readonly options: CatmaidSpatialSkeletonMergeCommandPayload;
     };
 
@@ -125,8 +135,7 @@ function isOptionalId(value: bigint | undefined) {
 }
 
 function isSkeletonVector(value: object | undefined): value is SkeletonVector {
-  // Coordinate contents are consumed by the generic reducer or CATMAID
-  // transport. Admission only requires the user-facing value to be present.
+  // Coordinates are checked where they are used, not here.
   return value !== undefined;
 }
 
@@ -201,8 +210,12 @@ export function requireCatmaidAddNodeCommandOptions(payload: object) {
   );
 }
 
-export function requireCatmaidInsertNodeCommandOptions(payload: object) {
-  const options = requireCatmaidAddNodeCommandOptions(payload);
+export function requireCatmaidInsertNodeCommandOptions(
+  payload: object,
+): CatmaidSpatialSkeletonInsertNodeCommandOptions {
+  const options = requireCatmaidAddNodeCommandOptions(
+    payload,
+  ) as Partial<CatmaidSpatialSkeletonInsertNodeCommandOptions>;
   if (
     options.parentNodeId === undefined ||
     !Array.isArray(options.childNodeIds) ||
@@ -212,7 +225,7 @@ export function requireCatmaidInsertNodeCommandOptions(payload: object) {
   ) {
     throw new Error("CATMAID insert-node command received an invalid payload.");
   }
-  return options;
+  return options as CatmaidSpatialSkeletonInsertNodeCommandOptions;
 }
 
 export function requireCatmaidMoveNodeCommandOptions(payload: object) {
@@ -317,41 +330,14 @@ export function requireCatmaidNodeConfidenceCommandOptions(payload: object) {
   );
 }
 
-export function requireCatmaidRerootCommandPayload(payload: object) {
+export function requireCatmaidNodeReferenceCommandPayload(
+  payload: object,
+  label: "reroot" | "split",
+) {
   return requireCatmaidCommandPayload(
     payload,
-    "reroot",
-    (
-      candidate,
-    ): candidate is Pick<
-      SkeletonNode,
-      "nodeId" | "segmentId" | "parentNodeId"
-    > &
-      Partial<Pick<SkeletonNode, "position">> => {
-      const node = candidate as {
-        nodeId?: bigint;
-        segmentId?: bigint;
-        parentNodeId?: bigint;
-        position?: object;
-      };
-      return (
-        isId(node.nodeId) &&
-        isId(node.segmentId) &&
-        isOptionalId(node.parentNodeId) &&
-        (node.position === undefined || isSkeletonVector(node.position))
-      );
-    },
-  );
-}
-
-export function requireCatmaidSplitCommandPayload(payload: object) {
-  return requireCatmaidCommandPayload(
-    payload,
-    "split",
-    (
-      candidate,
-    ): candidate is Pick<SkeletonNode, "nodeId" | "segmentId"> &
-      Partial<Pick<SkeletonNode, "parentNodeId" | "position">> => {
+    label,
+    (candidate): candidate is CatmaidSpatialSkeletonNodeReference => {
       const node = candidate as {
         nodeId?: bigint;
         segmentId?: bigint;
