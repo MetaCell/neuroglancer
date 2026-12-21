@@ -15,8 +15,9 @@
  */
 
 /**
- * @file Defines the edit errors for a conflict, a required inspection and a
- * full queue. It also runs on the chunk worker, so imports no main-thread code.
+ * @file Defines the edit errors for a conflict, a required inspection, a full
+ * queue and a preview that cannot be shown. It also runs on the chunk worker,
+ * so imports no main-thread code.
  */
 
 import type { SpatialSkeletonQueueInputRequirement } from "#src/skeleton/edit_queue/queue_input.js";
@@ -72,5 +73,12 @@ export class SpatialSkeletonEditQueueCapacityError extends Error {
       `Optimistic edit queue has reached its ${limit}-edit safety limit. Wait for the skeleton source to confirm some edits.`,
     );
     this.name = "SpatialSkeletonEditQueueCapacityError";
+  }
+}
+
+export class SpatialSkeletonEditPreviewError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SpatialSkeletonEditPreviewError";
   }
 }
