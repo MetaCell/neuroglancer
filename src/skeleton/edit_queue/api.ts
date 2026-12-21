@@ -176,8 +176,6 @@ export interface SpatialSkeletonPreviewIntentDelta {
   readonly uiHints?: SpatialSkeletonPreviewUiHints;
   /** Applied after the preview is rejected or canceled and later intents are replayed. */
   readonly rollbackUiHints?: SpatialSkeletonPreviewUiHints;
-  /** Defaults to the engine intent id. */
-  readonly pendingEditIntentId?: number;
 }
 
 export interface SpatialSkeletonAuthoritativeReconciliation {
