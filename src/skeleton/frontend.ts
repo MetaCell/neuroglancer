@@ -44,8 +44,14 @@ import {
   registerRedrawWhenSegmentationDisplayState3DChanged,
   SegmentationLayerSharedObject,
 } from "#src/segmentation_display_state/frontend.js";
+import { type SkeletonEdge, type SkeletonNode } from "#src/skeleton/api.js";
 import type { VertexAttributeInfo } from "#src/skeleton/base.js";
 import { SKELETON_LAYER_RPC_ID } from "#src/skeleton/base.js";
+import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import {
+  getSkeletonChunkNodes,
+  type SkeletonChunkNodes,
+} from "#src/skeleton/topology.js";
 import type { SliceViewPanel } from "#src/sliceview/panel.js";
 import type { SliceViewPanelRenderContext } from "#src/sliceview/renderlayer.js";
 import { SliceViewPanelRenderLayer } from "#src/sliceview/renderlayer.js";
@@ -860,10 +866,14 @@ export interface SkeletonLayerDisplayState extends SegmentationDisplayState3D {
   skeletonRenderingOptions: SkeletonRenderingOptions;
 }
 
-export class SkeletonLayer extends RefCounted {
+export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
   layerChunkProgressInfo = new LayerChunkProgressInfo();
   redrawNeeded = new NullarySignal();
   private sharedObject: SegmentationLayerSharedObject;
+  private readonly chunkNodes = new WeakMap<
+    SkeletonChunk,
+    SkeletonChunkNodes
+  >();
   vertexAttributes: VertexAttributeRenderInfo[];
 
   get visibility() {
@@ -921,6 +931,35 @@ export class SkeletonLayer extends RefCounted {
   get gl() {
     return this.chunkManager.chunkQueueManager.gl;
   }
+
+  readonly hasPickableNodes = false;
+
+  get nodesChanged() {
+    return this.source.chunksChanged;
+  }
+
+  private getSegmentChunkNodes(
+    segmentId: bigint,
+  ): SkeletonChunkNodes | undefined {
+    const chunk = this.source.chunks.get(getObjectKey(segmentId));
+    if (chunk === undefined) return undefined;
+    let chunkNodes = this.chunkNodes.get(chunk);
+    if (chunkNodes === undefined) {
+      chunkNodes = getSkeletonChunkNodes(segmentId, chunk);
+      this.chunkNodes.set(chunk, chunkNodes);
+    }
+    return chunkNodes;
+  }
+
+  getSegmentNodes(segmentId: bigint): readonly SkeletonNode[] | undefined {
+    return this.getSegmentChunkNodes(segmentId)?.nodes;
+  }
+
+  getSegmentLoopEdges(segmentId: bigint): readonly SkeletonEdge[] | undefined {
+    return this.getSegmentChunkNodes(segmentId)?.loopEdges;
+  }
+
+  readonly parentsInferred = true;
 
   draw(
     renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
@@ -1355,8 +1394,20 @@ export class SkeletonSource extends ChunkSource {
   }
 
   declare chunks: Map<string, SkeletonChunk>;
+  readonly chunksChanged = new NullarySignal();
+
   getChunk(x: any) {
     return new SkeletonChunk(this, x);
+  }
+
+  addChunk(key: string, chunk: SkeletonChunk) {
+    super.addChunk(key, chunk);
+    this.chunksChanged.dispatch();
+  }
+
+  deleteChunk(key: string) {
+    super.deleteChunk(key);
+    this.chunksChanged.dispatch();
   }
 
   get vertexAttributes(): Map<string, VertexAttributeInfo> {

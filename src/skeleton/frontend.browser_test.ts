@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { ChunkState } from "#src/chunk_manager/base.js";
 import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
 import {
   PerspectiveViewSkeletonLayer,
-  type SkeletonLayer,
+  SkeletonLayer,
+  SkeletonSource,
   SliceViewPanelSkeletonLayer,
 } from "#src/skeleton/frontend.js";
 import { DataType } from "#src/util/data_type.js";
@@ -27,6 +29,56 @@ import {
   setOneDimensionalTextureData,
   TextureFormat,
 } from "#src/webgl/texture_access.js";
+
+function makePackedSkeletonChunk(
+  positions: readonly (readonly number[])[],
+  edges: readonly (readonly [number, number])[],
+) {
+  return {
+    numVertices: positions.length,
+    vertexAttributes: new Uint8Array(new Float32Array(positions.flat()).buffer),
+    vertexAttributeOffsets: new Uint32Array([0]),
+    indices: new Uint32Array(edges.flat()),
+  };
+}
+
+function makeSkeletonLayer() {
+  const source = Object.assign(Object.create(SkeletonSource.prototype), {
+    chunks: new Map(),
+    chunksChanged: new NullarySignal(),
+  });
+  const layer = Object.assign(Object.create(SkeletonLayer.prototype), {
+    source,
+    chunkNodes: new WeakMap(),
+  });
+  return { source, layer };
+}
+
+describe("precomputed skeleton layer", () => {
+  it("tells listeners when a segment's skeleton enters or leaves memory", () => {
+    const { source, layer } = makeSkeletonLayer();
+    const listener = vi.fn();
+    layer.nodesChanged.add(listener);
+    const chunk = {
+      ...makePackedSkeletonChunk(
+        [
+          [0, 0, 0],
+          [10, 0, 0],
+        ],
+        [[0, 1]],
+      ),
+      state: ChunkState.SYSTEM_MEMORY,
+    };
+
+    source.addChunk("5", chunk);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(layer.getSegmentNodes(5n)).toHaveLength(2);
+
+    source.deleteChunk("5");
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(layer.getSegmentNodes(5n)).toBeUndefined();
+  });
+});
 
 function emitColor(builder: ShaderBuilder) {
   builder.addOutputBuffer("vec4", "outColor", 0);
