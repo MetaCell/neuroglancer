@@ -14,11 +14,22 @@
  * limitations under the License.
  */
 
+.neuroglancer-linked-layer-widget-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.neuroglancer-linked-layer-widget-label {
+  color: #999ca0;
+}
+
 .neuroglancer-linked-layer-widget-layer {
   display: flex;
   flex-direction: row;
 }
 
 .neuroglancer-linked-layer-widget-layer:hover {
-  background-color: #333;
+  background-color: #292929;
 }

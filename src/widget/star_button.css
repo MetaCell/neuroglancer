@@ -14,12 +14,8 @@
  * limitations under the License.
  */
 
-.neuroglancer-star-icon > svg {
-  stroke: white;
-}
-
 .neuroglancer-star-icon.neuroglancer-starred > svg {
-  fill: white;
+  fill: currentColor;
 }
 
 .neuroglancer-star-icon.neuroglancer-indeterminate > svg {

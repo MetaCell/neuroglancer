@@ -14,20 +14,6 @@
  * limitations under the License.
  */
 
-/* Color variables for the screenshot */
-.neuroglancer-screenshot-overlay {
-  --gray300: #555;
-  --gray600: #fff;
-  --gray500: #292929;
-  --gray50: #333;
-  --gray800: #eee;
-  --gray700: rgba(255, 255, 255, 0.6);
-  --gray400: rgba(255, 255, 255, 0.4);
-  --gray200: rgba(255, 255, 255, 0.8);
-  --primary500: #70b7ff;
-  --primary700: #8fc7ff;
-}
-
 /* General headings, labels, and top-level containers */
 .neuroglancer-screenshot-overlay :is(div, table, tr, td, th) {
   box-sizing: border-box;
@@ -41,7 +27,6 @@
   transform: none;
   left: auto;
   top: auto;
-  font-family: sans-serif;
 }
 
 .neuroglancer-screenshot-body {
@@ -54,9 +39,9 @@
 }
 
 .neuroglancer-screenshot-title {
-  font-size: 0.938rem;
-  font-weight: 590;
-  color: var(--gray600);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #ffffff;
   margin: 0;
 }
 
@@ -67,14 +52,9 @@
 }
 
 .neuroglancer-screenshot-label {
-  font-size: 0.813rem;
-  color: var(--gray200);
-  font-weight: 590;
-}
-
-/* Div at the top which contains the close */
-.neuroglancer-screenshot-header {
-  padding: 1.5rem 1rem;
+  font-size: 0.875rem;
+  color: #ffffff;
+  font-weight: 500;
 }
 
 /* Filename input menu */
@@ -83,7 +63,7 @@
 }
 
 .neuroglancer-screenshot-name-label {
-  color: var(--gray800);
+  color: #ffffff;
   font-style: normal;
   display: block;
   margin: 0.75rem 0 0.375rem;
@@ -91,30 +71,30 @@
 
 .neuroglancer-screenshot-name-input {
   width: 100%;
-  margin-right: 10px;
-  border-radius: 8px;
-  border: 1px solid var(--gray300);
-  background: #222;
-  font-size: 0.813rem;
+  height: 2.25rem;
+  border-radius: 2px;
+  border: 1px solid #383838;
+  background: #292929;
+  font-size: 0.875rem;
   font-style: normal;
-  padding: 8px 12px;
-  align-items: center;
-  gap: 8px;
+  padding: 0 0.75rem;
   font-weight: 400;
-  color: var(--gray700);
-  box-shadow: 0px 1px 2px 0px rgba(16, 24, 40, 0.05);
-  line-height: 20px;
+  color: white;
   box-sizing: border-box;
   outline: 0;
 }
 
+.neuroglancer-screenshot-name-input:focus {
+  border-color: #1652f0;
+}
+
 .neuroglancer-screenshot-name-input:disabled {
-  background: var(--gray500);
-  color: var(--gray400);
+  background: #242424;
+  color: #4f5254;
 }
 
 .neuroglancer-screenshot-name-input::placeholder {
-  color: var(--gray700);
+  color: #999ca0;
 }
 
 /* Scale selection menu */
@@ -142,8 +122,8 @@
 }
 
 .neuroglancer-screenshot-scale-radio-label {
-  color: var(--gray700);
-  font-size: 0.75rem;
+  color: #999ca0;
+  font-size: 0.875rem;
 }
 
 .neuroglancer-screenshot-scale-radio-input {
@@ -153,7 +133,7 @@
 }
 
 .neuroglancer-screenshot-warning {
-  color: #ff6b6b;
+  color: #db4e4e;
   width: auto;
   font-size: 0.75rem;
   margin: 0.12rem 0 0 -1.25rem;
@@ -172,13 +152,7 @@
   justify-content: flex-end;
   align-items: center;
   gap: 0.5rem;
-}
-
-/* Take screenshot and close buttons */
-.neuroglancer-screenshot-button {
-  cursor: pointer;
-  margin: 2px 0px;
-  padding: 0;
+  font-weight: 400;
 }
 
 /* Screenshot resolution table - voxel resolution, panel resolution */
@@ -190,10 +164,10 @@
 
 .neuroglancer-screenshot-resolution-size-label {
   text-align: left;
-  color: var(--gray200);
+  color: #ffffff;
   font-size: 0.813rem;
   font-style: normal;
-  font-weight: 590;
+  font-weight: 500;
   width: 33.33%;
   padding: 0;
   margin: 0 0;
@@ -201,16 +175,16 @@
 
 .neuroglancer-screenshot-resolution-size-value {
   font-size: 0.813rem;
-  color: var(--gray700);
+  color: #999ca0;
   width: 33.33%;
   padding: 0.25rem;
   font-weight: 400;
 }
 
 .neuroglancer-screenshot-resolution-preview-container {
-  border-top: 1px solid var(--gray300);
-  border-bottom: 1px solid var(--gray300);
-  background: var(--gray500);
+  border-top: 1px solid #2b2b2b;
+  border-bottom: 1px solid #2b2b2b;
+  background: #141414;
   width: 100%;
   padding: 1rem 1rem 0.5rem 1rem;
 }
@@ -220,7 +194,7 @@
   border-collapse: separate;
   border-spacing: 0;
   padding: 4px 2px 2px 2px;
-  background-color: var(--gray50);
+  background-color: #0b0b0b;
   margin-bottom: 0.75rem;
   border-radius: 0.35rem;
   border: 0;
@@ -230,18 +204,18 @@
   font-size: 0.813rem;
   width: 33.33%;
   text-align: left;
-  color: var(--gray200);
+  color: #ffffff;
   font-style: normal;
-  font-weight: 590;
-  background: var(--gray50);
+  font-weight: 500;
+  background: #0b0b0b;
   padding: 0.25rem 0.375rem;
 }
 
 .neuroglancer-screenshot-resolution-table td {
   font-size: 0.813rem;
   width: 33.33%;
-  color: var(--gray700);
-  background: #222;
+  color: #999ca0;
+  background: #1f1f1f;
   padding: 0.375rem;
   line-height: 1.25rem;
 }
@@ -261,15 +235,15 @@
 }
 
 .neuroglancer-screenshot-copy-icon:hover svg {
-  stroke: var(--gray600);
+  stroke: #ffffff;
 }
 
 .neuroglancer-screenshot-copy-icon:hover {
-  background-color: var(--gray300);
+  background-color: #2b2b2b;
 }
 
 .neuroglancer-screenshot-dimension {
-  color: var(--gray600);
+  color: #c1915d;
 }
 
 /* Screenshot statistics table - shows GPU memory etc. */
@@ -292,33 +266,33 @@
 }
 
 .neuroglancer-screenshot-statistics-table-data-key {
-  color: var(--gray200);
-  font-weight: 590;
+  color: #ffffff;
+  font-weight: 500;
 }
 
 .neuroglancer-screenshot-statistics-table-data-value {
-  color: var(--gray700);
+  color: #999ca0;
   font-weight: 400;
 }
 
 .neuroglancer-statistics-table-description-header {
   font-size: 0.813rem;
-  color: var(--gray700);
+  color: #999ca0;
   line-height: 1.25rem;
   font-weight: 400;
 }
 
 .neuroglancer-statistics-table-description-link {
-  font-weight: 590;
+  font-weight: 500;
   cursor: pointer;
-  color: var(--primary500);
+  color: #5d89ff;
   margin-left: 0.1rem;
 }
 
 /* Icons in the dialog */
 .neuroglancer-screenshot-tooltip svg,
 .neuroglancer-screenshot-copy-icon svg {
-  stroke: var(--gray400);
+  stroke: #999ca0;
   width: 1rem;
   height: 1rem;
 }
@@ -336,7 +310,7 @@
 }
 
 .neuroglancer-screenshot-tooltip:hover svg {
-  stroke: var(--gray600);
+  stroke: #ffffff;
 }
 
 /* Footer with progress and buttons */
@@ -349,28 +323,12 @@
 .neuroglancer-screenshot-progress-text {
   margin: 0;
   flex: 1;
-  font-weight: 590;
+  font-weight: 500;
   padding: 0;
   font-size: 0.813rem;
   align-self: center;
-  color: var(--primary700);
+  color: #5d89ff;
   cursor: wait;
-}
-
-.neuroglancer-screenshot-footer-button {
-  border-radius: 0.5rem;
-  border: 1px solid var(--gray300);
-  background: #222;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.813rem;
-  font-weight: 590;
-  color: var(--gray800);
-  margin: 0 0 0 0.25rem;
-  cursor: pointer;
-}
-
-.neuroglancer-screenshot-footer-button:hover {
-  color: var(--gray600);
 }
 
 .neuroglancer-screenshot-footer-button:disabled {

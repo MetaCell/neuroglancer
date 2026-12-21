@@ -129,7 +129,7 @@ float cdf2 = cumSumEnd / total;
 emitLine(getVertex(cdf1, lineNumber), getVertex(cdf2, lineNumber + 1), 1.0);
 `);
   builder.setFragmentMain(`
-out_color = vec4(0.0, 1.0, 1.0, getLineAlpha());
+out_color = vec4(0.365, 0.537, 1.0, getLineAlpha());
 `);
   return builder.build();
 }
@@ -923,9 +923,7 @@ export class InvlerpWidget extends Tab {
       updateInputBoundValue(boundElements.window.inputs[i], bounds.window[i]);
     }
     const reversed = dataTypeCompare(bounds.range[0], bounds.range[1]) > 0;
-    boundElements.range.container.style.flexDirection = !reversed
-      ? "row"
-      : "row-reverse";
+    boundElements.range.container.dataset.reversed = String(reversed);
     const clampedRange = getClampedInterval(bounds.window, bounds.range);
     const spacers = boundElements.range.spacers!;
     const effectiveFraction = getIntervalBoundsEffectiveFraction(

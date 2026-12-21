@@ -205,22 +205,17 @@ class LayerSidePanel extends SidePanel {
       },
       changed: layer.manager.root.layerManager.layersChanged,
     };
-    titleBar.appendChild(
-      this.registerDisposer(
-        new CheckboxIcon(pinWatchable, {
-          // Note: \ufe0e forces text display, as otherwise the pin icon
-          // may as an emoji with color.
-          text: "📌\ufe0e",
-          enableTitle: "Pin panel to this layer",
-          disableTitle: "Unpin panel to this layer",
-        }),
-      ).element,
-    );
-    this.registerDisposer(
-      observeWatchable((pinned) => {
-        element.dataset.neuroglancerLayerPanelPinned = pinned.toString();
-      }, pinWatchable),
-    );
+    const pinIcon = this.registerDisposer(
+      new CheckboxIcon(pinWatchable, {
+        // Note: \ufe0e forces text display, as otherwise the pin icon
+        // may as an emoji with color.
+        text: "📌\ufe0e",
+        enableTitle: "Pin panel to this layer",
+        disableTitle: "Unpin panel to this layer",
+      }),
+    ).element;
+    pinIcon.classList.add("neuroglancer-pin-icon");
+    titleBar.appendChild(pinIcon);
     titleBar.appendChild(
       makeDeleteButton({
         title: "Delete layer",

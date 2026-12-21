@@ -16,7 +16,7 @@
 
 .neuroglancer-single-mesh-dropdown .neuroglancer-single-mesh-attribute-widget {
   max-height: 6em;
-  margin-bottom: 8px;
+  margin-bottom: 0.75rem;
 }
 
 .neuroglancer-single-mesh-dropdown .neuroglancer-shader-code-widget {
