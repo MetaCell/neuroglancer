@@ -122,6 +122,7 @@ function makeNodeAccess(
     getSegmentNodes,
     nodesChanged: new NullarySignal(),
     hasPickableNodes: false,
+    recordsTrueEndsAndDescriptions: false,
     parentsInferred: false,
     displayState: { transform: new WatchableValue(undefined as any) },
   };

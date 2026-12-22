@@ -121,8 +121,11 @@ export function buildSkeletonSegmentRows(
     if (info === undefined) return false;
     const { node, isLeaf, description } = info;
     return (
-      matchesSkeletonNodeFilter(options.nodeFilterType, { isLeaf }) &&
-      nodeMatchesFilter(node, options.filterText, description)
+      matchesSkeletonNodeFilter(options.nodeFilterType, {
+        isLeaf,
+        nodeIsTrueEnd: isSkeletonNodeTrueEnd(node),
+        nodeHasDescription: (description?.trim().length ?? 0) > 0,
+      }) && nodeMatchesFilter(node, options.filterText, description)
     );
   };
 

@@ -682,6 +682,7 @@ export interface SkeletonNodeAccess {
   readonly parentsInferred: boolean;
   readonly nodesChanged: NullaryReadonlySignal;
   readonly hasPickableNodes: boolean;
+  readonly recordsTrueEndsAndDescriptions: boolean;
   readonly displayState: {
     readonly transform: WatchableValueInterface<RenderLayerTransformOrError>;
   };

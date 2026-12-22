@@ -130,6 +130,7 @@ interface CompleteSkeletonNode {
   readonly node: SkeletonNode;
   readonly nodeType: SkeletonDisplayNodeType;
   readonly nodeIsTrueEnd: boolean;
+  readonly nodeTypeLabel: string;
   readonly position: FormattedSkeletonNodePosition;
 }
 
@@ -148,8 +149,12 @@ function readSkeletonNodeDetails(
     skeletonSourceConnection: connection,
     skeletonNodeSelection: selection,
   } = layer;
-  const transform = layer.skeletonNodeAccess.value?.displayState.transform
-    .value as RenderLayerTransformOrError | undefined;
+  const nodeAccess = layer.skeletonNodeAccess.value;
+  const transform = nodeAccess?.displayState.transform.value as
+    | RenderLayerTransformOrError
+    | undefined;
+  const recordsTrueEndsAndDescriptions =
+    nodeAccess?.recordsTrueEndsAndDescriptions ?? false;
   const skeletonLayer = connection.getSpatiallyIndexedSkeletonLayer();
   const cachedNode = skeletonStore.getNode(nodeId);
   const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
@@ -173,7 +178,10 @@ function readSkeletonNodeDetails(
                 graphNode,
                 graph!.childrenByParent.get(nodeId)?.length ?? 0,
               ),
-              isSkeletonNodeTrueEnd(graphNode),
+              {
+                nodeIsTrueEnd: isSkeletonNodeTrueEnd(graphNode),
+                recordsTrueEndsAndDescriptions,
+              },
             ),
     };
   }
@@ -181,11 +189,17 @@ function readSkeletonNodeDetails(
   const childCount = segmentNodes?.filter(
     (candidate) => candidate.parentNodeId === node.nodeId,
   ).length;
+  const nodeType = classifySkeletonDisplayNodeType(node, childCount);
+  const nodeIsTrueEnd = isSkeletonNodeTrueEnd(node);
   return {
     kind: SkeletonNodeDetailsKind.COMPLETE,
     node,
-    nodeType: classifySkeletonDisplayNodeType(node, childCount),
-    nodeIsTrueEnd: isSkeletonNodeTrueEnd(node),
+    nodeType,
+    nodeIsTrueEnd,
+    nodeTypeLabel: getSkeletonNodeTypeLabel(nodeType, {
+      nodeIsTrueEnd,
+      recordsTrueEndsAndDescriptions,
+    }),
     position: formatSkeletonNodePosition(node.position, transform),
   };
 }
@@ -375,8 +389,7 @@ class SkeletonNodeDetails extends RefCounted {
 
     return (model: SkeletonNodeDetailsModel) => {
       if (model.kind !== SkeletonNodeDetailsKind.COMPLETE) return;
-      const { node, nodeType, nodeIsTrueEnd, position } = model;
-      const nodeTypeLabel = getSkeletonNodeTypeLabel(nodeType, nodeIsTrueEnd);
+      const { node, nodeType, nodeIsTrueEnd, nodeTypeLabel, position } = model;
       const iconSvg = getSkeletonNodeTypeIcon(nodeType, nodeIsTrueEnd);
       if (iconSvg !== shownIconSvg) {
         shownIconSvg = iconSvg;
