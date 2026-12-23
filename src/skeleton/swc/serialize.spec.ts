@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { serializeSwc } from "./serialize.js";
+import { serializeSwc } from "#src/skeleton/swc/serialize.js";
 
 it("writes one comment per header and seven decimal fields per row", () => {
   expect(serializeSwc([[1, 0, 1e-7, -0, -2, 0, -1]], ["Task 42"])).toBe(
