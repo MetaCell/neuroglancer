@@ -47,7 +47,7 @@ function validateAffine(matrix: ArrayLike<number>): void {
   }
 }
 
-function radiusScale(matrix: ArrayLike<number>): number {
+function radiusScale(matrix: ArrayLike<number>, nodeId: bigint): number {
   const tolerance = 1e-6;
   const columns = [
     [matrix[0], matrix[1], matrix[2]],
@@ -65,7 +65,7 @@ function radiusScale(matrix: ArrayLike<number>): number {
     )
   ) {
     throw new Error(
-      "Cannot scale a skeleton radius without a uniform transform",
+      `Cannot scale the radius of skeleton node ${nodeId} without a uniform transform`,
     );
   }
   // Normalize before taking dot products to test orthogonality at any scale.
@@ -79,7 +79,9 @@ function radiusScale(matrix: ArrayLike<number>): number {
       (value) => Math.abs(value) > tolerance,
     )
   ) {
-    throw new Error("Cannot scale a skeleton radius with a sheared transform");
+    throw new Error(
+      `Cannot scale the radius of skeleton node ${nodeId} with a sheared transform`,
+    );
   }
   return lengths[0] / 1000;
 }
@@ -87,12 +89,13 @@ function radiusScale(matrix: ArrayLike<number>): number {
 function transformPosition(
   position: ArrayLike<number>,
   matrix: ArrayLike<number>,
+  nodeId: bigint,
 ): XYZ {
   const x = position[0],
     y = position[1],
     z = position[2];
   if (position.length !== 3 || ![x, y, z].every(Number.isFinite)) {
-    throw new Error("Invalid skeleton position");
+    throw new Error(`Invalid skeleton position for node ${nodeId}`);
   }
   const xyz: XYZ = [
     (matrix[0] * x + matrix[4] * y + matrix[8] * z + matrix[12]) / 1000,
@@ -100,7 +103,7 @@ function transformPosition(
     (matrix[2] * x + matrix[6] * y + matrix[10] * z + matrix[14]) / 1000,
   ];
   if (!xyz.every(Number.isFinite)) {
-    throw new Error("Nonfinite physical skeleton position");
+    throw new Error(`Nonfinite physical skeleton position for node ${nodeId}`);
   }
   return xyz;
 }
@@ -203,14 +206,14 @@ export function physicalSamples(
       readPacked === undefined
         ? { position: node.position, radius: getSkeletonNodeRadius(node) }
         : readPacked(node);
-    const xyz = transformPosition(position, toNanometers);
+    const xyz = transformPosition(position, toNanometers, node.nodeId);
     let radiusMicrometers: number | undefined;
     if (radius !== undefined) {
       if (!Number.isFinite(radius) || (packed !== undefined && radius < 0)) {
         throw new Error(`Invalid skeleton radius for node ${node.nodeId}`);
       }
       if (radius >= 0) {
-        scale ??= radiusScale(toNanometers);
+        scale ??= radiusScale(toNanometers, node.nodeId);
         radiusMicrometers = radius * scale;
         if (!Number.isFinite(radiusMicrometers)) {
           throw new Error(

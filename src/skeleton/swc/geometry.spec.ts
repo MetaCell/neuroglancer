@@ -256,7 +256,7 @@ describe("physical skeleton samples", () => {
         [{ ...catmaid[0], position: [0, Infinity, 0] }],
         identity,
       ),
-    ).toThrow();
+    ).toThrow(/position.*node 7/i);
     const projective = { toNanometers: [...identity.toNanometers] };
     projective.toNanometers[3] = 1;
     expect(() => physicalSamples(catmaid, projective)).toThrow(/transform/i);
@@ -270,6 +270,6 @@ describe("physical skeleton samples", () => {
         getSkeletonChunkNodes(1n, chunk).nodes,
         packedGeometry(chunk),
       ),
-    ).toThrow(/position/i);
+    ).toThrow(/position.*node 0/i);
   });
 });
