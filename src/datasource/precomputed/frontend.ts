@@ -141,6 +141,10 @@ class PrecomputedSkeletonSource extends WithParameters(
   WithSharedKvStoreContext(SkeletonSource),
   SkeletonSourceParameters,
 ) {
+  override get skeletonToNanometers() {
+    return this.parameters.metadata.transform;
+  }
+
   get skeletonVertexCoordinatesInVoxels() {
     return false;
   }

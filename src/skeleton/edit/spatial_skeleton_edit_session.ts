@@ -205,6 +205,20 @@ export interface SpatialSkeletonPendingEdit {
   readonly lastKnownPositions?: readonly SpatialSkeletonPendingEditPosition[];
 }
 
+export function preparationAffectsSegment(
+  preparation: SpatialSkeletonPendingEdit,
+  segmentId: bigint,
+  stableId: string | undefined,
+): boolean {
+  return (
+    preparation.segmentIds.includes(segmentId) ||
+    (stableId !== undefined &&
+      preparation.stableSegmentHandles?.some(
+        (handle) => handle.stableId === stableId,
+      ) === true)
+  );
+}
+
 /**
  * The complete presentation observed by rendering and Skeleton Details.
  * Topology references are always exact complete-skeleton handles.  A cold

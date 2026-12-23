@@ -29,6 +29,7 @@ import type {
   SkeletonVector,
 } from "#src/skeleton/api.js";
 import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
+import type { SkeletonExportGeometry } from "#src/skeleton/swc/geometry.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { bigintCompare } from "#src/util/bigint.js";
 import type { NullaryReadonlySignal } from "#src/util/signal.js";
@@ -740,6 +741,7 @@ export interface SkeletonNodeAccess {
   // Undefined until every node of the segment is in memory.
   // Returns the same array while the nodes are unchanged.
   getSegmentNodes(segmentId: bigint): readonly SkeletonNode[] | undefined;
+  getExportGeometry?(segmentId: bigint): SkeletonExportGeometry | undefined;
   // Edges that are not parent links.
   getSegmentLoopEdges?(segmentId: bigint): readonly SkeletonEdge[] | undefined;
   readonly parentsInferred: boolean;

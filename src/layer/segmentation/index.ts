@@ -113,6 +113,7 @@ import {
   SpatiallyIndexedSkeletonLayer,
   type SpatiallyIndexedSkeletonLayerDisplayState,
 } from "#src/skeleton/spatial/skeleton_render_layer.js";
+import type { SwcExportOptions } from "#src/skeleton/swc/export.js";
 import { DataType, VolumeType } from "#src/sliceview/volume/base.js";
 import { MultiscaleVolumeChunkSource } from "#src/sliceview/volume/frontend.js";
 import { SegmentationRenderLayer } from "#src/sliceview/volume/segmentation_renderlayer.js";
@@ -201,6 +202,11 @@ import {
 import type { DependentViewContext } from "#src/widget/dependent_view_widget.js";
 import { DependentViewWidget } from "#src/widget/dependent_view_widget.js";
 import { registerLayerShaderControlsTool } from "#src/widget/shader_controls.js";
+
+export type {
+  SwcExportOptions,
+  SwcNodeAttributes,
+} from "#src/skeleton/swc/export.js";
 
 const MAX_LAYER_BAR_UI_INDICATOR_COLORS = 6;
 const MAX_LAYER_BAR_SEGMENTS_TO_CHECK = 10_000;
@@ -925,6 +931,14 @@ export class SegmentationUserLayer extends Base {
   readonly skeletonNodeSelection: SkeletonNodeSelection;
   readonly skeletonOverlaySegments: SkeletonOverlaySegments;
   readonly skeletonSourceConnection: SkeletonSourceConnection;
+
+  /** Serialize the complete local preview without waiting for server confirmation. */
+  exportSkeletonAsSwc(segmentId: bigint, options?: SwcExportOptions): string {
+    return this.skeletonSourceConnection.exportSkeletonAsSwc(
+      segmentId,
+      options,
+    );
+  }
 
   graphConnection = new WatchableValue<
     SegmentationGraphSourceConnection | undefined

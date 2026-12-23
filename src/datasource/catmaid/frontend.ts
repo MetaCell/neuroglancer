@@ -120,6 +120,10 @@ interface CatmaidLevelSourceOptions {
 }
 
 class CatmaidMultiscaleSpatiallyIndexedSkeletonSource extends MultiscaleSpatiallyIndexedSkeletonSource {
+  override get skeletonToNanometers() {
+    return mat4.create();
+  }
+
   readonly fragmentSource: CatmaidSkeletonSource;
   readonly editableSource: CatmaidSkeletonSource | undefined;
 

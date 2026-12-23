@@ -1384,6 +1384,16 @@ export class SkeletonLayer
     return this.getSegmentChunkNodes(segmentId)?.nodes;
   }
 
+  getExportGeometry(segmentId: bigint) {
+    const toNanometers = this.source.skeletonToNanometers;
+    const chunk = this.source.chunks.get(getObjectKey(segmentId));
+    if (toNanometers === undefined || chunk === undefined) return undefined;
+    return {
+      toNanometers,
+      packed: { chunk, attributes: this.source.vertexAttributes },
+    };
+  }
+
   getSegmentLoopEdges(segmentId: bigint): readonly SkeletonEdge[] | undefined {
     return this.getSegmentChunkNodes(segmentId)?.loopEdges;
   }
@@ -1687,6 +1697,10 @@ function getAttributeTextureFormats(
 }
 
 export class SkeletonSource extends ChunkSource {
+  get skeletonToNanometers(): mat4 | undefined {
+    return undefined;
+  }
+
   private attributeTextureFormats_?: TextureFormat[];
 
   get attributeTextureFormats() {
