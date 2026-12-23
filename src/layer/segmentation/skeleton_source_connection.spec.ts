@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { emptyInvalidCoordinateSpace } from "#src/coordinate_transform.js";
 import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
@@ -30,8 +30,13 @@ import type { SegmentationGroupState } from "#src/segmentation_display_state/fro
 import { SkeletonEdgeDirection, type SkeletonNode } from "#src/skeleton/api.js";
 import { SpatialSkeletonActions } from "#src/skeleton/edit/edit_commands.js";
 import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
-import { executeSpatialSkeletonDeleteNode } from "#src/skeleton/edit/submit_edits.js";
+import {
+  executeSpatialSkeletonDeleteNode,
+  executeSpatialSkeletonMerge,
+  executeSpatialSkeletonMoveNode,
+} from "#src/skeleton/edit/submit_edits.js";
 import type { SpatialSkeletonResolvedPreviewUiHints } from "#src/skeleton/edit_queue/preview_ui_hints.js";
+import { resetGlobalSpatialSkeletonEditRequestLockForTesting } from "#src/skeleton/edit_queue/request_scheduler.js";
 import { SkeletonFindPathState } from "#src/skeleton/find_path/find_path.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
@@ -193,6 +198,11 @@ function makeHints(
   } as SpatialSkeletonResolvedPreviewUiHints;
 }
 
+// An unanswered edit request keeps the page-wide request lock after disposal.
+afterEach(() => {
+  resetGlobalSpatialSkeletonEditRequestLockForTesting();
+});
+
 describe("local SWC export", () => {
   function setup(editable = false) {
     const fixture = makeConnection({
@@ -319,6 +329,84 @@ describe("local SWC export", () => {
     expect(() => connection.exportSkeletonAsSwc(10n)).toThrow(/prepar/i);
     expect(connection.getSwcExportDisabledReason(20n)).toBeUndefined();
     expect(connection.getSwcExportDisabledReason(99n)).toMatch(/prepar/i);
+  });
+
+  it("an edit queued behind another skeleton's unfinished preview blocks export until it is shown", async () => {
+    const makeNode = (nodeId: bigint, segmentId: bigint): SkeletonNode => ({
+      nodeId,
+      segmentId,
+      position: new Float32Array([1000, 0, 0]),
+    });
+    const cachedMergeNode = makeNode(101n, 11n);
+    const uncachedMergeNode = makeNode(201n, 17n);
+    const movedNode = makeNode(301n, 23n);
+    let finishLoading!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    const commands = new CatmaidSpatialSkeletonEditCommands({
+      getClient: () =>
+        ({
+          baseUrl: "https://catmaid.example.test",
+          projectId: 1,
+          mergeSkeletons: () => new Promise(() => {}),
+        }) as any,
+    });
+    const source = {
+      editPlannerProvider: commands.editPlannerProvider,
+      mergeSkeletonsCommand: commands.mergeSkeletonsCommand,
+      moveNodesCommand: commands.moveNodesCommand,
+      edgeDirection: SkeletonEdgeDirection.CHILD_TO_PARENT,
+      getSkeletonManifest: async () => ({ fragmentKeys: ["skeleton"] }),
+      getSkeletonFragment: async () => {
+        await loading;
+        return { nodes: [uncachedMergeNode], edges: [] };
+      },
+    };
+    const session = new SpatialSkeletonEditSession();
+    const { connection, skeletonNodeAccess } = makeConnection({
+      spatialSkeletonEditSession: session,
+      skeletonLayer: {
+        fragmentSource: source,
+        editableSource: source,
+        getNode: (nodeId: bigint) => session.getCachedNode(nodeId),
+        displayState: { hiddenObjectAlpha: new WatchableValue(0.5) },
+      } as unknown as SpatiallyIndexedSkeletonLayer,
+    });
+    session.replaceCachedSegmentSnapshots([
+      [11n, [cachedMergeNode]],
+      [23n, [movedNode]],
+    ]);
+    skeletonNodeAccess.value = {
+      ...skeletonNodeAccess.value!,
+      getSegmentNodes: (segmentId) => session.getCachedSegmentNodes(segmentId),
+      getExportGeometry: () => ({ toNanometers: mat4.create() }),
+    };
+
+    const merge = executeSpatialSkeletonMerge(
+      connection,
+      cachedMergeNode,
+      uncachedMergeNode,
+    );
+    void merge.catch(() => {});
+    await merge.acceptedByQueue;
+    expect(connection.getSwcExportDisabledReason(11n)).toMatch(/prepar/i);
+    expect(connection.getSwcExportDisabledReason(23n)).toBeUndefined();
+
+    const move = executeSpatialSkeletonMoveNode(connection, {
+      node: movedNode,
+      nextPositionInModelSpace: new Float32Array([2000, 0, 0]),
+    });
+    void move.catch(() => {});
+    await move.acceptedByQueue;
+    expect(connection.getSwcExportDisabledReason(23n)).toMatch(/prepar/i);
+    expect(() => connection.exportSkeletonAsSwc(23n)).toThrow(/prepar/i);
+
+    finishLoading();
+    await move;
+    expect(connection.getSwcExportDisabledReason(23n)).toBeUndefined();
+    expect(connection.exportSkeletonAsSwc(23n)).toContain("1 0 2 0 0 0 -1");
+    session.dispose();
   });
 
   it("no selection, unavailable geometry, unloaded, empty, removed and reload states fail closed", () => {

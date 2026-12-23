@@ -102,28 +102,44 @@ export class SkeletonSourceConnection
     return this.options.spatiallyIndexedSkeletonLayer.value;
   }
 
+  private hasUnfinishedPreview(segmentId: bigint) {
+    const session = this.spatialSkeletonEditSession;
+    const { pendingEdits, activeStableOwners } =
+      session.spatialSkeletonDisplay.value;
+    const stableId = activeStableOwners.find(
+      (owner) => owner.segmentId === segmentId,
+    )?.stableHandle.stableId;
+    if (
+      pendingEdits.some((edit) =>
+        preparationAffectsSegment(edit, segmentId, stableId),
+      )
+    ) {
+      return true;
+    }
+    // A queued edit without a pending marker does not say which skeletons it
+    // changes, so it may change this one.
+    const markedIntentIds = new Set(pendingEdits.map((edit) => edit.intentId));
+    return session
+      .getEditQueueRows()
+      .some(
+        ({ operationId, lifecycle: { preview } }) =>
+          (preview === "reserved" || preview === "preparing") &&
+          (operationId === undefined || !markedIntentIds.has(operationId)),
+      );
+  }
+
   private readSwcInput(segmentId: bigint | undefined) {
     if (segmentId === undefined) return "Select a skeleton to export.";
     const session = this.spatialSkeletonEditSession;
     if (session.getReloadRequired() !== undefined) {
       return "Reload the page before exporting a skeleton.";
     }
-    const { removedSegmentIds, pendingEdits, activeStableOwners } =
-      session.spatialSkeletonDisplay.value;
+    const { removedSegmentIds } = session.spatialSkeletonDisplay.value;
     if (removedSegmentIds.includes(segmentId)) {
       return "This skeleton was removed. Select another skeleton to export.";
     }
-    if (pendingEdits.length !== 0) {
-      const stableId = activeStableOwners.find(
-        (owner) => owner.segmentId === segmentId,
-      )?.stableHandle.stableId;
-      if (
-        pendingEdits.some((edit) =>
-          preparationAffectsSegment(edit, segmentId, stableId),
-        )
-      ) {
-        return "Wait for the local skeleton preview to finish preparing.";
-      }
+    if (this.hasUnfinishedPreview(segmentId)) {
+      return "Wait for the local skeleton preview to finish preparing.";
     }
     const access = this.options.skeletonNodeAccess.value;
     const nodes = access?.getSegmentNodes(segmentId);
