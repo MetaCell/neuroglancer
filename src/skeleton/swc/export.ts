@@ -167,9 +167,12 @@ function resolveAttributes(
       Object.prototype.toString.call(result) !== "[object Object]" ||
       ("then" in result && typeof result.then === "function")
     ) {
-      // Rejected native promises are still invalid synchronous results, but
-      // should not cause an additional unhandled rejection.
-      if (result instanceof Promise) void result.catch(() => undefined);
+      // Handle rejections across realms without invoking a custom thenable.
+      try {
+        void Promise.prototype.then.call(result, undefined, () => undefined);
+      } catch {
+        // Non-promises fail the native brand check.
+      }
       throw new Error("Expected synchronous SWC node attributes or undefined");
     }
     const {

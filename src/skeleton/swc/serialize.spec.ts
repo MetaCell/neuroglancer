@@ -7,9 +7,24 @@ it("writes one comment per header and seven decimal fields per row", () => {
   );
 });
 
-it("rejects injected data and invalid numbers", () => {
-  expect(() => serializeSwc([], ["ok\n1 2 3"])).toThrow(/header/i);
-  expect(() => serializeSwc([], ["ok\r1 2 3"])).toThrow(/header/i);
+it.each([
+  "\n",
+  "\r",
+  "\v",
+  "\f",
+  "\u001c",
+  "\u001d",
+  "\u001e",
+  "\u0085",
+  "\u2028",
+  "\u2029",
+])("rejects a header containing line separator %j", (separator) => {
+  expect(() => serializeSwc([], [`Study${separator}1 2 3 4 5 6 -1`])).toThrow(
+    /header/i,
+  );
+});
+
+it("rejects invalid numbers", () => {
   expect(() => serializeSwc([[1, 0, Infinity, 0, 0, 0, -1]], [])).toThrow(
     /finite/i,
   );

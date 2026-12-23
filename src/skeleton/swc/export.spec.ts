@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
 import {
   exportSwc,
@@ -223,6 +224,15 @@ it("rejects asynchronous callback failures with node context", () => {
     },
   } as unknown as SwcExportOptions;
   expect(() => exportSwc(tree, badOptions)).toThrow(/10/);
+});
+
+it("handles rejected promises from another realm while reporting the node", async () => {
+  const resolveNodeAttributes = runInNewContext(
+    "async () => { throw new Error('foreign promise rejected'); }",
+  );
+  expect(() => exportSwc(tree, { resolveNodeAttributes })).toThrow(/node 10/);
+  // Give Vitest a turn to detect an unhandled rejection.
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 it("a resolver that throws on the third node leaves future exports unchanged", () => {

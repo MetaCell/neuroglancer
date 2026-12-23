@@ -52,7 +52,8 @@ export function serializeSwc(
   headers: readonly string[],
 ): string {
   const lines = headers.map((header) => {
-    if (/[\r\n]/.test(header)) {
+    // eslint-disable-next-line no-control-regex -- Python splitlines() treats U+001C through U+001E as line breaks.
+    if (/[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]/.test(header)) {
       throw new Error("SWC headers must be single-line strings");
     }
     return `# ${header}`;

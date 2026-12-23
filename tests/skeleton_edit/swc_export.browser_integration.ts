@@ -245,6 +245,19 @@ test("the layer API returns client attributes without saving or changing the nex
     });
   });
   expect(rows(enriched)[0][1]).toBe(2);
+  await expect(
+    page.evaluate(() => {
+      const viewer = (window as unknown as { viewer: Viewer }).viewer;
+      const layer = viewer.layerManager.getLayerByName("Skeletons")!
+        .layer as SegmentationUserLayer;
+      return layer.exportSkeletonAsSwc(10n, {
+        resolveNodeAttributes({ node }) {
+          if (node.nodeId === 1n) throw new Error("Missing label");
+          return { type: 3 };
+        },
+      });
+    }),
+  ).rejects.toThrow(/node 1: .*Missing label/);
   expect(await downloadSwc(page)).toBe(standalone);
   expect(downloads).toEqual(["skeleton-10.swc"]);
 });
