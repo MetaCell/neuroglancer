@@ -159,6 +159,31 @@ class SkeletonGenerations {
     this.floor = ++this.latestGeneration;
     this.generationBySegment.clear();
   }
+
+  get latest() {
+    return this.latestGeneration;
+  }
+}
+
+/** Routes finished downloads and eviction through an edit session. */
+export interface CompleteSkeletonStoreEditHook {
+  /** Stores a download only if its segment still has `expectedGeneration`. */
+  showDownload(
+    segmentId: bigint,
+    nodes: readonly SkeletonNode[],
+    expectedGeneration: number,
+  ): void;
+  /** Segments that eviction keeps although no view shows them. */
+  retainedSegmentIds(): Iterable<bigint>;
+}
+
+/** Valid while no generation has advanced since it was staged. */
+export interface CompleteSkeletonStagedChanges {
+  readonly expectedGenerationClock: number;
+  /** `undefined` removes a skeleton. */
+  readonly changedSkeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>;
+  /** Set when the only changed skeleton differs from the stored one in these nodes alone. */
+  readonly changedNodeIds: ReadonlySet<bigint> | undefined;
 }
 
 export class CompleteSkeletonStore {
@@ -185,6 +210,11 @@ export class CompleteSkeletonStore {
     );
   });
   private cachedNodesById = new Map<bigint, SkeletonNode>();
+  private editHook: CompleteSkeletonStoreEditHook | undefined;
+
+  setEditHook(editHook: CompleteSkeletonStoreEditHook | undefined) {
+    this.editHook = editHook;
+  }
 
   private get isEmpty() {
     return (
@@ -206,8 +236,156 @@ export class CompleteSkeletonStore {
     return this.generations.get(segmentId);
   }
 
+  getSnapshot(segmentId: bigint): CompleteSkeleton | undefined {
+    return this.completeSkeletons.get(segmentId);
+  }
+
   getNode(nodeId: bigint) {
     return this.cachedNodesById.get(nodeId);
+  }
+
+  /** Returns `undefined` if a segment no longer has its expected generation. */
+  stageChanges(
+    skeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>,
+    retiredSegmentIds: ReadonlySet<bigint>,
+    expectedGenerations: ReadonlyMap<bigint, number>,
+  ): CompleteSkeletonStagedChanges | undefined {
+    for (const segmentId of skeletons.keys()) {
+      if (
+        expectedGenerations.get(segmentId) !== this.generations.get(segmentId)
+      ) {
+        return undefined;
+      }
+    }
+    const changedSkeletons = new Map<bigint, CompleteSkeleton | undefined>();
+    for (const [segmentId, skeleton] of skeletons) {
+      // A retired segment advances its generation even when absent, to reject older downloads.
+      if (
+        retiredSegmentIds.has(segmentId) ||
+        skeleton !== this.completeSkeletons.get(segmentId)
+      ) {
+        changedSkeletons.set(segmentId, skeleton);
+      }
+    }
+    const changedNodeIds = this.getChangedNodeIds(
+      changedSkeletons,
+      retiredSegmentIds,
+    );
+    const nextSegmentIdByNodeId = new Map<bigint, bigint>();
+    for (const [segmentId, skeleton] of changedSkeletons) {
+      const nodes = skeleton?.materialize() ?? [];
+      const nodesToValidate =
+        changedNodeIds === undefined
+          ? nodes
+          : [...changedNodeIds].flatMap(
+              (nodeId) => skeleton?.getNode(nodeId) ?? [],
+            );
+      for (const node of nodesToValidate) {
+        if (node.nodeId === 0n) {
+          throw new RangeError(
+            `Invalid spatial skeleton node id: ${node.nodeId}`,
+          );
+        }
+        if (node.segmentId !== segmentId) {
+          throw new Error(
+            `Complete skeleton for segment ${segmentId} contains node ${node.nodeId} of segment ${node.segmentId}.`,
+          );
+        }
+        const otherSegmentId =
+          nextSegmentIdByNodeId.get(node.nodeId) ??
+          this.cachedNodesById.get(node.nodeId)?.segmentId;
+        if (
+          otherSegmentId !== undefined &&
+          otherSegmentId !== segmentId &&
+          (nextSegmentIdByNodeId.has(node.nodeId) ||
+            !changedSkeletons.has(otherSegmentId))
+        ) {
+          throw new Error(
+            `Spatial skeleton node ${node.nodeId} is present in both segment ${otherSegmentId} and segment ${segmentId}.`,
+          );
+        }
+        nextSegmentIdByNodeId.set(node.nodeId, segmentId);
+      }
+    }
+    return {
+      expectedGenerationClock: this.generations.latest,
+      changedSkeletons,
+      changedNodeIds,
+    };
+  }
+
+  private getChangedNodeIds(
+    changedSkeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>,
+    retiredSegmentIds: ReadonlySet<bigint>,
+  ) {
+    if (changedSkeletons.size !== 1) return undefined;
+    const [[segmentId, skeleton]] = changedSkeletons;
+    const previousSkeleton = this.completeSkeletons.get(segmentId);
+    if (
+      skeleton === undefined ||
+      previousSkeleton === undefined ||
+      retiredSegmentIds.has(segmentId)
+    ) {
+      return undefined;
+    }
+    return skeleton.getChangedNodeIds(previousSkeleton);
+  }
+
+  /** Every generation advance also advances the clock. */
+  canApply(staged: CompleteSkeletonStagedChanges) {
+    return this.generations.latest === staged.expectedGenerationClock;
+  }
+
+  /** Requires `canApply`. Does not dispatch `changed`. */
+  apply(staged: CompleteSkeletonStagedChanges) {
+    const { changedSkeletons, changedNodeIds } = staged;
+    if (changedNodeIds !== undefined) {
+      // Every other node is the same object in both skeletons, so its cache entry stays.
+      const [[segmentId, skeleton]] = changedSkeletons;
+      const previousSkeleton = this.completeSkeletons.get(segmentId)!;
+      for (const nodeId of changedNodeIds) {
+        const previousNode = previousSkeleton.getNode(nodeId);
+        if (
+          previousNode !== undefined &&
+          this.cachedNodesById.get(nodeId) === previousNode
+        ) {
+          this.cachedNodesById.delete(nodeId);
+        }
+        const node = skeleton!.getNode(nodeId);
+        if (node !== undefined) this.cachedNodesById.set(nodeId, node);
+      }
+      this.completeSkeletons.set(segmentId, skeleton!);
+      this.generations.advance(segmentId);
+      return;
+    }
+    for (const segmentId of changedSkeletons.keys()) {
+      for (const node of this.getSegmentNodes(segmentId) ?? []) {
+        if (this.cachedNodesById.get(node.nodeId) === node) {
+          this.cachedNodesById.delete(node.nodeId);
+        }
+      }
+    }
+    for (const [segmentId, skeleton] of changedSkeletons) {
+      if (skeleton === undefined) {
+        this.completeSkeletons.delete(segmentId);
+      } else {
+        this.completeSkeletons.set(segmentId, skeleton);
+        for (const node of skeleton.materialize()) {
+          this.cachedNodesById.set(node.nodeId, node);
+        }
+      }
+      this.generations.advance(segmentId);
+    }
+  }
+
+  /** Aborts the downloads of the segments that applied changes replaced. */
+  finishApply(staged: CompleteSkeletonStagedChanges) {
+    for (const segmentId of staged.changedSkeletons.keys()) {
+      this.abortPendingFullSegmentNodeFetch(
+        segmentId,
+        "spatial skeleton full-segment inspection request replaced by an edit",
+      );
+    }
   }
 
   /**
@@ -378,6 +556,9 @@ export class CompleteSkeletonStore {
   // Does not dispatch `changed`: evicted skeletons are not displayed.
   evictInactive(activeSegmentIds: Iterable<bigint>) {
     const activeSegmentIdSet = new Set(activeSegmentIds);
+    for (const segmentId of this.editHook?.retainedSegmentIds() ?? []) {
+      activeSegmentIdSet.add(segmentId);
+    }
     let changed = false;
     for (const segmentId of this.completeSkeletons.keys()) {
       if (activeSegmentIdSet.has(segmentId)) continue;
@@ -479,9 +660,17 @@ export class CompleteSkeletonStore {
             this.pendingFullSegmentNodeFetches.get(segmentId)?.promise ===
               pendingFetch.promise
           ) {
-            this.replaceSegmentNodes([[segmentId, normalizedNodes]], {
-              expectedGenerations: new Map([[segmentId, fetchGeneration]]),
-            });
+            if (this.editHook === undefined) {
+              this.replaceSegmentNodes([[segmentId, normalizedNodes]], {
+                expectedGenerations: new Map([[segmentId, fetchGeneration]]),
+              });
+            } else {
+              this.editHook.showDownload(
+                segmentId,
+                normalizedNodes,
+                fetchGeneration,
+              );
+            }
             return this.getSegmentNodes(segmentId) ?? normalizedNodes;
           }
           return normalizedNodes;
