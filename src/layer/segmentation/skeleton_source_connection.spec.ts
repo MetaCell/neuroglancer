@@ -15,6 +15,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 
 import { emptyInvalidCoordinateSpace } from "#src/coordinate_transform.js";
 import { CredentialsProvider } from "#src/credentials_provider/index.js";
@@ -40,6 +41,7 @@ import {
   SpatialSkeletonEditSession,
 } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
+import { SpatialSkeletonActions } from "#src/skeleton/edit_queue/edit_commands.js";
 import type { SpatialSkeletonResolvedPreviewUiHints } from "#src/skeleton/edit_queue/preview_ui_hints.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
@@ -50,6 +52,20 @@ import { WatchableValue } from "#src/trackable_value.js";
 import { Uint64OrderedSet } from "#src/uint64_ordered_set.js";
 import { Uint64Set } from "#src/uint64_set.js";
 import { NullarySignal } from "#src/util/signal.js";
+
+function makeEditableSource(
+  options: { omitReroot?: boolean } = {},
+): Record<string, unknown> {
+  const commands = new CatmaidSpatialSkeletonEditCommands({
+    getClient: () => ({}) as any,
+  });
+  return {
+    editPlannerProvider: commands.editPlannerProvider,
+    addNodesCommand: commands.addNodesCommand,
+    deleteNodesCommand: commands.deleteNodesCommand,
+    ...(options.omitReroot ? {} : { rerootCommand: commands.rerootCommand }),
+  };
+}
 
 function makeSkeletonLayer(
   editableSource: unknown,
@@ -173,6 +189,7 @@ function makeConnection(
     visibleSegments: new Uint64Set(),
     temporaryVisibleSegments: new Uint64Set(),
     selectedSegments: new Uint64OrderedSet(),
+    segmentEquivalences: new SharedDisjointUint64Sets(),
   };
   const segmentationGroupState = new WatchableValue(
     group as unknown as SegmentationGroupState,
@@ -181,6 +198,7 @@ function makeConnection(
     segmentationGroupState,
     skeletonStore: spatialSkeletonEditSession.store,
     editDisplay: spatialSkeletonEditSession.display,
+    draggedNode: spatialSkeletonEditSession.editTool.draggedNode,
   });
   const connection = new SkeletonSourceConnection({
     spatialSkeletonEditSession,
@@ -219,6 +237,49 @@ afterEach(() => {
 });
 
 describe("SkeletonSourceConnection", () => {
+  it("edit actions are unavailable while the page needs a reload", () => {
+    const { connection, spatialSkeletonEditSession } = makeConnection({
+      skeletonLayer: makeSkeletonLayer(makeEditableSource()),
+    });
+    const deleteNodes = [SpatialSkeletonActions.deleteNodes];
+    expect(connection.getActionsDisabledReason(deleteNodes)).toBeUndefined();
+    spatialSkeletonEditSession.markReloadRequired(
+      { reason: "authority-indeterminate", intentId: 1 },
+      { origin: undefined },
+    );
+    expect(connection.getActionsDisabledReason(deleteNodes)).toBe(
+      "Reload the page before making more skeleton edits.",
+    );
+    expect(connection.getInspectionDisabledReason()).toBeUndefined();
+  });
+
+  it("a read-only skeleton source explains that editing is not possible", () => {
+    const { connection } = makeConnection({
+      skeletonLayer: makeSkeletonLayer(undefined),
+    });
+    expect(
+      connection.getActionsDisabledReason([SpatialSkeletonActions.addNodes]),
+    ).toBe("The active spatial skeleton source is read-only.");
+    expect(connection.getInspectionDisabledReason()).toBeUndefined();
+  });
+
+  it("a source without an action names the missing action in the disabled reason", () => {
+    const { connection } = makeConnection({
+      skeletonLayer: makeSkeletonLayer(
+        makeEditableSource({ omitReroot: true }),
+      ),
+    });
+    expect(
+      connection.getActionsDisabledReason([
+        SpatialSkeletonActions.addNodes,
+        SpatialSkeletonActions.reroot,
+      ]),
+    ).toBe("The active skeleton source does not support skeleton rerooting.");
+    expect(
+      connection.getActionsDisabledReason([SpatialSkeletonActions.addNodes]),
+    ).toBeUndefined();
+  });
+
   it("a change to the same skeleton source keeps Undo history and loaded skeletons", () => {
     const { connection, spatialSkeletonEditSession, overlaySegments } =
       makeConnection();

@@ -15,8 +15,10 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 
 import { emptyInvalidCoordinateSpace } from "#src/coordinate_transform.js";
+import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
 import type {
   LayerSelectedValues,
   UserLayer,
@@ -26,39 +28,84 @@ import { TrackableDataSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
 import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
+import type { SegmentationGroupState } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { KnownSkeletonNodeAttribute } from "#src/skeleton/api.js";
 import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import {
+  executeSpatialSkeletonNodeRadiusUpdate,
+  executeSpatialSkeletonReroot,
+} from "#src/skeleton/edit/submit_edits.js";
+import type { SpatialSkeletonDisplayPhysicalAlias } from "#src/skeleton/edit_queue/preview.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { WatchableValue } from "#src/trackable_value.js";
-import { displaySkeletonNodeSelection } from "#src/ui/skeleton_selection_details.js";
+import {
+  displayProvisionalSkeletonSegment,
+  displaySkeletonNodeSelection,
+} from "#src/ui/skeleton_selection_details.js";
+import { Uint64OrderedSet } from "#src/uint64_ordered_set.js";
+import { Uint64Set } from "#src/uint64_set.js";
 import { NullarySignal } from "#src/util/signal.js";
 import { DependentViewContext } from "#src/widget/dependent_view_widget.js";
+
+vi.mock("#src/skeleton/edit/submit_edits.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  executeSpatialSkeletonReroot: vi.fn(() => Promise.resolve()),
+  executeSpatialSkeletonNodeRadiusUpdate: vi.fn(() => Promise.resolve()),
+}));
 
 function makeNode(
   nodeId: bigint,
   options: {
     parentNodeId?: bigint;
+    radius?: number;
+    trueEnd?: boolean;
     position?: [number, number, number];
   } = {},
 ): SkeletonNode {
+  const attributes: Record<string, number[]> = {};
+  if (options.radius !== undefined) {
+    attributes[KnownSkeletonNodeAttribute.RADIUS] = [options.radius];
+  }
+  if (options.trueEnd) {
+    attributes[KnownSkeletonNodeAttribute.IS_TRUE_END] = [1];
+  }
   return {
     nodeId,
     segmentId: 5n,
     position: new Float32Array(options.position ?? [1, 2, 3]),
     parentNodeId: options.parentNodeId,
+    attributes,
+  };
+}
+
+function makeEditableSource(options: { omitReroot?: boolean } = {}) {
+  const commands = new CatmaidSpatialSkeletonEditCommands({
+    getClient: () => ({}) as any,
+  });
+  return {
+    editPlannerProvider: commands.editPlannerProvider,
+    deleteNodesCommand: commands.deleteNodesCommand,
+    editNodeTrueEndCommand: commands.editNodeTrueEndCommand,
+    editNodeRadiusCommand: commands.editNodeRadiusCommand,
+    ...(options.omitReroot ? {} : { rerootCommand: commands.rerootCommand }),
   };
 }
 
 function makeDetailsLayer(
   options: {
+    editableSource?: unknown;
     layerDimensionNames?: string[];
     loadedSegmentNodes?: SkeletonNode[];
   } = {},
 ) {
   const skeletonStore = new CompleteSkeletonStore();
+  const spatialSkeletonEditSession = new SpatialSkeletonEditSession(
+    skeletonStore,
+  );
   const layerSelectedValues = {
     changed: new NullarySignal(),
     mouseState: { active: false },
@@ -98,13 +145,14 @@ function makeDetailsLayer(
       parentsInferred: false,
       nodesChanged: new NullarySignal(),
       hasPickableNodes: false,
-      recordsTrueEndsAndDescriptions: false,
+      recordsTrueEndsAndDescriptions: options.editableSource !== undefined,
       displayState: { transform: new WatchableValue(transform as any) },
     },
   );
   const spatiallyIndexedSkeletonLayer = new WatchableValue<
     SpatiallyIndexedSkeletonLayer | undefined
   >({
+    editableSource: options.editableSource,
     getNode: () => undefined,
   } as unknown as SpatiallyIndexedSkeletonLayer);
   const skeletonNodeSelection = new SkeletonNodeSelection({
@@ -113,10 +161,12 @@ function makeDetailsLayer(
     spatiallyIndexedSkeletonLayer,
     skeletonStore,
   });
-  const spatialSkeletonEditSession = new SpatialSkeletonEditSession(
-    skeletonStore,
-  );
-  const segmentationGroupState = new WatchableValue({} as any);
+  const segmentationGroupState = new WatchableValue({
+    visibleSegments: new Uint64Set(),
+    temporaryVisibleSegments: new Uint64Set(),
+    selectedSegments: new Uint64OrderedSet(),
+    segmentEquivalences: new SharedDisjointUint64Sets(),
+  } as unknown as SegmentationGroupState);
   const skeletonSourceConnection = new SkeletonSourceConnection({
     spatialSkeletonEditSession,
     selection: skeletonNodeSelection,
@@ -124,6 +174,7 @@ function makeDetailsLayer(
       segmentationGroupState,
       skeletonStore,
       editDisplay: spatialSkeletonEditSession.display,
+      draggedNode: spatialSkeletonEditSession.editTool.draggedNode,
     }),
     segmentationGroupState,
     skeletonNodeAccess,
@@ -131,6 +182,7 @@ function makeDetailsLayer(
   });
   return {
     skeletonStore,
+    spatialSkeletonEditSession,
     skeletonSourceConnection,
     skeletonNodeSelection,
     skeletonNodeAccess,
@@ -154,6 +206,42 @@ function showSelectedNode(
   return parent;
 }
 
+function showPreviewIdentities(
+  layer: ReturnType<typeof makeDetailsLayer>,
+  identities: {
+    provisionalNodeIds?: bigint[];
+    physicalAliases?: SpatialSkeletonDisplayPhysicalAlias[];
+  },
+) {
+  const { display } = layer.spatialSkeletonEditSession;
+  display.runTransaction(() =>
+    display.apply(
+      display.stage({
+        skeletons: new Map(),
+        physicalAliases: identities.physicalAliases ?? [],
+        provisionalNodeIds: identities.provisionalNodeIds ?? [],
+        removedPendingEditIntentId: undefined,
+        notifyNodeData: false,
+      }),
+    ),
+  );
+}
+
+function getChoice(parent: HTMLElement, choice: string) {
+  return parent.querySelector<HTMLButtonElement>(`[data-choice="${choice}"]`);
+}
+
+function getPropertyValue(parent: HTMLElement, label: string) {
+  for (const row of parent.querySelectorAll(
+    ".neuroglancer-annotation-property",
+  )) {
+    if (row.firstElementChild?.textContent === label) {
+      return row.lastElementChild as HTMLElement;
+    }
+  }
+  return undefined;
+}
+
 function getPropertyLabels(parent: HTMLElement) {
   return Array.from(
     parent.querySelectorAll(".neuroglancer-annotation-property-label"),
@@ -163,11 +251,119 @@ function getPropertyLabels(parent: HTMLElement) {
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.mocked(executeSpatialSkeletonReroot).mockClear();
+  vi.mocked(executeSpatialSkeletonNodeRadiusUpdate).mockClear();
+  vi.useRealTimers();
+});
+
+describe("skeleton node type control", () => {
+  it("the root node shows Root checked and cannot be chosen again", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const root = getChoice(parent, "root")!;
+    expect(root.hasAttribute("data-checked")).toBe(true);
+    expect(root.disabled).toBe(true);
+    root.click();
+    expect(executeSpatialSkeletonReroot).not.toHaveBeenCalled();
+  });
+
+  it("choosing Root on a regular node reroots the skeleton at that node", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [
+        5n,
+        [
+          makeNode(1n),
+          makeNode(2n, { parentNodeId: 1n }),
+          makeNode(3n, { parentNodeId: 2n }),
+        ],
+      ],
+    ]);
+    const parent = showSelectedNode(layer, 2n);
+    getChoice(parent, "root")!.click();
+    expect(executeSpatialSkeletonReroot).toHaveBeenCalledWith(
+      layer.skeletonSourceConnection,
+      expect.objectContaining({ nodeId: 2n, parentNodeId: 1n }),
+    );
+  });
+
+  it("a true end cannot become root until its true end state is cleared", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n, trueEnd: true })]],
+    ]);
+    const parent = showSelectedNode(layer, 2n);
+    const root = getChoice(parent, "root")!;
+    expect(root.disabled).toBe(true);
+    expect(root.title).toContain("Clear the true end state first");
+    expect(getChoice(parent, "true-end")!.hasAttribute("data-checked")).toBe(
+      true,
+    );
+  });
+
+  it("a leaf offers Virtual end and True end alongside Root", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
+    ]);
+    const parent = showSelectedNode(layer, 2n);
+    const virtualEnd = getChoice(parent, "virtual-end")!;
+    const trueEnd = getChoice(parent, "true-end")!;
+    expect(getChoice(parent, "root")!.disabled).toBe(false);
+    expect(virtualEnd.hasAttribute("data-checked")).toBe(true);
+    expect(trueEnd.hasAttribute("data-checked")).toBe(false);
+    expect(trueEnd.disabled).toBe(false);
+  });
+
+  it("a branch point shows its type as a label, not as a choice", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [
+        5n,
+        [
+          makeNode(1n),
+          makeNode(2n, { parentNodeId: 1n }),
+          makeNode(3n, { parentNodeId: 2n }),
+          makeNode(4n, { parentNodeId: 2n }),
+        ],
+      ],
+    ]);
+    const parent = showSelectedNode(layer, 2n);
+    const nodeType = getPropertyValue(parent, "Node type")!;
+    expect(nodeType.textContent).toContain("Branch point");
+    expect(getChoice(parent, "root")).not.toBeNull();
+    expect(getChoice(parent, "virtual-end")).toBeNull();
+    expect(getChoice(parent, "true-end")).toBeNull();
+  });
+
+  it("Root is disabled with the reason when the source cannot reroot", () => {
+    const layer = makeDetailsLayer({
+      editableSource: makeEditableSource({ omitReroot: true }),
+    });
+    layer.skeletonStore.replaceSegmentNodes([
+      [
+        5n,
+        [
+          makeNode(1n),
+          makeNode(2n, { parentNodeId: 1n }),
+          makeNode(3n, { parentNodeId: 2n }),
+        ],
+      ],
+    ]);
+    const parent = showSelectedNode(layer, 2n);
+    const root = getChoice(parent, "root")!;
+    expect(root.disabled).toBe(true);
+    expect(root.title).toMatch(/does not support/);
+  });
 });
 
 describe("skeleton selection details", () => {
   it("shows the node position in the layer's own dimension names", () => {
     const layer = makeDetailsLayer({
+      editableSource: makeEditableSource(),
       layerDimensionNames: ["a", "b", "c"],
     });
     layer.skeletonStore.replaceSegmentNodes([
@@ -181,8 +377,74 @@ describe("skeleton selection details", () => {
     expect(coordinates.title).toBe("a: 10 b: 21 c: 30");
   });
 
+  it("shows Preview as the node id until the server confirms the node", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([[5n, [makeNode(1n)]]]);
+    showPreviewIdentities(layer, { provisionalNodeIds: [1n] });
+    const parent = showSelectedNode(layer, 1n);
+    expect(getPropertyValue(parent, "Node ID")!.textContent).toBe("Preview");
+    showPreviewIdentities(layer, { provisionalNodeIds: [] });
+    expect(getPropertyValue(parent, "Node ID")!.textContent).toBe("1");
+  });
+
+  it("shows Preview in place of the segment id until the server confirms the skeleton", () => {
+    const layer = makeDetailsLayer();
+    const alias = {
+      segment: { kind: "segment", logicalId: "created-segment" },
+      segmentId: 5n,
+    } as const;
+    const state = { value: 5n } as SegmentationLayerSelectionState;
+    showPreviewIdentities(layer, {
+      physicalAliases: [{ ...alias, authoritative: false }],
+    });
+    const provisionalParent = document.createElement("div");
+    expect(
+      displayProvisionalSkeletonSegment(layer, state, provisionalParent),
+    ).toBe(true);
+    expect(getPropertyValue(provisionalParent, "Segment ID")!.textContent).toBe(
+      "Preview",
+    );
+
+    showPreviewIdentities(layer, {
+      physicalAliases: [{ ...alias, authoritative: true }],
+    });
+    const confirmedParent = document.createElement("div");
+    expect(
+      displayProvisionalSkeletonSegment(layer, state, confirmedParent),
+    ).toBe(false);
+    expect(confirmedParent.childElementCount).toBe(0);
+  });
+
+  it("shows the Preview chip of an unconfirmed skeleton in red", () => {
+    const layer = makeDetailsLayer();
+    showPreviewIdentities(layer, {
+      physicalAliases: [
+        {
+          segment: { kind: "segment", logicalId: "created-segment" },
+          segmentId: 5n,
+          authoritative: false,
+        },
+      ],
+    });
+    const parent = document.createElement("div");
+
+    displayProvisionalSkeletonSegment(
+      layer,
+      { value: 5n } as SegmentationLayerSelectionState,
+      parent,
+    );
+
+    expect(
+      getPropertyValue(parent, "Segment ID")!.querySelector<HTMLElement>(
+        ".neuroglancer-selection-details-skeleton-segment-chip",
+      )!.style.backgroundColor,
+    ).toBe("rgb(255, 0, 0)");
+  });
+
   it("lists the node id before the node type, for a cached node and for a node only on screen", () => {
-    const fullLayer = makeDetailsLayer();
+    const fullLayer = makeDetailsLayer({
+      editableSource: makeEditableSource(),
+    });
     fullLayer.skeletonStore.replaceSegmentNodes([
       [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
     ]);
@@ -199,8 +461,89 @@ describe("skeleton selection details", () => {
     ]);
   });
 
+  it("keeps a radius being typed when the server confirms an earlier edit", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n, { radius: 2 })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const radius = getPropertyValue(parent, "Radius")!
+      .firstElementChild as HTMLInputElement;
+    expect(radius.value).toBe("2");
+    radius.focus();
+    radius.value = "7";
+    radius.dispatchEvent(new Event("input"));
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n, { radius: 3 })]],
+    ]);
+    expect(radius.isConnected).toBe(true);
+    expect(radius.value).toBe("7");
+  });
+
+  it("three quick Radius steps save one edit with the last value", () => {
+    vi.useFakeTimers();
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n, { radius: 2 })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const radius = getPropertyValue(parent, "Radius")!
+      .firstElementChild as HTMLInputElement;
+    radius.focus();
+    for (const value of ["3", "4", "5"]) {
+      radius.value = value;
+      radius.dispatchEvent(new Event("change"));
+      vi.advanceTimersByTime(100);
+    }
+    expect(executeSpatialSkeletonNodeRadiusUpdate).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(500);
+
+    expect(executeSpatialSkeletonNodeRadiusUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(executeSpatialSkeletonNodeRadiusUpdate).mock.calls[0][1],
+    ).toMatchObject({ nextRadius: 5 });
+  });
+
+  it("leaving Radius saves the typed value at once", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n, { radius: 2 })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const radius = getPropertyValue(parent, "Radius")!
+      .firstElementChild as HTMLInputElement;
+
+    radius.focus();
+    radius.value = "6";
+    radius.dispatchEvent(new Event("change"));
+    radius.blur();
+
+    expect(executeSpatialSkeletonNodeRadiusUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(executeSpatialSkeletonNodeRadiusUpdate).mock.calls[0][1],
+    ).toMatchObject({ nextRadius: 6 });
+  });
+
+  it("typing 2.0 over a radius of 2 saves nothing", () => {
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n, { radius: 2 })]],
+    ]);
+    const parent = showSelectedNode(layer, 1n);
+    const radius = getPropertyValue(parent, "Radius")!
+      .firstElementChild as HTMLInputElement;
+
+    radius.focus();
+    radius.value = "2.0";
+    radius.dispatchEvent(new Event("change"));
+    radius.blur();
+
+    expect(executeSpatialSkeletonNodeRadiusUpdate).not.toHaveBeenCalled();
+  });
+
   it("explains when the selected node is not in loaded or cached skeleton data", () => {
-    const layer = makeDetailsLayer();
+    const layer = makeDetailsLayer({ editableSource: makeEditableSource() });
     const parent = showSelectedNode(layer, 9n);
     expect(parent.textContent).toContain(
       "Selected node is not available in the current loaded or cached skeleton data.",

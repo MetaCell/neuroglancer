@@ -15,8 +15,8 @@
  */
 
 /**
- * @file Extends the Playwright test with worker fixtures that serve the viewer
- * and start the mock CATMAID server.
+ * @file Extends the Playwright test with a worker fixture that serves the
+ * viewer and a fixture that starts a fresh mock CATMAID server for each test.
  */
 
 import { spawn } from "node:child_process";
@@ -28,11 +28,8 @@ import type { CatmaidMockServer } from "./catmaid_mock_server.js";
 import { startCatmaidMockServer } from "./catmaid_mock_server.js";
 
 export const test = base.extend<
-  { catmaidRequestsAreKnown: void },
-  {
-    appServer: string;
-    catmaidServer: CatmaidMockServer;
-  }
+  { catmaidServer: CatmaidMockServer },
+  { appServer: string }
 >({
   appServer: [
     // Playwright requires destructured fixture arguments even without dependencies.
@@ -114,23 +111,35 @@ export const test = base.extend<
   baseURL: async ({ appServer }, use) => {
     await use(appServer);
   },
-  catmaidRequestsAreKnown: [
-    async ({ catmaidServer }, use) => {
-      await use();
-      expect(catmaidServer.unknownRequests).toEqual([]);
-    },
-    { auto: true },
-  ],
-  catmaidServer: [
+  catmaidServer: async (
     // eslint-disable-next-line no-empty-pattern
-    async ({}, use) => {
-      const server = await startCatmaidMockServer();
+    {},
+    use,
+    testInfo,
+  ) => {
+    const server = await startCatmaidMockServer();
+    try {
+      await use(server);
+      expect(server.unknownRequests).toEqual([]);
+      expect(server.mutations.every(({ status }) => status === 200)).toBe(true);
+      expect(server.maxInFlightMutations).toBeLessThanOrEqual(1);
+    } finally {
       try {
-        await use(server);
+        await testInfo.attach("catmaid-state-and-mutations", {
+          body: JSON.stringify(
+            {
+              nodes: server.snapshot(),
+              mutations: server.mutations,
+              unknownRequests: server.unknownRequests,
+            },
+            null,
+            2,
+          ),
+          contentType: "application/json",
+        });
       } finally {
         await server.close();
       }
-    },
-    { scope: "worker" },
-  ],
+    }
+  },
 });

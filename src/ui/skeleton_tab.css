@@ -14,6 +14,13 @@
  * limitations under the License.
  */
 
+.neuroglancer-skeleton-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  gap: 0.1em;
+}
+
 .neuroglancer-skeleton-nav-tools {
   display: inline-flex;
   align-items: center;
@@ -91,6 +98,15 @@
 
 .neuroglancer-skeleton-filter-label {
   flex: 0 0 auto;
+}
+
+.neuroglancer-skeleton-filter-row .neuroglancer-tool-button {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.neuroglancer-skeleton-filter-row .neuroglancer-tool-button[hidden] {
+  display: none;
 }
 
 .neuroglancer-skeleton-navigation-bar {

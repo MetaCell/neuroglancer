@@ -155,6 +155,44 @@ function parentsOf(session: SpatialSkeletonEditSession, segmentId: bigint) {
   );
 }
 
+function makeDragRemappingHintTarget(
+  getSession: () => SpatialSkeletonEditSession,
+) {
+  return {
+    apply: (hints: SpatialSkeletonResolvedPreviewUiHints) =>
+      getSession().editTool.remapDraggedNode(hints.nodeIdRemappings),
+  };
+}
+
+function makeChain(
+  segmentId: bigint,
+  nodeIds: readonly bigint[],
+  attributes: Partial<
+    Record<string, { radius: number; confidence: number }>
+  > = {},
+): [bigint, SkeletonNode[]] {
+  return [
+    segmentId,
+    nodeIds.map((nodeId, index) => {
+      const nodeAttributes = attributes[String(nodeId)];
+      return {
+        nodeId,
+        segmentId,
+        parentNodeId: index === 0 ? undefined : nodeIds[index - 1],
+        position: [index + 1, Number(segmentId), 0],
+        ...(nodeAttributes === undefined
+          ? {}
+          : {
+              attributes: {
+                radius: [nodeAttributes.radius],
+                confidence: [nodeAttributes.confidence],
+              },
+            }),
+      };
+    }),
+  ];
+}
+
 async function flushMicrotasks() {
   for (let index = 0; index < 20; ++index) await Promise.resolve();
 }
@@ -378,6 +416,122 @@ describe("skeleton edit session with the CATMAID planner", () => {
     session.dispose();
   });
 
+  it("a dragged node keeps its drag position when its saved ID arrives", async () => {
+    const createAnswer = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint }) =>
+      endpoint === "treenode/create"
+        ? createAnswer.promise
+        : new Promise(() => {}),
+    );
+    const { session, commands } = makeCatmaidSession({
+      previewHintTarget: makeDragRemappingHintTarget(() => session),
+    });
+    await session.executeEdit(
+      commands.addNodesCommand.createCommand({
+        skeletonId: 0n,
+        parentNodeId: undefined,
+        positionInModelSpace: [7, 8, 9],
+      }),
+      { segments: [] },
+    );
+    const [provisionalNodeId] =
+      session.display.snapshot.value.provisionalNodeIds;
+    const provisionalNode = session.store.getNode(provisionalNodeId)!;
+    session.editTool.setDraggedPosition(provisionalNodeId, [8, 8, 8]);
+    await session.executeEdit(
+      commands.moveNodesCommand.createCommand({
+        node: provisionalNode,
+        nextPositionInModelSpace: [10, 11, 12],
+      }),
+      queueInputOf(session, [provisionalNode.segmentId]),
+    );
+
+    createAnswer.resolve({ treenode_id: 20, skeleton_id: 19 });
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+
+    expect(session.editTool.draggedNode.value).toEqual({
+      nodeId: 20n,
+      position: new Float32Array([8, 8, 8]),
+    });
+    expect(session.store.getNode(20n)?.position).toEqual([10, 11, 12]);
+    session.dispose();
+  });
+
+  it("a dragged node keeps its drag position when its queued move is rejected", async () => {
+    const moveAnswer = Promise.withResolvers<Response>();
+    makeCatmaidFetch(() => moveAnswer.promise);
+    const { session, commands } = makeCatmaidSession();
+    const node = { nodeId: 20n, segmentId: 19n, position: [7, 8, 9] };
+    session.store.replaceSegmentNodes([[19n, [node]]]);
+    session.editTool.setDraggedPosition(20n, [8, 8, 8]);
+    const move = session.executeEdit(
+      commands.moveNodesCommand.createCommand({
+        node,
+        nextPositionInModelSpace: [10, 11, 12],
+      }),
+      queueInputOf(session, [19n]),
+    );
+    await move;
+
+    moveAnswer.resolve(
+      Response.json({ error: "Node is locked" }, { status: 403 }),
+    );
+    await move.outcome;
+
+    expect(session.store.getNode(20n)?.position).toEqual([7, 8, 9]);
+    expect(
+      session.editTool.getDisplayedNode(session.store.getNode(20n))?.position,
+    ).toEqual(new Float32Array([8, 8, 8]));
+    session.dispose();
+  });
+
+  it("a dragged node stays where the user holds it while an earlier move and a merge save", async () => {
+    const mergeAnswer = Promise.withResolvers<unknown>();
+    const moveAnswer = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint }) =>
+      endpoint === "skeleton/join" ? mergeAnswer.promise : moveAnswer.promise,
+    );
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      [11n, [{ nodeId: 101n, segmentId: 11n, position: [1, 2, 3] }]],
+      [17n, [{ nodeId: 201n, segmentId: 17n, position: [4, 5, 6] }]],
+    ]);
+    const merge = session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 101n, segmentId: 11n },
+        secondNode: { nodeId: 201n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    );
+    await merge;
+    const mergedNode = session.store.getNode(101n)!;
+    const move = session.executeEdit(
+      commands.moveNodesCommand.createCommand({
+        node: mergedNode,
+        nextPositionInModelSpace: [10, 20, 30],
+      }),
+      queueInputOf(session, [mergedNode.segmentId]),
+    );
+    await move;
+    session.editTool.setDraggedPosition(101n, [40, 50, 60]);
+
+    mergeAnswer.resolve({ result_skeleton_id: 11, deleted_skeleton_id: 17 });
+    await merge.outcome;
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    session.editTool.setDraggedPosition(101n, [70, 80, 90]);
+    moveAnswer.resolve({});
+    await move.outcome;
+
+    expect(
+      session.editTool.getDisplayedNode(session.store.getNode(101n))?.position,
+    ).toEqual(new Float32Array([70, 80, 90]));
+    session.editTool.clearDraggedNode();
+    expect(
+      session.editTool.getDisplayedNode(session.store.getNode(101n))?.position,
+    ).toEqual([10, 20, 30]);
+    session.dispose();
+  });
+
   it("Undo of an add clears the selection of the removed node", async () => {
     makeCatmaidFetch(({ endpoint }) =>
       endpoint === "treenode/create"
@@ -402,6 +556,70 @@ describe("skeleton edit session with the CATMAID planner", () => {
 
     expect(session.store.getNode(9n)).toBeUndefined();
     expect(shownHints[0]?.selectedNode).toEqual({ kind: "clear" });
+    session.dispose();
+  });
+
+  it.each(["ends", "  \n\t", ""])(
+    "shows no description when CATMAID stores %j as empty, and Undo and Redo restore it",
+    async (input) => {
+      const requests = makeCatmaidFetch(() => ({ success: true }));
+      const { session, commands } = makeCatmaidSession();
+      const node = {
+        nodeId: 1n,
+        segmentId: 23n,
+        position: [1, 2, 3],
+        description: "before",
+      };
+      session.store.replaceSegmentNodes([[23n, [node]]]);
+
+      await session.executeEdit(
+        commands.editNodeDescriptionCommand.createCommand({
+          node,
+          nextDescription: input,
+        }),
+        queueInputOf(session, [23n]),
+      ).outcome;
+      expect(session.store.getNode(1n)?.description).toBeUndefined();
+      await session.undoLatestEdit().outcome;
+      expect(session.store.getNode(1n)?.description).toBe("before");
+      await session.redoLatestEdit().outcome;
+      expect(session.store.getNode(1n)?.description).toBeUndefined();
+
+      expect(requests.map(({ form }) => form.get("tags"))).toEqual([
+        "",
+        "before",
+        "",
+      ]);
+      session.dispose();
+    },
+  );
+
+  it("previews up to 64 unsaved edits, and refuses the 65th with a message", async () => {
+    makeCatmaidFetch(() => new Promise(() => {}));
+    const { session, commands } = makeCatmaidSession();
+    const nodes = Array.from({ length: 65 }, (_, index) => ({
+      nodeId: BigInt(index + 1),
+      segmentId: 23n,
+      parentNodeId: index === 0 ? undefined : BigInt(index),
+      position: [index, 0, 0],
+    }));
+    session.store.replaceSegmentNodes([[23n, nodes]]);
+    const move = (node: SkeletonNode) =>
+      session.executeEdit(
+        commands.moveNodesCommand.createCommand({
+          node: session.store.getNode(node.nodeId)!,
+          nextPositionInModelSpace: [Number(node.nodeId), 1, 0],
+        }),
+        queueInputOf(session, [23n]),
+      );
+
+    for (const node of nodes.slice(0, 64)) await move(node);
+
+    expect(session.store.getNode(64n)?.position).toEqual([64, 1, 0]);
+    expect(() => move(nodes[64])).toThrow(
+      "Optimistic edit queue has reached its 64-edit safety limit. Wait for the skeleton source to confirm some edits.",
+    );
+    expect(session.store.getNode(65n)?.position).toEqual([64, 0, 0]);
     session.dispose();
   });
 
@@ -465,6 +683,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
       } as unknown as VisibleSegmentsState),
       skeletonStore: session.store,
       editDisplay: session.display,
+      draggedNode: session.editTool.draggedNode,
     });
     const command = commands.mergeSkeletonsCommand.createCommand({
       firstNode: { nodeId: 101n, segmentId: 11n },
@@ -540,4 +759,367 @@ describe("skeleton edit session with the CATMAID planner", () => {
     expect(session.store.getNode(201n)?.segmentId).toBe(19n);
     session.dispose();
   });
+
+  it("after CATMAID reverses a Merge, Undo of a Delete made while it saved restores the node under the kept root, with its radius and confidence", async () => {
+    const join = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint }) => {
+      if (endpoint === "skeleton/join") return join.promise;
+      if (endpoint === "treenode/delete") return { success: "Removed" };
+      if (endpoint === "treenode/insert") {
+        return { treenode_id: 1001, skeleton_id: 17 };
+      }
+      return {};
+    });
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      makeChain(11n, [101n, 102n, 103n]),
+      makeChain(17n, [201n, 202n, 203n], {
+        202: { radius: 40, confidence: 25 },
+        203: { radius: 40, confidence: 75 },
+      }),
+    ]);
+    const merge = session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 103n, segmentId: 11n },
+        secondNode: { nodeId: 203n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    );
+    await merge;
+    const previewNode = session.store.getNode(202n)!;
+    const dependent = session.executeEdit(
+      commands.deleteNodesCommand.createCommand(previewNode),
+      queueInputOf(session, [previewNode.segmentId]),
+    );
+    await dependent;
+    join.resolve({
+      result_skeleton_id: 17,
+      deleted_skeleton_id: 11,
+      stable_annotation_swap: true,
+    });
+    await merge.outcome;
+    await dependent.outcome;
+
+    await session.undoLatestEdit().outcome;
+
+    expect(parentsOf(session, 17n)).toEqual(
+      new Map([
+        [201n, undefined],
+        [203n, 1001n],
+        [101n, 102n],
+        [102n, 103n],
+        [103n, 203n],
+        [1001n, 201n],
+      ]),
+    );
+    expect(
+      requests
+        .slice(2)
+        .map(({ endpoint, form }) => [
+          endpoint,
+          form.get("parent_id") ??
+            form.get("radius") ??
+            form.get("new_confidence"),
+        ]),
+    ).toEqual([
+      ["treenode/insert", "201"],
+      ["treenode/1001/radius", "40"],
+      ["treenodes/1001/confidence", "2"],
+    ]);
+    expect(requests[2].form.get("child_id")).toBe("203");
+    session.dispose();
+  });
+
+  it("after CATMAID reverses a Merge, Undo of a Split made while it saved joins the branch back to the kept root", async () => {
+    const join = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint }) => {
+      if (endpoint === "skeleton/join") return join.promise;
+      if (endpoint === "skeleton/split") {
+        return { existing_skeleton_id: 17, new_skeleton_id: 30 };
+      }
+      return { result_skeleton_id: 17, deleted_skeleton_id: 30 };
+    });
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      makeChain(11n, [101n, 102n, 103n]),
+      makeChain(17n, [201n, 202n, 203n], {
+        202: { radius: 40, confidence: 25 },
+        203: { radius: 40, confidence: 75 },
+      }),
+    ]);
+    const merge = session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 103n, segmentId: 11n },
+        secondNode: { nodeId: 203n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    );
+    await merge;
+    const previewNode = session.store.getNode(202n)!;
+    const dependent = session.executeEdit(
+      commands.splitSkeletonsCommand.createCommand(previewNode),
+      queueInputOf(session, [previewNode.segmentId]),
+    );
+    await dependent;
+    join.resolve({
+      result_skeleton_id: 17,
+      deleted_skeleton_id: 11,
+      stable_annotation_swap: true,
+    });
+    await merge.outcome;
+    await dependent.outcome;
+
+    await session.undoLatestEdit().outcome;
+
+    expect(parentsOf(session, 17n)).toEqual(
+      new Map([
+        [201n, undefined],
+        [202n, 201n],
+        [203n, 202n],
+        [101n, 102n],
+        [102n, 103n],
+        [103n, 203n],
+      ]),
+    );
+    expect(
+      requests
+        .slice(1)
+        .map(({ endpoint, form }) => [
+          endpoint,
+          form.get("treenode_id") ?? form.get("from_id"),
+          form.get("to_id"),
+        ]),
+    ).toEqual([
+      ["skeleton/split", "202", null],
+      ["skeleton/join", "201", "202"],
+    ]);
+    session.dispose();
+  });
+
+  it("after CATMAID reverses a Merge, Undo of a Confidence change made while it saved restores the saved confidence", async () => {
+    const join = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint }) => {
+      if (endpoint === "skeleton/join") return join.promise;
+      return {};
+    });
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      makeChain(11n, [101n, 102n, 103n]),
+      makeChain(17n, [201n, 202n, 203n], {
+        202: { radius: 40, confidence: 25 },
+        203: { radius: 40, confidence: 75 },
+      }),
+    ]);
+    const merge = session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 103n, segmentId: 11n },
+        secondNode: { nodeId: 203n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    );
+    await merge;
+    const previewNode = session.store.getNode(202n)!;
+    const dependent = session.executeEdit(
+      commands.editNodeConfidenceCommand.createCommand({
+        node: previewNode,
+        nextConfidence: 50,
+      }),
+      queueInputOf(session, [previewNode.segmentId]),
+    );
+    await dependent;
+    join.resolve({
+      result_skeleton_id: 17,
+      deleted_skeleton_id: 11,
+      stable_annotation_swap: true,
+    });
+    await merge.outcome;
+    await dependent.outcome;
+
+    await session.undoLatestEdit().outcome;
+
+    expect(session.store.getNode(202n)).toMatchObject({
+      parentNodeId: 201n,
+      attributes: { confidence: [25] },
+    });
+    expect(
+      requests
+        .slice(1)
+        .map(({ endpoint, form }) => [endpoint, form.get("new_confidence")]),
+    ).toEqual([
+      ["treenodes/202/confidence", "3"],
+      ["treenodes/202/confidence", "2"],
+    ]);
+    session.dispose();
+  });
+
+  it("after CATMAID reverses a Merge, Undo of a Reroot made while it saved reroots at the kept skeleton's root", async () => {
+    const join = Promise.withResolvers<unknown>();
+    const requests = makeCatmaidFetch(({ endpoint, form }) => {
+      if (endpoint === "skeleton/join") return join.promise;
+      return { newroot: Number(form.get("treenode_id")) };
+    });
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      makeChain(11n, [101n, 102n, 103n]),
+      makeChain(17n, [201n, 202n, 203n], {
+        202: { radius: 40, confidence: 25 },
+        203: { radius: 40, confidence: 75 },
+      }),
+    ]);
+    const merge = session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 103n, segmentId: 11n },
+        secondNode: { nodeId: 203n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    );
+    await merge;
+    const previewNode = session.store.getNode(102n)!;
+    const dependent = session.executeEdit(
+      commands.rerootCommand.createCommand(previewNode),
+      queueInputOf(session, [previewNode.segmentId]),
+    );
+    await dependent;
+    join.resolve({
+      result_skeleton_id: 17,
+      deleted_skeleton_id: 11,
+      stable_annotation_swap: true,
+    });
+    await merge.outcome;
+    await dependent.outcome;
+
+    await session.undoLatestEdit().outcome;
+
+    expect(parentsOf(session, 17n)).toEqual(
+      new Map([
+        [201n, undefined],
+        [202n, 201n],
+        [203n, 202n],
+        [101n, 102n],
+        [102n, 103n],
+        [103n, 203n],
+      ]),
+    );
+    expect(
+      requests
+        .slice(1)
+        .map(({ endpoint, form }) => [endpoint, form.get("treenode_id")]),
+    ).toEqual([
+      ["skeleton/reroot", "102"],
+      ["skeleton/reroot", "201"],
+    ]);
+    session.dispose();
+  });
+
+  it.each([
+    {
+      case: "keeps",
+      firstNodeId: 301n,
+      secondNodeId: 103n,
+      secondJoin: { result_skeleton_id: 40, deleted_skeleton_id: 17 },
+    },
+    {
+      case: "also reverses",
+      firstNodeId: 103n,
+      secondNodeId: 301n,
+      secondJoin: {
+        result_skeleton_id: 40,
+        deleted_skeleton_id: 17,
+        stable_annotation_swap: true,
+      },
+    },
+  ])(
+    "after CATMAID reverses a Merge, Undo of a second Merge that CATMAID $case restores the first skeleton's root and its confidence",
+    async ({ firstNodeId, secondNodeId, secondJoin }) => {
+      const firstJoin = Promise.withResolvers<unknown>();
+      let joins = 0;
+      const requests = makeCatmaidFetch(({ endpoint, form }) => {
+        if (endpoint === "skeleton/join") {
+          return joins++ === 0 ? firstJoin.promise : secondJoin;
+        }
+        if (endpoint === "skeleton/split") {
+          return { existing_skeleton_id: 40, new_skeleton_id: 31 };
+        }
+        if (endpoint === "skeleton/reroot") {
+          return { newroot: Number(form.get("treenode_id")) };
+        }
+        return {};
+      });
+      const { session, commands } = makeCatmaidSession();
+      session.store.replaceSegmentNodes([
+        makeChain(11n, [101n, 102n, 103n], {
+          101: { radius: 40, confidence: 50 },
+        }),
+        makeChain(17n, [201n, 202n, 203n], {
+          201: { radius: 40, confidence: 25 },
+        }),
+        makeChain(40n, [301n]),
+      ]);
+      const firstMerge = session.executeEdit(
+        commands.mergeSkeletonsCommand.createCommand({
+          firstNode: { nodeId: 103n, segmentId: 11n },
+          secondNode: { nodeId: 203n, segmentId: 17n },
+        }),
+        queueInputOf(session, [11n, 17n]),
+      );
+      await firstMerge;
+      const mergedSegmentId = session.store.getNode(103n)!.segmentId;
+      const segmentIdOf = (nodeId: bigint) =>
+        nodeId === 301n ? 40n : mergedSegmentId;
+      const secondMerge = session.executeEdit(
+        commands.mergeSkeletonsCommand.createCommand({
+          firstNode: {
+            nodeId: firstNodeId,
+            segmentId: segmentIdOf(firstNodeId),
+          },
+          secondNode: {
+            nodeId: secondNodeId,
+            segmentId: segmentIdOf(secondNodeId),
+          },
+        }),
+        queueInputOf(session, [40n, mergedSegmentId]),
+      );
+      await secondMerge;
+      firstJoin.resolve({
+        result_skeleton_id: 17,
+        deleted_skeleton_id: 11,
+        stable_annotation_swap: true,
+      });
+      await firstMerge.outcome;
+      await secondMerge.outcome;
+
+      await session.undoLatestEdit().outcome;
+
+      expect(session.store.getNode(201n)?.segmentId).toBe(31n);
+      expect(parentsOf(session, 31n)).toEqual(
+        new Map([
+          [201n, undefined],
+          [202n, 201n],
+          [203n, 202n],
+          [101n, 102n],
+          [102n, 103n],
+          [103n, 203n],
+        ]),
+      );
+      expect(session.store.getNode(301n)).toMatchObject({
+        segmentId: 40n,
+        parentNodeId: undefined,
+      });
+      expect(session.store.getNode(201n)?.attributes).toMatchObject({
+        confidence: [25],
+      });
+      expect(
+        requests
+          .slice(3)
+          .map(({ endpoint, form }) => [
+            endpoint,
+            form.get("treenode_id") ?? form.get("new_confidence"),
+          ]),
+      ).toEqual([
+        ["skeleton/reroot", "201"],
+        ["treenodes/201/confidence", "2"],
+      ]);
+      session.dispose();
+    },
+  );
 });

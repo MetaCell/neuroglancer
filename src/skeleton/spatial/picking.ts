@@ -46,7 +46,7 @@ export function resolveSpatiallyIndexedSkeletonSegmentPick(
 export function resolveSpatiallyIndexedSkeletonNodePick(
   geometry: SkeletonPickGeometry,
   pickedOffset: number,
-  skeletonStore: Pick<CompleteSkeletonStore, "getNode">,
+  nodeLookup: Pick<CompleteSkeletonStore, "getNode">,
 ) {
   const segmentId = resolveSpatiallyIndexedSkeletonSegmentPick(
     geometry,
@@ -56,7 +56,7 @@ export function resolveSpatiallyIndexedSkeletonNodePick(
   if (segmentId === undefined) return undefined;
   const nodeId = geometry.nodeIds[pickedOffset];
   // The pick buffer can be stale after an edit, so the store's node list wins.
-  const cachedNode = skeletonStore.getNode(nodeId);
+  const cachedNode = nodeLookup.getNode(nodeId);
   const baseOffset = pickedOffset * 3;
   return {
     nodeId,

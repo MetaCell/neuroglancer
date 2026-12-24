@@ -4,7 +4,7 @@ CATMAID
 =======
 
 The CATMAID data service driver exposes skeletons from a CATMAID project,
-including spatially indexed skeleton loading.
+including spatially indexed skeleton loading and optional editing.
 
 URL syntax
 ----------
@@ -59,5 +59,29 @@ Server requirements
 -------------------
 
 The CATMAID deployment must allow the Neuroglancer origin to make cross-origin
-``GET`` requests and must allow the ``Authorization`` request header. Project
-read access is determined by the CATMAID account associated with the token.
+``GET`` and ``POST`` requests and must allow the ``Authorization`` and
+``Content-Type`` request headers. Project read and edit access is determined
+by the CATMAID account associated with the token.
+
+.. _catmaid-editable-stacks:
+
+Editable stacks
+---------------
+
+Neuroglancer opens a project read-only unless an administrator marks its stack
+as editable. In the CATMAID admin, open the stack that Neuroglancer reads (the
+first project stack whose metadata defines ``spatial`` levels, or else the
+first stack) and set ``read_only`` to ``false`` in its metadata:
+
+.. code-block:: json
+
+   {
+     "read_only": false
+   }
+
+Keep any other metadata keys, such as ``spatial`` and ``cache_provider``. If
+``read_only`` is absent, the project stays read-only. A value other than
+``true`` or ``false`` also keeps it read-only, and Neuroglancer logs a warning
+in the browser console. Reload the Neuroglancer page after changing the
+metadata. The CATMAID account still needs edit permission on the project; see
+:ref:`skeleton-editing-sources`.

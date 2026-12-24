@@ -117,6 +117,33 @@ still creating.
 **Disposal.** Disposing the queue cancels unsent intents and rolls back their
 previews. It never sends an inverse request.
 
+## Edit tool and selection details
+
+The UI submits every edit through `skeleton/edit/submit_edits.ts`. An action the
+active source does not support, or any action under Reload required, creates no
+intent, history step or request. Editing is also disabled while the layer's
+segmentation group has equivalences, because an edit targets one skeleton id
+and an equivalence would show it merged with others.
+
+**A drag follows its node by logical id.** At mousedown the edit tool takes the
+node's logical handle. Each pointer move and the mouseup resolve it to the
+current physical id, so a saved Add, Split or Merge during the gesture cannot
+send the Move to an old provisional id. The dragged position is tool state,
+drawn in place of the stored position until the Move is queued. Deactivating
+the tool, or leaving the mode, abandons the drag and a Shift+click Add that has
+not finished: neither submits anything afterwards.
+
+**Property editors keep focus.** Radius, Description and Confidence take the
+node's logical handle when editing starts, resolve it to its current node when
+they save, and compare against that node, not against the value they rendered. While one of them has focus, or a
+press that started in the details is down, the details view waits to rebuild,
+so a saved edit elsewhere does not steal focus or the pressed button. It
+catches up on blur or pointer release.
+
+**Undo and Redo buttons** ask the session whether Undo or Redo is possible and
+take their labels from the Undo history. Under Reload required both are
+disabled, and the edit tool leaves every mode.
+
 ## Add an editable datasource
 
 Implement `EditableSkeletonSource` from `api.ts`:

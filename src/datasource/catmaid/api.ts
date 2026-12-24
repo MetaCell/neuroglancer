@@ -153,7 +153,7 @@ export class CatmaidEditNotSentError extends Error {
   }
 }
 
-const CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES = [
+export const CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES = [
   0, 25, 50, 75, 100,
 ] as const;
 

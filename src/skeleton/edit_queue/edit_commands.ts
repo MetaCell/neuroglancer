@@ -39,27 +39,82 @@ export const SpatialSkeletonActions = {
 export type SpatialSkeletonAction =
   (typeof SpatialSkeletonActions)[keyof typeof SpatialSkeletonActions];
 
-const spatialSkeletonActionSupportLabels: Record<
-  SpatialSkeletonAction,
-  string
+export const DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS = [
+  SpatialSkeletonActions.addNodes,
+  SpatialSkeletonActions.moveNodes,
+  SpatialSkeletonActions.deleteNodes,
+] as const satisfies readonly SpatialSkeletonAction[];
+
+interface SpatialSkeletonActionDescription {
+  /** A noun phrase, such as "node deletion". */
+  readonly supportLabel: string;
+  /** Completes "Failed to …". */
+  readonly failureLabel: string;
+  /** Shown until the edit's preview is shown. */
+  readonly pendingText?: string;
+}
+
+export const SPATIAL_SKELETON_ACTION_DESCRIPTIONS: Readonly<
+  Record<SpatialSkeletonAction, SpatialSkeletonActionDescription>
 > = {
-  [SpatialSkeletonActions.addNodes]: "node creation",
-  [SpatialSkeletonActions.insertNodes]: "node insertion",
-  [SpatialSkeletonActions.moveNodes]: "node movement",
-  [SpatialSkeletonActions.deleteNodes]: "node deletion",
-  [SpatialSkeletonActions.reroot]: "skeleton rerooting",
-  [SpatialSkeletonActions.editNodeDescription]: "node description editing",
-  [SpatialSkeletonActions.editNodeTrueEnd]: "node true-end editing",
-  [SpatialSkeletonActions.editNodeRadius]: "node radius editing",
-  [SpatialSkeletonActions.editNodeConfidence]: "node confidence editing",
-  [SpatialSkeletonActions.mergeSkeletons]: "skeleton merging",
-  [SpatialSkeletonActions.splitSkeletons]: "skeleton splitting",
+  [SpatialSkeletonActions.addNodes]: {
+    supportLabel: "node creation",
+    failureLabel: "create node",
+    pendingText: "Creating node...",
+  },
+  [SpatialSkeletonActions.insertNodes]: {
+    supportLabel: "node insertion",
+    failureLabel: "insert node",
+    pendingText: "Inserting node...",
+  },
+  [SpatialSkeletonActions.moveNodes]: {
+    supportLabel: "node movement",
+    failureLabel: "move node",
+  },
+  [SpatialSkeletonActions.deleteNodes]: {
+    supportLabel: "node deletion",
+    failureLabel: "delete node",
+    pendingText: "Deleting node...",
+  },
+  [SpatialSkeletonActions.reroot]: {
+    supportLabel: "skeleton rerooting",
+    failureLabel: "reroot skeleton",
+  },
+  [SpatialSkeletonActions.editNodeDescription]: {
+    supportLabel: "node description editing",
+    failureLabel: "update node description",
+  },
+  [SpatialSkeletonActions.editNodeTrueEnd]: {
+    supportLabel: "node true-end editing",
+    failureLabel: "toggle true end",
+  },
+  [SpatialSkeletonActions.editNodeRadius]: {
+    supportLabel: "node radius editing",
+    failureLabel: "update node radius",
+  },
+  [SpatialSkeletonActions.editNodeConfidence]: {
+    supportLabel: "node confidence editing",
+    failureLabel: "update node confidence",
+  },
+  [SpatialSkeletonActions.mergeSkeletons]: {
+    supportLabel: "skeleton merging",
+    failureLabel: "merge skeletons",
+    pendingText: "Merging skeletons...",
+  },
+  [SpatialSkeletonActions.splitSkeletons]: {
+    supportLabel: "skeleton splitting",
+    failureLabel: "split skeleton",
+    pendingText: "Splitting skeleton...",
+  },
 };
 
-export function getSpatialSkeletonActionSupportLabel(
-  action: SpatialSkeletonAction,
+export function describeUnsupportedSpatialSkeletonActions(
+  actions: readonly SpatialSkeletonAction[],
 ) {
-  return spatialSkeletonActionSupportLabels[action];
+  const labels = actions.map(
+    (action) => SPATIAL_SKELETON_ACTION_DESCRIPTIONS[action].supportLabel,
+  );
+  return `The active skeleton source does not support ${labels.join(", ")}.`;
 }
 
 export interface SpatialSkeletonCommandContext {

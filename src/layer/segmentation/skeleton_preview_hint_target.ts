@@ -16,11 +16,13 @@
 
 /**
  * @file Applies the hints of a shown edit preview to the segments, the node
- * selection and the overlay skeletons of a segmentation layer.
+ * selection, the overlay skeletons and the dragged node of a segmentation
+ * layer.
  */
 
 import type { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
 import type { SegmentationGroupState } from "#src/segmentation_display_state/frontend.js";
+import type { SpatialSkeletonEditToolState } from "#src/skeleton/edit/edit_tool_state.js";
 import type {
   SpatialSkeletonPreviewUiHintHook,
   SpatialSkeletonResolvedPreviewUiHints,
@@ -47,6 +49,7 @@ function remapSegmentSet(
 export interface SkeletonPreviewHintTargetOptions {
   readonly selection: SkeletonNodeSelection;
   readonly overlaySegments: SkeletonOverlaySegments;
+  readonly editTool: SpatialSkeletonEditToolState;
   readonly segmentationGroupState: WatchableValueInterface<SegmentationGroupState>;
   readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
     SpatiallyIndexedSkeletonLayer | undefined
@@ -66,6 +69,7 @@ export class SkeletonPreviewHintTarget implements SpatialSkeletonPreviewUiHintHo
   }
 
   apply(hints: SpatialSkeletonResolvedPreviewUiHints): void {
+    this.options.editTool.remapDraggedNode(hints.nodeIdRemappings);
     const group = this.options.segmentationGroupState.value;
     for (const set of [
       group.visibleSegments,
