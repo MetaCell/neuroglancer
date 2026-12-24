@@ -51,6 +51,38 @@ import type {
 import type { SpatialSkeletonQueueInput } from "#src/skeleton/edit_queue/queue_input.js";
 import type { SpatialSkeletonIntentKind } from "#src/skeleton/edit_queue/types.js";
 
+export type { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+export { createCompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+export type {
+  SpatialSkeletonEditDelta,
+  SpatialSkeletonEditNodeAttributes,
+} from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
+export type {
+  SpatialSkeletonAction,
+  SpatialSkeletonCommandContext,
+  SpatialSkeletonEditCommand,
+  SpatialSkeletonEditCommandFactory,
+} from "#src/skeleton/edit_queue/edit_commands.js";
+export { SpatialSkeletonActions } from "#src/skeleton/edit_queue/edit_commands.js";
+export { SpatialSkeletonEditConflictError } from "#src/skeleton/edit_queue/edit_errors.js";
+export type {
+  SpatialSkeletonQueueInput,
+  SpatialSkeletonQueueInputRequirement,
+  SpatialSkeletonQueueInputRequirements,
+} from "#src/skeleton/edit_queue/queue_input.js";
+export type {
+  SpatialSkeletonIdentityService,
+  SpatialSkeletonLogicalNodeHandle,
+  SpatialSkeletonLogicalResourceHandle,
+  SpatialSkeletonLogicalSegmentHandle,
+} from "#src/skeleton/edit_queue/logical_id_map.js";
+export {
+  getSpatialSkeletonLogicalResourceKey,
+  SpatialSkeletonLogicalIdMap,
+  spatialSkeletonLogicalNode,
+  spatialSkeletonLogicalSegment,
+} from "#src/skeleton/edit_queue/logical_id_map.js";
+
 /** Datasource-defined types that the queue passes between planner and adapter. */
 export interface SpatialSkeletonEditTypes {
   readonly input: { readonly label: string };
