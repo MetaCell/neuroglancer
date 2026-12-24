@@ -1133,6 +1133,29 @@ export class SpatialSkeletonEditSession
     return true;
   }
 
+  hasUnfinishedPreview(segmentId: bigint): boolean {
+    const { pendingEdits, activeStableOwners } =
+      this.spatialSkeletonDisplay.value;
+    const stableId = activeStableOwners.find(
+      (owner) => owner.segmentId === segmentId,
+    )?.stableHandle.stableId;
+    if (
+      pendingEdits.some((edit) =>
+        preparationAffectsSegment(edit, segmentId, stableId),
+      )
+    ) {
+      return true;
+    }
+    // A queued edit without a pending marker does not say which skeletons it
+    // changes, so it may change this one.
+    const markedIntentIds = new Set(pendingEdits.map((edit) => edit.intentId));
+    return this.getEditQueueRows().some(
+      ({ operationId, lifecycle: { preview } }) =>
+        (preview === "reserved" || preview === "preparing") &&
+        (operationId === undefined || !markedIntentIds.has(operationId)),
+    );
+  }
+
   hasUnconfirmedEdits() {
     return (
       this.reloadRequired !== undefined ||

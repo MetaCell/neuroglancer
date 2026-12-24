@@ -254,6 +254,36 @@ describe("local SWC export", () => {
     expect(text).toContain("1 3 1 0 0 0 -1");
   });
 
+  it("ignores spatial previews when exporting a non-spatial skeleton with the same ID", () => {
+    const { connection, skeletonNodeAccess, spatialSkeletonEditSession } =
+      makeConnection();
+    skeletonNodeAccess.value = {
+      ...skeletonNodeAccess.value!,
+      parentsInferred: true,
+      getSegmentNodes: (segmentId) => [
+        { nodeId: 0n, segmentId, position: [1000, 0, 0] },
+      ],
+      getExportGeometry: () => ({ toNanometers: mat4.create() }),
+    };
+    const display = spatialSkeletonEditSession.spatialSkeletonDisplay;
+    display.value = {
+      ...display.value,
+      pendingEdits: [
+        {
+          intentId: 1,
+          sequence: 1,
+          direction: "execute",
+          kind: "split",
+          lifecycle: "preparing",
+          segmentIds: [10n],
+        },
+      ],
+    };
+
+    expect(connection.getSwcExportDisabledReason(10n)).toBeUndefined();
+    expect(connection.exportSkeletonAsSwc(10n)).toContain("1 0 1 0 0 0 -1");
+  });
+
   it("exports the local preview without waiting for authority", () => {
     const {
       connection,

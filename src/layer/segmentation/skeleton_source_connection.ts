@@ -33,7 +33,6 @@ import type {
 } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   ensureSpatialSkeletonEditQueue,
-  preparationAffectsSegment,
   editableSpatiallyIndexedSkeletonSourceSupportsAction,
 } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SpatialSkeletonResolvedPreviewUiHints } from "#src/skeleton/edit_queue/preview_ui_hints.js";
@@ -102,32 +101,6 @@ export class SkeletonSourceConnection
     return this.options.spatiallyIndexedSkeletonLayer.value;
   }
 
-  private hasUnfinishedPreview(segmentId: bigint) {
-    const session = this.spatialSkeletonEditSession;
-    const { pendingEdits, activeStableOwners } =
-      session.spatialSkeletonDisplay.value;
-    const stableId = activeStableOwners.find(
-      (owner) => owner.segmentId === segmentId,
-    )?.stableHandle.stableId;
-    if (
-      pendingEdits.some((edit) =>
-        preparationAffectsSegment(edit, segmentId, stableId),
-      )
-    ) {
-      return true;
-    }
-    // A queued edit without a pending marker does not say which skeletons it
-    // changes, so it may change this one.
-    const markedIntentIds = new Set(pendingEdits.map((edit) => edit.intentId));
-    return session
-      .getEditQueueRows()
-      .some(
-        ({ operationId, lifecycle: { preview } }) =>
-          (preview === "reserved" || preview === "preparing") &&
-          (operationId === undefined || !markedIntentIds.has(operationId)),
-      );
-  }
-
   private readSwcInput(segmentId: bigint | undefined) {
     if (segmentId === undefined) return "Select a skeleton to export.";
     const session = this.spatialSkeletonEditSession;
@@ -138,7 +111,10 @@ export class SkeletonSourceConnection
     if (removedSegmentIds.includes(segmentId)) {
       return "This skeleton was removed. Select another skeleton to export.";
     }
-    if (this.hasUnfinishedPreview(segmentId)) {
+    if (
+      this.getSpatiallyIndexedSkeletonLayer() !== undefined &&
+      session.hasUnfinishedPreview(segmentId)
+    ) {
       return "Wait for the local skeleton preview to finish preparing.";
     }
     const access = this.options.skeletonNodeAccess.value;
