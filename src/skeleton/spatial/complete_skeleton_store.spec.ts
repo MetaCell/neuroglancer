@@ -23,7 +23,11 @@ import {
   type SkeletonFragmentNode,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
-import { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+import {
+  CompleteSkeleton,
+  mergeCompleteSkeletons,
+  patchCompleteSkeleton,
+} from "#src/skeleton/edit_queue/complete_skeleton.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 
 function makeWholeSkeletonReads(
@@ -65,6 +69,49 @@ function getCachedSegmentGenerations(
       store.getSegmentGeneration(segmentId),
     ]),
   );
+}
+
+function makeChainNodes(segmentId: bigint, nodeIds: readonly bigint[]) {
+  return nodeIds.map((nodeId, index) => ({
+    nodeId,
+    segmentId,
+    position: new Float32Array([index, index, index]),
+    parentNodeId: index === 0 ? undefined : nodeIds[index - 1],
+  }));
+}
+
+function applyEdit(
+  store: CompleteSkeletonStore,
+  skeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>,
+  retiredSegmentIds: ReadonlySet<bigint> = new Set(),
+) {
+  const staged = store.stageChanges(
+    skeletons,
+    retiredSegmentIds,
+    getCachedSegmentGenerations(store, skeletons.keys()),
+  )!;
+  store.apply(staged);
+}
+
+function moveNode(
+  store: CompleteSkeletonStore,
+  segmentId: bigint,
+  nodeId: bigint,
+  position: readonly number[],
+) {
+  const skeleton = patchCompleteSkeleton(store.getSnapshot(segmentId)!, [
+    { kind: "update", nodeId, changes: { position } },
+  ]);
+  applyEdit(store, new Map([[segmentId, skeleton]]));
+}
+
+function expectEveryNodeFoundInItsSkeleton(
+  store: CompleteSkeletonStore,
+  segmentId: bigint,
+) {
+  for (const node of store.getSegmentNodes(segmentId)!) {
+    expect(store.getNode(node.nodeId)).toBe(node);
+  }
 }
 
 async function flushMicrotasks() {
@@ -467,6 +514,110 @@ describe("complete skeleton store", () => {
       expect(store.getSegmentNodes(11n)).toBeUndefined();
       expect(store.getNode(5n)).toBeUndefined();
       expect(store.changed.count).toBe(nodeDataVersion + 1);
+    });
+  });
+
+  describe("edited skeletons", () => {
+    it("moving a node on a skeleton finds the moved node and keeps every other node", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([[11n, makeChainNodes(11n, [1n, 2n, 3n])]]);
+
+      moveNode(store, 11n, 2n, [7, 8, 9]);
+
+      expect(store.getNode(2n)?.position).toEqual([7, 8, 9]);
+      expectEveryNodeFoundInItsSkeleton(store, 11n);
+    });
+
+    it("after a run of moves, the store finds each node in its skeleton", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([[11n, makeChainNodes(11n, [1n, 2n, 3n])]]);
+
+      for (let step = 0; step < 70; ++step) {
+        moveNode(store, 11n, step % 2 === 0 ? 2n : 3n, [step, step, step]);
+      }
+
+      expect(store.getNode(3n)?.position).toEqual([69, 69, 69]);
+      expectEveryNodeFoundInItsSkeleton(store, 11n);
+    });
+
+    it("restoring the skeleton from before a move finds the node where it was", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([[11n, makeChainNodes(11n, [1n, 2n, 3n])]]);
+      const original = store.getSnapshot(11n)!;
+      moveNode(store, 11n, 2n, [7, 8, 9]);
+
+      applyEdit(store, new Map([[11n, original]]));
+
+      expect(store.getNode(2n)?.position).toEqual([1, 1, 1]);
+      expectEveryNodeFoundInItsSkeleton(store, 11n);
+    });
+
+    it("an edit that deletes one node and adds another updates which nodes are found", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([[11n, makeChainNodes(11n, [1n, 2n, 3n])]]);
+
+      const skeleton = patchCompleteSkeleton(store.getSnapshot(11n)!, [
+        { kind: "delete", nodeId: 3n },
+        {
+          kind: "insert",
+          node: {
+            nodeId: 4n,
+            segmentId: 11n,
+            position: [4, 4, 4],
+            parentNodeId: 2n,
+          },
+        },
+      ]);
+      applyEdit(store, new Map([[11n, skeleton]]));
+
+      expect(store.getNode(3n)).toBeUndefined();
+      expect(store.getNode(4n)?.position).toEqual([4, 4, 4]);
+      expectEveryNodeFoundInItsSkeleton(store, 11n);
+    });
+
+    it("an edit that adds a node another skeleton holds is refused", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [11n, makeChainNodes(11n, [1n, 2n])],
+        [13n, makeChainNodes(13n, [3n])],
+      ]);
+
+      const skeleton = patchCompleteSkeleton(store.getSnapshot(11n)!, [
+        {
+          kind: "insert",
+          node: { nodeId: 3n, segmentId: 11n, position: [3, 3, 3] },
+        },
+      ]);
+
+      expect(() => applyEdit(store, new Map([[11n, skeleton]]))).toThrow(
+        "Spatial skeleton node 3 is present in both segment 13 and segment 11.",
+      );
+    });
+
+    it("merging after a move finds every node in the merged skeleton", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [11n, makeChainNodes(11n, [1n, 2n])],
+        [13n, makeChainNodes(13n, [3n, 4n])],
+      ]);
+      moveNode(store, 11n, 2n, [7, 8, 9]);
+
+      const merged = mergeCompleteSkeletons([
+        { skeleton: store.getSnapshot(11n)! },
+        { skeleton: store.getSnapshot(13n)!, segmentId: 11n },
+      ]);
+      applyEdit(
+        store,
+        new Map([
+          [11n, merged],
+          [13n, undefined],
+        ]),
+        new Set([13n]),
+      );
+
+      expect(store.getNode(4n)?.segmentId).toBe(11n);
+      expect(store.getNode(2n)?.position).toEqual([7, 8, 9]);
+      expectEveryNodeFoundInItsSkeleton(store, 11n);
     });
   });
 

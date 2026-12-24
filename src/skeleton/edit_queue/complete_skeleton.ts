@@ -124,16 +124,33 @@ class FlatNodeView implements NodeView {
   }
 }
 
+/** Reads in order from a materialized array and looks nodes up in its source. */
+class MaterializedNodeView implements NodeView {
+  readonly nodeCount: number;
+
+  constructor(
+    private readonly nodes: readonly SkeletonNode[],
+    readonly source: NodeView,
+  ) {
+    this.nodeCount = nodes.length;
+  }
+
+  getNode(nodeId: bigint) {
+    return this.source.getNode(nodeId);
+  }
+
+  forEachNode(callback: (node: SkeletonNode) => void) {
+    for (const node of this.nodes) callback(node);
+  }
+}
+
 class PatchNodeView implements NodeView {
   readonly nodeCount: number;
-  private readonly patchedNodeById = new Map<
-    bigint,
-    SkeletonNode | undefined
-  >();
+  readonly patchedNodeById = new Map<bigint, SkeletonNode | undefined>();
   private readonly insertedNodeIds: readonly bigint[];
 
   constructor(
-    private readonly source: NodeView,
+    readonly source: NodeView,
     patches: readonly CompleteSkeletonNodePatch[],
   ) {
     const insertedNodeIds: bigint[] = [];
@@ -517,6 +534,42 @@ export class CompleteSkeleton {
     this.nodeView.forEachNode(callback);
   }
 
+  /**
+   * The ids of nodes that may differ from `other`, or `undefined` unless both
+   * are patches of one shared view.
+   */
+  getChangedNodeIds(other: CompleteSkeleton): ReadonlySet<bigint> | undefined {
+    const otherPatchPath: PatchNodeView[] = [];
+    const otherPatchDepthByView = new Map<NodeView, number>();
+    for (let otherView = other.nodeView; ;) {
+      if (otherView instanceof MaterializedNodeView) {
+        otherView = otherView.source;
+      }
+      otherPatchDepthByView.set(otherView, otherPatchPath.length);
+      if (!(otherView instanceof PatchNodeView)) break;
+      otherPatchPath.push(otherView);
+      otherView = otherView.source;
+    }
+    const patchPath: PatchNodeView[] = [];
+    for (let view = this.nodeView; ;) {
+      if (view instanceof MaterializedNodeView) view = view.source;
+      const otherPatchDepth = otherPatchDepthByView.get(view);
+      if (otherPatchDepth !== undefined) {
+        patchPath.push(...otherPatchPath.slice(0, otherPatchDepth));
+        const nodeIds = new Set<bigint>();
+        for (const patch of patchPath) {
+          for (const nodeId of patch.patchedNodeById.keys()) {
+            nodeIds.add(nodeId);
+          }
+        }
+        return nodeIds;
+      }
+      if (!(view instanceof PatchNodeView)) return undefined;
+      patchPath.push(view);
+      view = view.source;
+    }
+  }
+
   /** Every call returns the same array. */
   materialize(): readonly SkeletonNode[] {
     if (this.materializedNodes === undefined) {
@@ -529,6 +582,12 @@ export class CompleteSkeleton {
       }
       this.materializedNodes = Object.freeze(nodes);
       this.materializationBuildCountValue = 1;
+      if (this.nodeViewDepth < COMPLETE_SKELETON_NODE_VIEW_REBASE_DEPTH) {
+        this.nodeView = new MaterializedNodeView(
+          this.materializedNodes,
+          this.nodeView,
+        );
+      }
     }
     if (this.nodeViewDepth >= COMPLETE_SKELETON_NODE_VIEW_REBASE_DEPTH) {
       // The flat view reuses the returned array, so callers see no change.
