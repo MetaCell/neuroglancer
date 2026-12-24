@@ -20,6 +20,7 @@
  */
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditToolState } from "#src/skeleton/edit/edit_tool_state.js";
 import {
   SpatialSkeletonEditDisplay,
   type SpatialSkeletonStagedDisplay,
@@ -37,7 +38,12 @@ import {
   SpatialSkeletonDatasourceContractError,
 } from "#src/skeleton/edit_queue/api.js";
 import { createCompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
-import type { SpatialSkeletonEditCommand } from "#src/skeleton/edit_queue/edit_commands.js";
+import type {
+  SpatialSkeletonAction,
+  SpatialSkeletonEditCommand,
+  SpatialSkeletonEditCommandFactory,
+} from "#src/skeleton/edit_queue/edit_commands.js";
+import { SpatialSkeletonActions } from "#src/skeleton/edit_queue/edit_commands.js";
 import {
   createSpatialSkeletonNoOpExecution,
   SpatialSkeletonEditQueue,
@@ -77,13 +83,38 @@ import type {
 import { WatchableValue } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
-function getSpatialSkeletonEditPlannerProvider(
+export function getSpatialSkeletonEditPlannerProvider(
   source: EditableSkeletonSource,
 ): SpatialSkeletonEditPlannerProvider | undefined {
   const candidate = source.editPlannerProvider;
   return isSpatialSkeletonEditPlannerProvider(candidate)
     ? candidate
     : undefined;
+}
+
+const spatialSkeletonCommandFactoryProperties = {
+  [SpatialSkeletonActions.addNodes]: "addNodesCommand",
+  [SpatialSkeletonActions.insertNodes]: "insertNodesCommand",
+  [SpatialSkeletonActions.moveNodes]: "moveNodesCommand",
+  [SpatialSkeletonActions.deleteNodes]: "deleteNodesCommand",
+  [SpatialSkeletonActions.reroot]: "rerootCommand",
+  [SpatialSkeletonActions.editNodeDescription]: "editNodeDescriptionCommand",
+  [SpatialSkeletonActions.editNodeTrueEnd]: "editNodeTrueEndCommand",
+  [SpatialSkeletonActions.editNodeRadius]: "editNodeRadiusCommand",
+  [SpatialSkeletonActions.editNodeConfidence]: "editNodeConfidenceCommand",
+  [SpatialSkeletonActions.mergeSkeletons]: "mergeSkeletonsCommand",
+  [SpatialSkeletonActions.splitSkeletons]: "splitSkeletonsCommand",
+} as const satisfies Record<
+  SpatialSkeletonAction,
+  keyof EditableSkeletonSource
+>;
+
+/** `undefined` if the source does not support `action`. */
+export function getSpatialSkeletonEditCommandFactory(
+  source: EditableSkeletonSource,
+  action: SpatialSkeletonAction,
+): SpatialSkeletonEditCommandFactory | undefined {
+  return source[spatialSkeletonCommandFactoryProperties[action]];
 }
 
 /** The layer that owns a session, and its optional selection and visibility. */
@@ -109,7 +140,7 @@ export function ensureSpatialSkeletonEditQueue(
   );
 }
 
-function rejectedEditExecution<T>(
+export function createRejectedSpatialSkeletonEditExecution<T>(
   error: unknown,
 ): SpatialSkeletonEditExecution<T> {
   const execution = Promise.reject<T>(error);
@@ -266,6 +297,7 @@ export class SpatialSkeletonEditSession
   readonly commandHistory: SpatialSkeletonUndoHistory;
   readonly editQueueVersion = new WatchableValue(0);
   readonly display: SpatialSkeletonEditDisplay;
+  readonly editTool = new SpatialSkeletonEditToolState();
   private readonly previewTarget: SpatialSkeletonSessionPreviewTarget;
   /** Replacing the queue or the datasource does not clear it. */
   private reloadRequired: SpatialSkeletonReloadRequiredDetails | undefined;
@@ -403,13 +435,13 @@ export class SpatialSkeletonEditSession
       | SpatialSkeletonQueueInputPreparation,
   ) {
     if (this.reloadRequired !== undefined) {
-      return rejectedEditExecution<void>(
+      return createRejectedSpatialSkeletonEditExecution<void>(
         new SpatialSkeletonReloadRequiredError(this.reloadRequired),
       );
     }
     const queue = this.editQueue;
     if (queue === undefined) {
-      return rejectedEditExecution<void>(
+      return createRejectedSpatialSkeletonEditExecution<void>(
         new SpatialSkeletonDatasourceContractError(
           "Editable spatial skeleton datasource has no installed queue planner.",
         ),
@@ -450,6 +482,7 @@ export class SpatialSkeletonEditSession
   ): boolean {
     if (this.reloadRequired !== undefined) return false;
     this.reloadRequired = freezeSpatialSkeletonReloadRequiredDetails(state);
+    this.editTool.clear();
     const activeQueue = this.editQueue;
     if (activeQueue === undefined) {
       this.notifyEditQueueChanged();
@@ -487,7 +520,7 @@ export class SpatialSkeletonEditSession
 
   undoLatestEdit() {
     if (this.reloadRequired !== undefined) {
-      return rejectedEditExecution<boolean>(
+      return createRejectedSpatialSkeletonEditExecution<boolean>(
         new SpatialSkeletonReloadRequiredError(this.reloadRequired),
       );
     }
@@ -502,7 +535,7 @@ export class SpatialSkeletonEditSession
 
   redoLatestEdit() {
     if (this.reloadRequired !== undefined) {
-      return rejectedEditExecution<boolean>(
+      return createRejectedSpatialSkeletonEditExecution<boolean>(
         new SpatialSkeletonReloadRequiredError(this.reloadRequired),
       );
     }
@@ -511,12 +544,13 @@ export class SpatialSkeletonEditSession
       : createSpatialSkeletonNoOpExecution(false);
   }
 
-  /** Forgets the queue, Undo history, display and cached skeletons. */
+  /** Returns whether anything changed. Reload required stays. */
   clearRuntimeState() {
     const sessionChanged = this.display.runTransaction(() => {
       const queueChanged = this.releaseEditQueue();
       const displayChanged = this.display.clear();
       const historyChanged = this.commandHistory.reset();
+      this.editTool.clear();
       return queueChanged || displayChanged || historyChanged;
     });
     const storeChanged = this.store.clear();

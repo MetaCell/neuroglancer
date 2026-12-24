@@ -94,6 +94,7 @@ import { SegmentationGraphSourceTab } from "#src/segmentation_graph/source.js";
 import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import { SharedWatchableValue } from "#src/shared_watchable_value.js";
 import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
 import {
   PerspectiveViewSkeletonLayer,
   SkeletonLayer,
@@ -138,7 +139,11 @@ import { SegmentDisplayTab } from "#src/ui/segment_list.js";
 import { registerSegmentSelectTools } from "#src/ui/segment_select_tools.js";
 import { registerSegmentSplitMergeTools } from "#src/ui/segment_split_merge_tools.js";
 import { DisplayOptionsTab } from "#src/ui/segmentation_display_options_tab.js";
-import { displaySkeletonNodeSelection } from "#src/ui/skeleton_selection_details.js";
+import { registerSpatialSkeletonEditTool } from "#src/ui/skeleton_edit_tools.js";
+import {
+  displayProvisionalSkeletonSegment,
+  displaySkeletonNodeSelection,
+} from "#src/ui/skeleton_selection_details.js";
 import { registerSkeletonTabs } from "#src/ui/skeleton_tab.js";
 import { registerVoxelEditingTools } from "#src/ui/voxel_editing.js";
 import { Uint64Map } from "#src/uint64_map.js";
@@ -1002,6 +1007,9 @@ export class SegmentationUserLayer extends Base {
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
+  readonly editableSkeletonSource: WatchableValueInterface<
+    EditableSkeletonSource | undefined
+  >;
 
   anchorSegment = new TrackableValue<bigint | undefined>(undefined, (x) =>
     x === undefined ? undefined : parseUint64(x),
@@ -1132,6 +1140,12 @@ export class SegmentationUserLayer extends Base {
         { changed: this.layersChanged, value: this.renderLayers },
       ),
     );
+    this.editableSkeletonSource = this.registerDisposer(
+      makeCachedDerivedWatchableValue(
+        (skeletonLayer) => skeletonLayer?.editableSource,
+        [this.spatiallyIndexedSkeletonLayer],
+      ),
+    );
     this.skeletonNodeSelection = this.registerDisposer(
       new SkeletonNodeSelection({
         layer: this,
@@ -1145,6 +1159,7 @@ export class SegmentationUserLayer extends Base {
         segmentationGroupState: this.displayState.segmentationGroupState,
         skeletonStore: this.skeletonStore,
         editDisplay: this.spatialSkeletonEditSession.display,
+        draggedNode: this.spatialSkeletonEditSession.editTool.draggedNode,
       }),
     );
     this.skeletonSourceConnection = this.registerDisposer(
@@ -1271,6 +1286,7 @@ export class SegmentationUserLayer extends Base {
       displayState,
       skeletonStore: this.skeletonStore,
       editDisplay: this.spatialSkeletonEditSession.display,
+      editTool: this.spatialSkeletonEditSession.editTool,
       nodeSelection: this.skeletonNodeSelection,
       overlaySegments: this.skeletonOverlaySegments,
     });
@@ -1927,7 +1943,9 @@ export class SegmentationUserLayer extends Base {
     parent: HTMLElement,
     context: DependentViewContext,
   ): boolean {
-    let displayed = this.displaySegmentationSelection(state, parent, context);
+    let displayed =
+      displayProvisionalSkeletonSegment(this, state, parent) ||
+      this.displaySegmentationSelection(state, parent, context);
     if (displaySkeletonNodeSelection(this, state, parent, context)) {
       displayed = true;
     }
@@ -2076,5 +2094,6 @@ registerLayerShaderControlsTool(
   json_keys.SKELETON_RENDERING_SHADER_CONTROL_TOOL_ID,
 );
 
+registerSpatialSkeletonEditTool(SegmentationUserLayer);
 registerSegmentSplitMergeTools(SegmentationUserLayer);
 registerSegmentSelectTools(SegmentationUserLayer);

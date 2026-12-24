@@ -16,11 +16,13 @@
 
 /**
  * @file Computes the overlay primitives drawn over skeleton nodes: rings on the
- * selected and hovered nodes, and markers on queued edits.
+ * selected and hovered nodes, markers on queued edits, and the edge that a
+ * split at the hovered node cuts.
  */
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
+import type { SpatialSkeletonEditToolState } from "#src/skeleton/edit/edit_tool_state.js";
 import type { PendingEditGlyph } from "#src/skeleton/edit/pending_edit_markers.js";
 import {
   buildPendingEditGlyphs,
@@ -33,6 +35,7 @@ import type {
 import { PROVISIONAL_SEGMENT_COLOR } from "#src/skeleton/provisional_segment_color.js";
 import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type {
+  SkeletonCutEdge,
   SkeletonNodeRing,
   SkeletonPanelOverlayPrimitive,
 } from "#src/skeleton/spatial/skeleton_panel_overlay.js";
@@ -96,11 +99,21 @@ export type SkeletonOverlayEditDisplay = Pick<
   "snapshot" | "provisionalSegmentIds"
 >;
 
+export type SkeletonOverlayEditTool = Pick<
+  SpatialSkeletonEditToolState,
+  | "mode"
+  | "selectedNodeHighlightHidden"
+  | "draggedNode"
+  | "getDraggedPosition"
+  | "getDisplayedNode"
+>;
+
 export interface SkeletonOverlayPrimitivesOptions {
   readonly displayState: SkeletonOverlayPrimitivesDisplayState;
   readonly nodeSelection: SkeletonNodeHighlightSelection;
   readonly skeletonStore: SkeletonOverlayNodeLookup;
   readonly editDisplay: SkeletonOverlayEditDisplay;
+  readonly editTool: SkeletonOverlayEditTool;
   readonly getBaseSegmentColor: (segmentId: bigint) => vec3;
 }
 
@@ -116,11 +129,14 @@ export class SkeletonOverlayPrimitives extends RefCounted {
 
   constructor(private readonly options: SkeletonOverlayPrimitivesOptions) {
     super();
-    const { nodeSelection, editDisplay } = options;
+    const { nodeSelection, editDisplay, editTool } = options;
     for (const signal of [
       nodeSelection.selected.changed,
       nodeSelection.hovered.changed,
       editDisplay.snapshot.changed,
+      editTool.mode.changed,
+      editTool.selectedNodeHighlightHidden.changed,
+      editTool.draggedNode.changed,
     ]) {
       this.registerDisposer(signal.add(this.changed.dispatch));
     }
@@ -128,12 +144,14 @@ export class SkeletonOverlayPrimitives extends RefCounted {
 
   /** Omits a node whose position is unavailable or whose skeleton is not drawn. */
   computePrimitives(ring: SkeletonNodeRing): SkeletonPanelOverlayPrimitive[] {
-    const { displayState, nodeSelection, editDisplay } = this.options;
+    const { displayState, nodeSelection, editDisplay, editTool } = this.options;
     const objectAlpha = displayState.objectAlpha.value;
     const hiddenObjectAlpha = displayState.hiddenObjectAlpha.value;
     if (objectAlpha <= 0 && hiddenObjectAlpha <= 0) return [];
     const primitives: SkeletonPanelOverlayPrimitive[] = [];
-    const selected = nodeSelection.selected.value;
+    const selected = editTool.selectedNodeHighlightHidden.value
+      ? undefined
+      : nodeSelection.selected.value;
     const hovered = nodeSelection.hovered.value;
     // Hovered wins over selected, so one node never shows two rings.
     if (selected !== undefined && selected.nodeId !== hovered?.nodeId) {
@@ -142,21 +160,36 @@ export class SkeletonOverlayPrimitives extends RefCounted {
       );
     }
     if (hovered !== undefined) {
-      this.addMarker(primitives, hovered, ring, (segmentColor) =>
-        saturateColor(
-          segmentColor,
-          getSaturation(segmentColor) > HOVERED_SATURATION_THRESHOLD
-            ? 1 - HOVERED_SATURATION_CHANGE
-            : 1 + HOVERED_SATURATION_CHANGE,
-        ),
+      const hoveredPosition = this.addMarker(
+        primitives,
+        hovered,
+        ring,
+        (segmentColor) =>
+          saturateColor(
+            segmentColor,
+            getSaturation(segmentColor) > HOVERED_SATURATION_THRESHOLD
+              ? 1 - HOVERED_SATURATION_CHANGE
+              : 1 + HOVERED_SATURATION_CHANGE,
+          ),
       );
+      const cutEdge =
+        hoveredPosition !== undefined && editTool.mode.value === "split"
+          ? this.getCutEdge(hovered.nodeId, hoveredPosition, ring)
+          : undefined;
+      // Under the hovered ring.
+      if (cutEdge !== undefined) {
+        primitives.splice(primitives.length - 1, 0, cutEdge);
+      }
     }
     if (editDisplay.snapshot.value.pendingEdits.length !== 0) {
       primitives.push(
         ...getPendingEditGlyphPrimitives(
           this.getPendingEditGlyphs(),
           ring,
-          (modelPosition) => nodeSelection.toGlobalPosition(modelPosition),
+          (modelPosition, nodeId) =>
+            nodeSelection.toGlobalPosition(
+              editTool.getDraggedPosition(nodeId) ?? modelPosition,
+            ),
         ),
       );
     }
@@ -186,13 +219,34 @@ export class SkeletonOverlayPrimitives extends RefCounted {
     return cached.glyphs;
   }
 
+  private getDisplayedPosition(nodeId: bigint) {
+    const { editTool, skeletonStore } = this.options;
+    return editTool.getDisplayedNode(skeletonStore.getNode(nodeId))?.position;
+  }
+
+  private getCutEdge(
+    nodeId: bigint,
+    position: Float32Array,
+    ring: SkeletonNodeRing,
+  ): SkeletonCutEdge | undefined {
+    const { nodeSelection, skeletonStore } = this.options;
+    const parentNodeId = skeletonStore.getNode(nodeId)?.parentNodeId;
+    if (parentNodeId === undefined) return undefined;
+    const parentPosition = nodeSelection.toGlobalPosition(
+      this.getDisplayedPosition(parentNodeId),
+    );
+    if (parentPosition === undefined) return undefined;
+    return { kind: "cutEdge", from: parentPosition, to: position, ring };
+  }
+
+  /** Returns the position of the drawn ring, in global spatial coordinates. */
   private addMarker(
     primitives: SkeletonPanelOverlayPrimitive[],
     node: HighlightedSkeletonNode,
     ring: SkeletonNodeRing,
     getRingColor: (segmentColor: vec3) => vec3,
-  ): void {
-    const { displayState, nodeSelection, skeletonStore } = this.options;
+  ): Float32Array | undefined {
+    const { displayState, nodeSelection } = this.options;
     const { segmentId } = node;
     if (segmentId !== undefined) {
       // Matches the alpha the shader draws the skeleton with.
@@ -204,7 +258,7 @@ export class SkeletonOverlayPrimitives extends RefCounted {
       if (alpha <= 0) return;
     }
     const position = nodeSelection.toGlobalPosition(
-      skeletonStore.getNode(node.nodeId)?.position ?? node.position,
+      this.getDisplayedPosition(node.nodeId) ?? node.position,
     );
     if (position === undefined) return;
     const segmentColor = this.getSegmentColor(
@@ -223,6 +277,7 @@ export class SkeletonOverlayPrimitives extends RefCounted {
         : "rgba(0, 0, 0, 0.75)",
       ring,
     });
+    return position;
   }
 
   private getSegmentColor(segmentId: bigint | undefined) {

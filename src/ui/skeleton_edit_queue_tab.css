@@ -1,0 +1,175 @@
+/**
+ * @license
+ * Copyright 2026 Google Inc.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+.neuroglancer-skeleton-queue-tab {
+  overflow-y: auto;
+}
+
+.neuroglancer-skeleton-queue {
+  color: #d0d0d0;
+  font-size: 12px;
+  line-height: 1.4;
+  padding: 8px;
+}
+
+.neuroglancer-skeleton-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.neuroglancer-skeleton-queue-title {
+  color: #f0f0f0;
+  font-weight: 600;
+}
+
+.neuroglancer-skeleton-queue-summary {
+  color: #aeb4bb;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.neuroglancer-skeleton-queue-explanation {
+  color: #9ba2aa;
+  margin-top: 6px;
+}
+
+.neuroglancer-skeleton-queue-reload-required {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  border: 1px solid #bd8a3b;
+  background: #342412;
+  color: #f0d6a8;
+  padding: 8px;
+}
+
+.neuroglancer-skeleton-queue-reload-required-title {
+  color: #fff0cf;
+  font-weight: 600;
+}
+
+.neuroglancer-skeleton-queue-reload-required button {
+  cursor: pointer;
+}
+
+.neuroglancer-skeleton-queue-section-title {
+  color: #f0f0f0;
+  font-weight: 600;
+  margin-top: 14px;
+}
+
+.neuroglancer-skeleton-queue-activity-explanation {
+  color: #9ba2aa;
+  margin-top: 3px;
+}
+
+.neuroglancer-skeleton-queue-status {
+  border: 1px solid #3a3a3a;
+  background: #202020;
+  color: #f0f0f0;
+  border-radius: 2px;
+  padding: 2px 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="queued"]
+  .neuroglancer-skeleton-queue-status,
+.neuroglancer-skeleton-queue-row[data-status="preparing"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #65737e;
+  background: #1b252d;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="saving"]
+  .neuroglancer-skeleton-queue-status,
+.neuroglancer-skeleton-queue-row[data-status="reconciling"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #547fbd;
+  background: #11283f;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="reload-required"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #bd8a3b;
+  background: #342412;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="saved"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #4f8f65;
+  background: #15311f;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="not-saved"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #b85b5b;
+  background: #361919;
+}
+
+.neuroglancer-skeleton-queue-row[data-status="reverted"]
+  .neuroglancer-skeleton-queue-status {
+  border-color: #7d6f9e;
+  background: #201b31;
+}
+
+.neuroglancer-skeleton-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.neuroglancer-skeleton-queue-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(70px, auto);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border: 1px solid #2f2f2f;
+  background: #111;
+  padding: 6px;
+}
+
+.neuroglancer-skeleton-queue-activity-action-container {
+  min-width: 0;
+}
+
+.neuroglancer-skeleton-queue-activity-reason {
+  color: #aeb4bb;
+  font-size: 90%;
+  line-height: 1.25;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.neuroglancer-skeleton-queue-action {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.neuroglancer-skeleton-queue-empty-state {
+  color: #9ba2aa;
+  border: 1px solid #2f2f2f;
+  background: #111;
+  padding: 8px;
+}

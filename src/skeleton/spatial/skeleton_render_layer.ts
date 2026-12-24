@@ -55,6 +55,7 @@ import {
   type SkeletonFragmentSource,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
+import type { SpatialSkeletonEditToolState } from "#src/skeleton/edit/edit_tool_state.js";
 import type { SpatialSkeletonEditDisplay } from "#src/skeleton/edit/spatial_skeleton_edit_display.js";
 import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
 import {
@@ -201,6 +202,7 @@ export interface SpatiallyIndexedSkeletonLayerOptions {
   };
   readonly skeletonStore: CompleteSkeletonStore;
   readonly editDisplay: SpatialSkeletonEditDisplay;
+  readonly editTool: SpatialSkeletonEditToolState;
   readonly nodeSelection: SkeletonNodeHighlightSelection;
   readonly overlaySegments: SkeletonOverlaySegments;
 }
@@ -302,6 +304,7 @@ export class SpatiallyIndexedSkeletonLayer
   readonly chunkManager: ChunkManager;
   readonly displayState: SpatiallyIndexedSkeletonLayerOptions["displayState"];
   readonly skeletonStore: CompleteSkeletonStore;
+  private readonly editTool: SpatialSkeletonEditToolState;
   private readonly segmentStates: SpatialSkeletonSegmentStates;
   readonly multiscaleSource: MultiscaleSpatiallyIndexedSkeletonSource;
   private readonly sources: SpatiallyIndexedSkeletonSourceEntry[];
@@ -372,6 +375,7 @@ export class SpatiallyIndexedSkeletonLayer
       displayState,
       skeletonStore,
       editDisplay,
+      editTool,
       nodeSelection,
       overlaySegments,
     } = options;
@@ -379,6 +383,7 @@ export class SpatiallyIndexedSkeletonLayer
     this.chunkManager = multiscaleSource.chunkManager;
     this.displayState = displayState;
     this.skeletonStore = skeletonStore;
+    this.editTool = editTool;
     this.fragmentSource = multiscaleSource.fragmentSource;
     this.editableSource = multiscaleSource.editableSource;
     this.registerDisposer(() => {
@@ -422,6 +427,7 @@ export class SpatiallyIndexedSkeletonLayer
         nodeSelection,
         skeletonStore,
         editDisplay,
+        editTool,
         getBaseSegmentColor: (segmentId) =>
           getBaseObjectColor(displayState, segmentId) as vec3,
       }),
@@ -449,6 +455,9 @@ export class SpatiallyIndexedSkeletonLayer
     );
     this.registerDisposer(
       editDisplay.snapshot.changed.add(this.redrawNeeded.dispatch),
+    );
+    this.registerDisposer(
+      editTool.draggedNode.changed.add(this.redrawNeeded.dispatch),
     );
     this.registerDisposer(
       overlaySegments.changed.add(this.redrawNeeded.dispatch),
@@ -627,7 +636,7 @@ export class SpatiallyIndexedSkeletonLayer
 
   getNode(nodeId: bigint): SkeletonNode | undefined {
     if (nodeId === 0n) return undefined;
-    return this.skeletonStore.getNode(nodeId);
+    return this.editTool.getDisplayedNode(this.skeletonStore.getNode(nodeId));
   }
 
   private drawBrowsePass(
@@ -779,7 +788,7 @@ function updateSpatiallyIndexedSkeletonMouseState(
   const pickedNode = resolveSpatiallyIndexedSkeletonNodePick(
     geometry,
     pickedOffset,
-    base.skeletonStore,
+    base,
   );
   if (pickedNode === undefined) return;
   mouseState.pickedSpatialSkeleton = pickedNode;

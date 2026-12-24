@@ -14,26 +14,118 @@
  * limitations under the License.
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
+import { SPATIAL_SKELETON_RELOAD_REQUIRED_EDIT_REASON } from "#src/skeleton/edit_queue/types.js";
 
+import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
+import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import {
+  executeSpatialSkeletonNodeTrueEndUpdate,
+  executeSpatialSkeletonReroot,
+} from "#src/skeleton/edit/submit_edits.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import { StatusMessage } from "#src/status.js";
+import { WatchableValue } from "#src/trackable_value.js";
 import { CommandRegistry } from "#src/ui/command_registry.js";
 import { bindSkeletonNodeCommands } from "#src/ui/skeleton_node_commands.js";
 import { NullarySignal } from "#src/util/signal.js";
 
-function makeSkeletonLayer(selectedNodeId: bigint) {
+vi.mock("#src/skeleton/edit/submit_edits.js", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  executeSpatialSkeletonNodeTrueEndUpdate: vi.fn(async () => {}),
+  executeSpatialSkeletonReroot: vi.fn(async () => {}),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(executeSpatialSkeletonReroot).mockClear();
+  vi.mocked(executeSpatialSkeletonNodeTrueEndUpdate).mockClear();
+});
+
+function makeNode(
+  nodeId: bigint,
+  parentNodeId: bigint | undefined,
+): SkeletonNode {
+  return {
+    nodeId,
+    segmentId: 42n,
+    position: [Number(nodeId), 0, 0],
+    parentNodeId,
+  };
+}
+
+function makeSkeletonLayer(selectedNodeId: bigint, { loaded = true } = {}) {
+  const nodes = [makeNode(1n, undefined), makeNode(2n, 1n), makeNode(3n, 2n)];
+  const store = new CompleteSkeletonStore();
+  if (loaded) store.replaceSegmentNodes([[42n, nodes]]);
+  const spatialSkeletonEditSession = new SpatialSkeletonEditSession(store);
   const skeletonNodeSelection = {
     selected: { value: { nodeId: selectedNodeId, segmentId: 42n } },
     navigate: vi.fn(),
   };
   const skeletonSourceConnection = {
-    getInspectionDisabledReason: () => undefined,
+    spatialSkeletonEditSession,
+    getActionsDisabledReason: (actions: readonly unknown[]) =>
+      actions.length > 0 &&
+      spatialSkeletonEditSession.getReloadRequired() !== undefined
+        ? SPATIAL_SKELETON_RELOAD_REQUIRED_EDIT_REASON
+        : undefined,
+    actionsDisabledReasonChanged: new NullarySignal(),
   };
   const layer = {
     skeletonNodeSelection,
     skeletonSourceConnection,
+    spatialSkeletonEditSession,
   };
-  return { layer, skeletonNodeSelection };
+  return { layer, nodes, skeletonNodeSelection, skeletonSourceConnection };
+}
+
+function makeReadOnlySkeletonLayer() {
+  const spatialSkeletonEditSession = new SpatialSkeletonEditSession(
+    new CompleteSkeletonStore(),
+  );
+  const skeletonSourceConnection = new SkeletonSourceConnection({
+    spatialSkeletonEditSession,
+    selection: {} as any,
+    overlaySegments: new SkeletonOverlaySegments({
+      segmentationGroupState: new WatchableValue({} as any),
+      skeletonStore: spatialSkeletonEditSession.store,
+      editDisplay: spatialSkeletonEditSession.display,
+      draggedNode: spatialSkeletonEditSession.editTool.draggedNode,
+    }),
+    segmentationGroupState: new WatchableValue({
+      segmentEquivalences: new SharedDisjointUint64Sets(),
+    } as any),
+    skeletonNodeAccess: new WatchableValue({} as any),
+    spatiallyIndexedSkeletonLayer: new WatchableValue({
+      editableSource: undefined,
+    } as any),
+  });
+  return {
+    skeletonNodeSelection: {
+      selected: { value: undefined },
+      navigate: vi.fn(),
+    },
+    spatialSkeletonEditSession,
+    skeletonSourceConnection,
+  };
+}
+
+function requireReload(session: SpatialSkeletonEditSession) {
+  session.markReloadRequired(
+    { reason: "authority-indeterminate" },
+    { origin: undefined },
+  );
+}
+
+function mockTemporaryMessages() {
+  return vi
+    .spyOn(StatusMessage, "showTemporaryMessage")
+    .mockImplementation(() => ({ dispose() {} }) as any);
 }
 
 function makeViewer(
@@ -113,6 +205,145 @@ describe("skeleton node commands", () => {
     expect(second.skeletonNodeSelection.navigate).toHaveBeenCalledWith(
       SkeletonNavigation.ROOT,
     );
+  });
+
+  it("sets the selected node as the skeleton root", () => {
+    const { layer, nodes, skeletonSourceConnection } = makeSkeletonLayer(3n);
+    const { viewer } = makeViewer([layer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-reroot")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(executeSpatialSkeletonReroot).toHaveBeenCalledWith(
+      skeletonSourceConnection,
+      nodes[2],
+    );
+  });
+
+  it("asks to inspect the skeleton before setting a root", () => {
+    const showMessage = mockTemporaryMessages();
+    const { layer } = makeSkeletonLayer(3n, { loaded: false });
+    const { viewer } = makeViewer([layer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-reroot")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(executeSpatialSkeletonReroot).not.toHaveBeenCalled();
+    expect(showMessage).toHaveBeenCalledWith(
+      "Inspect skeleton 42 before editing it.",
+    );
+  });
+
+  it("marks a node that is not a true end as a true end", () => {
+    const { layer, nodes, skeletonSourceConnection } = makeSkeletonLayer(3n);
+    const { viewer } = makeViewer([layer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-toggle-true-end")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(executeSpatialSkeletonNodeTrueEndUpdate).toHaveBeenCalledWith(
+      skeletonSourceConnection,
+      { node: nodes[2], nextIsTrueEnd: true },
+    );
+  });
+
+  it("offers navigation commands but not edit commands for a read-only skeleton layer", () => {
+    const { viewer } = makeViewer([makeReadOnlySkeletonLayer()]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    expect(viewer.commandRegistry.get("skeleton-go-parent")!.enabled).toBe(
+      true,
+    );
+    expect(viewer.commandRegistry.get("skeleton-reroot")!.enabled).toBe(false);
+    expect(
+      viewer.commandRegistry.get("skeleton-toggle-true-end")!.enabled,
+    ).toBe(false);
+    expect(viewer.commandRegistry.get("skeleton-undo")!.enabled).toBe(false);
+  });
+
+  it("reports that there is nothing to undo on a layer without history", () => {
+    const showMessage = mockTemporaryMessages();
+    const { layer } = makeSkeletonLayer(3n);
+    const undoLatestEdit = vi.spyOn(
+      layer.spatialSkeletonEditSession,
+      "undoLatestEdit",
+    );
+    const { viewer } = makeViewer([layer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-undo")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(undoLatestEdit).not.toHaveBeenCalled();
+    expect(showMessage).toHaveBeenCalledWith("Nothing to undo.");
+  });
+
+  it("an undo while a page reload is required asks for the reload", () => {
+    const showMessage = mockTemporaryMessages();
+    const { layer } = makeSkeletonLayer(3n);
+    requireReload(layer.spatialSkeletonEditSession);
+    const { viewer } = makeViewer([layer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-undo")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(showMessage).toHaveBeenCalledWith(
+      "Reload the page before making more skeleton edits.",
+    );
+  });
+
+  it("does not undo on a hidden selected layer while several editable layers are visible", () => {
+    const showMessage = mockTemporaryMessages();
+    const first = makeSkeletonLayer(3n);
+    const second = makeSkeletonLayer(3n);
+    const hidden = makeSkeletonLayer(3n);
+    const { viewer, managedLayers } = makeViewer(
+      [first.layer, second.layer, hidden.layer],
+      hidden.layer,
+    );
+    managedLayers[2].visible = false;
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-undo")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(showMessage).toHaveBeenCalledWith(
+      "Select a visible skeleton layer that supports this command.",
+    );
+  });
+
+  it("undoes on the editable layer while a read-only skeleton layer is also visible", () => {
+    const showMessage = mockTemporaryMessages();
+    const readOnlyLayer = makeReadOnlySkeletonLayer();
+    const { layer: editableLayer } = makeSkeletonLayer(3n);
+    const editableCanUndo = vi.spyOn(
+      editableLayer.spatialSkeletonEditSession,
+      "canUndoEdit",
+    );
+    const readOnlyCanUndo = vi.spyOn(
+      readOnlyLayer.spatialSkeletonEditSession,
+      "canUndoEdit",
+    );
+    const { viewer } = makeViewer([readOnlyLayer, editableLayer]);
+    bindSkeletonNodeCommands(viewer as any);
+
+    viewer.commandRegistry
+      .get("skeleton-undo")!
+      .invoke({ dispatchTarget: viewer.element });
+
+    expect(editableCanUndo).toHaveBeenCalled();
+    expect(readOnlyCanUndo).not.toHaveBeenCalled();
+    expect(showMessage).toHaveBeenCalledWith("Nothing to undo.");
   });
 
   it("hides skeleton commands while the only skeleton layer is hidden", () => {

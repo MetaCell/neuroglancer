@@ -24,7 +24,7 @@ import type {
   SpatialSkeletonCommandContext,
   SpatialSkeletonEditCommand,
 } from "#src/skeleton/edit_queue/edit_commands.js";
-import { getSpatialSkeletonActionSupportLabel } from "#src/skeleton/edit_queue/edit_commands.js";
+import { SPATIAL_SKELETON_ACTION_DESCRIPTIONS } from "#src/skeleton/edit_queue/edit_commands.js";
 import { SpatialSkeletonInspectionRequiredError } from "#src/skeleton/edit_queue/edit_errors.js";
 import type {
   SpatialSkeletonPreparedQueueInput,
@@ -55,7 +55,7 @@ function releaseInputReferences(bindings: readonly QueueInputBinding[]) {
 }
 
 function getActionDescription(command: SpatialSkeletonEditCommand) {
-  return getSpatialSkeletonActionSupportLabel(command.action);
+  return SPATIAL_SKELETON_ACTION_DESCRIPTIONS[command.action].supportLabel;
 }
 
 // An earlier queued merge may have moved a node into another skeleton.
