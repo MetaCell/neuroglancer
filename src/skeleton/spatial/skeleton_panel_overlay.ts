@@ -47,7 +47,25 @@ export interface SkeletonNodeHighlightMarker {
   readonly ring: SkeletonNodeRing;
 }
 
-export type SkeletonPanelOverlayPrimitive = SkeletonNodeHighlightMarker;
+/** Marks a node of a queued edit whose result is not shown yet. */
+export interface SkeletonPendingEditMarker {
+  readonly kind: "pendingEditMarker";
+  readonly position: Float32Array;
+  readonly label: string;
+  readonly ring: SkeletonNodeRing;
+}
+
+export interface SkeletonPendingEditConnector {
+  readonly kind: "pendingEditConnector";
+  readonly from: Float32Array;
+  readonly to: Float32Array;
+  readonly width: number;
+}
+
+export type SkeletonPanelOverlayPrimitive =
+  | SkeletonNodeHighlightMarker
+  | SkeletonPendingEditMarker
+  | SkeletonPendingEditConnector;
 
 // Distance in front of the camera, from the depth row of `mat4.perspective` or `mat4.ortho`.
 function getEyeDepth(projectionMat: mat4, normalizedDeviceZ: number) {
@@ -213,13 +231,37 @@ export class SkeletonPanelOverlay extends RefCounted implements PanelOverlay {
   ): boolean {
     const { style } = element;
     element.dataset.kind = primitive.kind;
+    if (primitive.kind === "pendingEditConnector") {
+      const from = project(primitive.from);
+      const to = project(primitive.to);
+      if (from === undefined || to === undefined) return false;
+      const deltaX = to.x - from.x;
+      const deltaY = to.y - from.y;
+      style.setProperty(
+        "--connector-length",
+        `${Math.hypot(deltaX, deltaY)}px`,
+      );
+      style.setProperty("--connector-width", `${primitive.width}px`);
+      style.opacity = `${Math.min(from.opacity, to.opacity)}`;
+      style.transform = `translate(${from.x}px, ${from.y}px) rotate(${Math.atan2(deltaY, deltaX)}rad)`;
+      element.textContent = "";
+      return true;
+    }
     const point = project(primitive.position);
     if (point === undefined) return false;
     const { diameter, borderWidth } = primitive.ring;
     style.setProperty("--ring-diameter", `${diameter}px`);
     style.setProperty("--ring-border-width", `${borderWidth}px`);
-    style.setProperty("--ring-color", primitive.color);
-    style.setProperty("--ring-outline-color", primitive.outlineColor);
+    if (primitive.kind === "marker") {
+      style.setProperty("--ring-color", primitive.color);
+      style.setProperty("--ring-outline-color", primitive.outlineColor);
+      element.textContent = "";
+    } else {
+      // The style sheet gives a pending-edit marker its colours.
+      style.removeProperty("--ring-color");
+      style.removeProperty("--ring-outline-color");
+      element.textContent = primitive.label;
+    }
     style.opacity = `${point.opacity}`;
     style.transform = `translate(${point.x - diameter / 2}px, ${point.y - diameter / 2}px)`;
     return true;

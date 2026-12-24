@@ -172,4 +172,36 @@ describe("PromiseConcurrencyLimiter", () => {
     await expect(abortedTaskResult).resolves.toBeUndefined();
     expect(waitingTask.started).toBe(true);
   });
+
+  test("starts a prioritized task ahead of tasks queued before it", async () => {
+    const limiter = new PromiseConcurrencyLimiter(() => 1);
+    const runningTask = makeDeferredTask();
+    const earlierQueuedTask = makeDeferredTask();
+    const prioritizedTask = makeDeferredTask();
+    const runningTaskResult = limiter.run(runningTask.task);
+    void limiter.run(earlierQueuedTask.task);
+    void limiter.run(prioritizedTask.task, { isPrioritized: () => true });
+    runningTask.resolve();
+    await runningTaskResult;
+    expect(prioritizedTask.started).toBe(true);
+    expect(earlierQueuedTask.started).toBe(false);
+  });
+
+  test("starts a task prioritized after it was queued ahead of the others", async () => {
+    const limiter = new PromiseConcurrencyLimiter(() => 1);
+    const runningTask = makeDeferredTask();
+    const earlierQueuedTask = makeDeferredTask();
+    const prioritizedTask = makeDeferredTask();
+    let prioritizedTaskIsUrgent = false;
+    const runningTaskResult = limiter.run(runningTask.task);
+    void limiter.run(earlierQueuedTask.task, { isPrioritized: () => false });
+    void limiter.run(prioritizedTask.task, {
+      isPrioritized: () => prioritizedTaskIsUrgent,
+    });
+    prioritizedTaskIsUrgent = true;
+    runningTask.resolve();
+    await runningTaskResult;
+    expect(prioritizedTask.started).toBe(true);
+    expect(earlierQueuedTask.started).toBe(false);
+  });
 });

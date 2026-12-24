@@ -19,6 +19,7 @@ import {
   type SkeletonFragmentSource,
   type SkeletonSpatialIndexMetadata,
 } from "#src/skeleton/api.js";
+import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
 import {
   freeSkeletonChunkGPUMemory,
   type PackedSkeletonGeometry,
@@ -202,6 +203,7 @@ export function disposeSpatiallyIndexedSkeletonSourceRuntimeState(
 
 export abstract class MultiscaleSpatiallyIndexedSkeletonSource extends MultiscaleSliceViewChunkSource<SpatiallyIndexedSkeletonSource> {
   abstract readonly fragmentSource: SkeletonFragmentSource;
+  abstract readonly editableSource: EditableSkeletonSource | undefined;
   private readonly levelSpecs: SpatiallyIndexedSkeletonChunkSpecification[];
 
   constructor(

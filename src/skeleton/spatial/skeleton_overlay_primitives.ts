@@ -15,11 +15,22 @@
  */
 
 /**
- * @file Computes the rings drawn over the selected and hovered skeleton nodes.
+ * @file Computes the overlay primitives drawn over skeleton nodes: rings on the
+ * selected and hovered nodes, and markers on queued edits.
  */
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
+import type { PendingEditGlyph } from "#src/skeleton/edit/pending_edit_markers.js";
+import {
+  buildPendingEditGlyphs,
+  getPendingEditGlyphPrimitives,
+} from "#src/skeleton/edit/pending_edit_markers.js";
+import type {
+  SpatialSkeletonDisplaySnapshot,
+  SpatialSkeletonEditDisplay,
+} from "#src/skeleton/edit/spatial_skeleton_edit_display.js";
+import { PROVISIONAL_SEGMENT_COLOR } from "#src/skeleton/provisional_segment_color.js";
 import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type {
   SkeletonNodeRing,
@@ -75,24 +86,41 @@ export interface SkeletonOverlayPrimitivesDisplayState {
   readonly segmentSelectionState: { readonly baseValue: bigint | undefined };
 }
 
-export type SkeletonOverlayNodeLookup = Pick<CompleteSkeletonStore, "getNode">;
+export type SkeletonOverlayNodeLookup = Pick<
+  CompleteSkeletonStore,
+  "getNode" | "generationClock"
+>;
+
+export type SkeletonOverlayEditDisplay = Pick<
+  SpatialSkeletonEditDisplay,
+  "snapshot" | "provisionalSegmentIds"
+>;
 
 export interface SkeletonOverlayPrimitivesOptions {
   readonly displayState: SkeletonOverlayPrimitivesDisplayState;
   readonly nodeSelection: SkeletonNodeHighlightSelection;
   readonly skeletonStore: SkeletonOverlayNodeLookup;
+  readonly editDisplay: SkeletonOverlayEditDisplay;
   readonly getBaseSegmentColor: (segmentId: bigint) => vec3;
 }
 
 export class SkeletonOverlayPrimitives extends RefCounted {
   readonly changed = new NullarySignal();
+  private pendingEditGlyphs:
+    | {
+        readonly displaySnapshot: SpatialSkeletonDisplaySnapshot;
+        readonly storeGenerationClock: number;
+        readonly glyphs: readonly PendingEditGlyph[];
+      }
+    | undefined;
 
   constructor(private readonly options: SkeletonOverlayPrimitivesOptions) {
     super();
-    const { nodeSelection } = options;
+    const { nodeSelection, editDisplay } = options;
     for (const signal of [
       nodeSelection.selected.changed,
       nodeSelection.hovered.changed,
+      editDisplay.snapshot.changed,
     ]) {
       this.registerDisposer(signal.add(this.changed.dispatch));
     }
@@ -100,7 +128,7 @@ export class SkeletonOverlayPrimitives extends RefCounted {
 
   /** Omits a node whose position is unavailable or whose skeleton is not drawn. */
   computePrimitives(ring: SkeletonNodeRing): SkeletonPanelOverlayPrimitive[] {
-    const { displayState, nodeSelection } = this.options;
+    const { displayState, nodeSelection, editDisplay } = this.options;
     const objectAlpha = displayState.objectAlpha.value;
     const hiddenObjectAlpha = displayState.hiddenObjectAlpha.value;
     if (objectAlpha <= 0 && hiddenObjectAlpha <= 0) return [];
@@ -123,7 +151,39 @@ export class SkeletonOverlayPrimitives extends RefCounted {
         ),
       );
     }
+    if (editDisplay.snapshot.value.pendingEdits.length !== 0) {
+      primitives.push(
+        ...getPendingEditGlyphPrimitives(
+          this.getPendingEditGlyphs(),
+          ring,
+          (modelPosition) => nodeSelection.toGlobalPosition(modelPosition),
+        ),
+      );
+    }
     return primitives;
+  }
+
+  private getPendingEditGlyphs() {
+    const { skeletonStore, editDisplay } = this.options;
+    const displaySnapshot = editDisplay.snapshot.value;
+    const storeGenerationClock = skeletonStore.generationClock;
+    let cached = this.pendingEditGlyphs;
+    if (
+      cached === undefined ||
+      cached.displaySnapshot !== displaySnapshot ||
+      cached.storeGenerationClock !== storeGenerationClock
+    ) {
+      cached = {
+        displaySnapshot,
+        storeGenerationClock,
+        glyphs: buildPendingEditGlyphs(
+          displaySnapshot.pendingEdits,
+          (nodeId) => skeletonStore.getNode(nodeId)?.position,
+        ),
+      };
+      this.pendingEditGlyphs = cached;
+    }
+    return cached.glyphs;
   }
 
   private addMarker(
@@ -167,6 +227,9 @@ export class SkeletonOverlayPrimitives extends RefCounted {
 
   private getSegmentColor(segmentId: bigint | undefined) {
     if (segmentId === undefined) return undefined;
+    if (this.options.editDisplay.provisionalSegmentIds.has(segmentId)) {
+      return PROVISIONAL_SEGMENT_COLOR;
+    }
     return vec3.clone(this.options.getBaseSegmentColor(segmentId));
   }
 }

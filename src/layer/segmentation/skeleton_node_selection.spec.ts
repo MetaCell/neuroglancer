@@ -193,11 +193,12 @@ function makeSelectionHarness(
     getNode: (nodeId: bigint) =>
       loadedNodes.find((node) => node.nodeId === nodeId),
   } as unknown as SpatiallyIndexedSkeletonLayer);
+  const skeletonStore = new CompleteSkeletonStore();
   const selection = new SkeletonNodeSelection({
     layer,
     skeletonNodeAccess,
     spatiallyIndexedSkeletonLayer,
-    skeletonStore: new CompleteSkeletonStore(),
+    skeletonStore,
   });
   const readLayerEntry = () =>
     selectionState.value?.layers.find((entry) => entry.layer === layer)
@@ -207,12 +208,71 @@ function makeSelectionHarness(
     selectionState,
     setLayerPosition,
     readLayerEntry,
+    skeletonStore,
+  };
+}
+
+function makeHints(
+  hints: {
+    nodeIdRemappings?: [bigint, bigint][];
+    segmentIdRemappings?: [bigint, bigint][];
+  } = {},
+) {
+  return {
+    nodeIdRemappings: new Map(hints.nodeIdRemappings),
+    segmentIdRemappings: new Map(hints.segmentIdRemappings),
+    segmentVisibility: [],
+    selectedNode: undefined,
   };
 }
 
 describe("SkeletonNodeSelection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("a pinned node selection follows the node when the server renumbers it", () => {
+    const { selection, selectionState, readLayerEntry } =
+      makeSelectionHarness();
+    selection.select(5n, true, { segmentId: 1n, position: [1, 2, 3] });
+
+    selection.applyPreviewUiHints(makeHints({ nodeIdRemappings: [[5n, 9n]] }));
+
+    expect(readLayerEntry()?.nodeId).toBe(9n);
+    expect(selectionState.pin.value).toBe(true);
+    expect(selection.selected.value).toEqual({
+      nodeId: 9n,
+      segmentId: 1n,
+      position: new Float32Array([1, 2, 3]),
+    });
+  });
+
+  it("a pinned node selection moves to the surviving skeleton after a merge", () => {
+    const { selection, readLayerEntry } = makeSelectionHarness();
+    selection.select(5n, true, { segmentId: 1n });
+
+    selection.applyPreviewUiHints(
+      makeHints({ segmentIdRemappings: [[1n, 2n]] }),
+    );
+
+    expect(readLayerEntry()?.value).toBe(2n);
+    expect(selection.selected.value?.segmentId).toBe(2n);
+  });
+
+  it("the selection follows a node into a new skeleton", () => {
+    const { selection, readLayerEntry, skeletonStore } = makeSelectionHarness();
+    skeletonStore.replaceSegmentNodes([
+      [1n, [{ nodeId: 5n, segmentId: 1n, position: [1, 2, 3] }]],
+    ]);
+    selection.select(5n, true);
+
+    skeletonStore.replaceSegmentNodes([
+      [1n, []],
+      [2n, [{ nodeId: 5n, segmentId: 2n, position: [1, 2, 3] }]],
+    ]);
+
+    expect(readLayerEntry()?.value).toBe(2n);
+    expect(selection.selected.value?.segmentId).toBe(2n);
   });
 
   it("selecting a node shows it in the Selection panel with its skeleton and position", () => {
