@@ -17,6 +17,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import {
+  SpatialSkeletonEditSession,
+  SpatialSkeletonSessionPreviewTarget,
+} from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import { SpatialSkeletonEditPreview } from "#src/skeleton/edit_queue/preview.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import {
   buildSpatiallyIndexedSkeletonOverlayGeometry,
@@ -76,7 +81,8 @@ function makeOverlaySegments(
     skeletonLayer?: SpatiallyIndexedSkeletonLayer;
   } = {},
 ) {
-  const state = new CompleteSkeletonStore();
+  const session = new SpatialSkeletonEditSession(new CompleteSkeletonStore());
+  const state = session.store;
   const visibleSegments = new Uint64Set();
   visibleSegments.add([...(options.visible ?? [])]);
   const overlaySegments = new SkeletonOverlaySegments({
@@ -86,13 +92,14 @@ function makeOverlaySegments(
       useTemporaryVisibleSegments: new WatchableValue(false),
     } as unknown as VisibleSegmentsState),
     skeletonStore: state,
+    editDisplay: session.display,
   });
   const skeletonLayer =
     options.skeletonLayer ?? ({} as SpatiallyIndexedSkeletonLayer);
   let frameNumber = 0;
   const drawFrame = () =>
     overlaySegments.updateGeometries(skeletonLayer, ++frameNumber);
-  return { overlaySegments, state, visibleSegments, drawFrame };
+  return { overlaySegments, session, state, visibleSegments, drawFrame };
 }
 
 function makeLoadingSkeletonLayer() {
@@ -109,6 +116,28 @@ function makeLoadingSkeletonLayer() {
     },
   } as unknown as SpatiallyIndexedSkeletonLayer;
   return { skeletonLayer, requestedSegmentIds };
+}
+
+function deleteOnlyNode(
+  session: SpatialSkeletonEditSession,
+  segmentId: bigint,
+  nodeId: bigint,
+) {
+  const preview = new SpatialSkeletonEditPreview(
+    new SpatialSkeletonSessionPreviewTarget(session.store, session.display),
+  );
+  const segment = preview.getOrCreateSegmentHandle(segmentId);
+  const node = preview.getOrCreateNodeHandle(nodeId);
+  preview.applyAuthoritativeRead(
+    [{ segmentId, snapshot: session.store.getSnapshot(segmentId) }],
+    {
+      expectedGenerations: new Map([
+        [segmentId, session.store.getSegmentGeneration(segmentId)],
+      ]),
+    },
+  );
+  preview.preparePreview(1, { delta: { kind: "delete", segment, node } });
+  preview.stagePreview(1);
 }
 
 function getExcludedSegmentIds(overlaySegments: SkeletonOverlaySegments) {
@@ -131,6 +160,50 @@ describe("SkeletonOverlaySegments", () => {
     expect(retained).toContain(1n);
     expect(retained).not.toContain(2n);
     expect(retained).toContain(25n);
+  });
+
+  it("a skeleton keeps its overlay when the server assigns its real ID", () => {
+    const { overlaySegments } = makeOverlaySegments();
+    overlaySegments.retain(5n);
+
+    overlaySegments.remap(new Map([[5n, 9n]]));
+
+    expect(overlaySegments.getRetainedSegmentIds()).toEqual([9n]);
+    expect(getExcludedSegmentIds(overlaySegments)).toEqual([9n]);
+  });
+
+  it("two provisional skeletons that become one keep the newer edit's place in the pool", () => {
+    const { overlaySegments } = makeOverlaySegments();
+    overlaySegments.retain(1n);
+    overlaySegments.retain(100n);
+    overlaySegments.retain(2n);
+    overlaySegments.remap(
+      new Map([
+        [1n, 50n],
+        [2n, 50n],
+      ]),
+    );
+
+    // Two skeletons and 23 more edits overflow the pool of 24 by one.
+    for (let segmentId = 200n; segmentId < 223n; ++segmentId) {
+      overlaySegments.retain(segmentId);
+    }
+
+    const retained = overlaySegments.getRetainedSegmentIds();
+    expect(retained).toContain(50n);
+    expect(retained).not.toContain(100n);
+  });
+
+  it("hides the browse copy of a skeleton that a pending edit removed", () => {
+    const { overlaySegments, session, drawFrame } = makeOverlaySegments({
+      visible: [23n],
+    });
+    session.store.replaceSegmentNodes([[23n, [makeNode(1n, 23n)]]]);
+
+    deleteOnlyNode(session, 23n, 1n);
+
+    expect(getExcludedSegmentIds(overlaySegments)).toEqual([23n]);
+    expect(drawFrame().has(23n)).toBe(false);
   });
 
   it("hides the browse copy of a skeleton while its node is dragged, and shows it again on release", () => {

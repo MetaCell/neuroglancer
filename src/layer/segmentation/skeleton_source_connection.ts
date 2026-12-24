@@ -14,8 +14,19 @@
  * limitations under the License.
  */
 
+/**
+ * @file Reports whether the active skeleton source of a segmentation layer can
+ * be inspected, and forgets the edit session's state when the source changes.
+ */
+
+import type { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
+import { SkeletonPreviewHintTarget } from "#src/layer/segmentation/skeleton_preview_hint_target.js";
+import type { SegmentationGroupState } from "#src/segmentation_display_state/frontend.js";
+import type {
+  SpatialSkeletonEditSession,
+  SpatialSkeletonLayerContext,
+} from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
-import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
@@ -23,8 +34,10 @@ import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
 export interface SkeletonSourceConnectionOptions {
-  readonly skeletonStore: CompleteSkeletonStore;
+  readonly spatialSkeletonEditSession: SpatialSkeletonEditSession;
+  readonly selection: SkeletonNodeSelection;
   readonly overlaySegments: SkeletonOverlaySegments;
+  readonly segmentationGroupState: WatchableValueInterface<SegmentationGroupState>;
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
@@ -33,15 +46,20 @@ export interface SkeletonSourceConnectionOptions {
   >;
 }
 
-export class SkeletonSourceConnection extends RefCounted {
+export class SkeletonSourceConnection
+  extends RefCounted
+  implements SpatialSkeletonLayerContext
+{
+  readonly previewHintTarget: SkeletonPreviewHintTarget;
   private activeSource: MultiscaleSpatiallyIndexedSkeletonSource | undefined;
 
   constructor(private readonly options: SkeletonSourceConnectionOptions) {
     super();
+    this.previewHintTarget = new SkeletonPreviewHintTarget(options);
   }
 
-  get skeletonStore() {
-    return this.options.skeletonStore;
+  get spatialSkeletonEditSession() {
+    return this.options.spatialSkeletonEditSession;
   }
 
   getSpatiallyIndexedSkeletonLayer() {
@@ -59,7 +77,7 @@ export class SkeletonSourceConnection extends RefCounted {
     const previousSource = this.activeSource;
     this.activeSource = source;
     if (previousSource !== undefined && previousSource !== source) {
-      this.skeletonStore.clear();
+      this.spatialSkeletonEditSession.clearRuntimeState();
       this.options.overlaySegments.clear();
     }
   }

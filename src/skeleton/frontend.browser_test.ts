@@ -43,6 +43,8 @@ import {
   vertexPositionAttribute,
 } from "#src/skeleton/frontend.js";
 import { uploadSegmentIdTexture } from "#src/skeleton/spatial/frontend.js";
+import { SpatialSkeletonSegmentStates } from "#src/skeleton/spatial/segment_states.js";
+import { Uint64Set } from "#src/uint64_set.js";
 import { packColor } from "#src/util/color.js";
 import { DataType } from "#src/util/data_type.js";
 import { RefCounted } from "#src/util/disposable.js";
@@ -145,12 +147,16 @@ function makeRenderHelper(
     mode?: SkeletonRenderMode3d;
     lineWidth?: number;
     targetIsSliceView?: boolean;
-    segmentStates?: [bigint, SkeletonSegmentState][];
+    segmentStates?: [bigint, SkeletonSegmentState][] | HashMapUint64;
   },
 ) {
-  const segmentStatesHashMap = new HashMapUint64();
-  for (const [segmentId, state] of options.segmentStates ?? []) {
-    segmentStatesHashMap.set(segmentId, BigInt(state));
+  let segmentStatesHashMap = options.segmentStates;
+  if (!(segmentStatesHashMap instanceof HashMapUint64)) {
+    const states = segmentStatesHashMap ?? [];
+    segmentStatesHashMap = new HashMapUint64();
+    for (const [segmentId, state] of states) {
+      segmentStatesHashMap.set(segmentId, BigInt(state));
+    }
   }
   const base = {
     vertexAttributes: [vertexPositionAttribute],
@@ -443,6 +449,62 @@ describe("skeleton render helper", () => {
       expect(readPixel(framebuffer, OffscreenTextures.COLOR, 0.5, 0)[3]).toBe(
         1,
       );
+    });
+  });
+
+  it("hides in chunks, and draws red outside them, a provisional skeleton that another pass draws whole", () => {
+    segmentationLayerTest((displayState, gl, resources) => {
+      const framebuffer = makeOffscreenFramebuffer(gl, 16);
+      const excludedFromChunks = new Uint64Set();
+      const provisional = new Uint64Set();
+      excludedFromChunks.add(2n);
+      provisional.add(2n);
+      const segmentStates = new SpatialSkeletonSegmentStates(
+        excludedFromChunks,
+        provisional,
+      );
+      segmentStates.update();
+      const [chunkRenderHelper, wholeRenderHelper] = [
+        SkeletonGeometryKind.SPATIAL_INDEX_CHUNK,
+        SkeletonGeometryKind.SEGMENT_PER_VERTEX,
+      ].map((geometryKind) =>
+        makeRenderHelper(displayState, gl, resources, {
+          mode: SkeletonRenderMode3d.LINES_AND_POINTS,
+          lineWidth: 2,
+          geometryKind,
+          segmentStates: segmentStates.hashMap,
+        }),
+      );
+      displayState.segmentationGroupState.value.visibleSegments.add(2n);
+      setSegmentColor(displayState, 2n, vec3.fromValues(0, 0, 1));
+      const chunk = makeGeometry(gl, [[-0.5, 0, 0]], [], [2n]);
+      const skeleton = makeGeometry(gl, [[0.5, 0, 0]], [], [2n]);
+
+      chunkRenderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [
+          {
+            geometry: chunk,
+            chunkBounds: {
+              gridPosition: vec3.fromValues(-1, -0.5, -0.5),
+              size: vec3.fromValues(2, 2, 2),
+            },
+          },
+        ],
+      );
+      wholeRenderHelper.draw(
+        makeRenderContext(perspectivePanelEmit, 16),
+        makeDrawOptions(resources),
+        () => [{ geometry: skeleton }],
+      );
+
+      expect(readPixel(framebuffer, OffscreenTextures.COLOR, -0.5, 0)[3]).toBe(
+        0,
+      );
+      expect([
+        ...readPixel(framebuffer, OffscreenTextures.COLOR, 0.5, 0),
+      ]).toEqual([1, 0, 0, 1]);
     });
   });
 

@@ -39,6 +39,29 @@ export const SpatialSkeletonActions = {
 export type SpatialSkeletonAction =
   (typeof SpatialSkeletonActions)[keyof typeof SpatialSkeletonActions];
 
+const spatialSkeletonActionSupportLabels: Record<
+  SpatialSkeletonAction,
+  string
+> = {
+  [SpatialSkeletonActions.addNodes]: "node creation",
+  [SpatialSkeletonActions.insertNodes]: "node insertion",
+  [SpatialSkeletonActions.moveNodes]: "node movement",
+  [SpatialSkeletonActions.deleteNodes]: "node deletion",
+  [SpatialSkeletonActions.reroot]: "skeleton rerooting",
+  [SpatialSkeletonActions.editNodeDescription]: "node description editing",
+  [SpatialSkeletonActions.editNodeTrueEnd]: "node true-end editing",
+  [SpatialSkeletonActions.editNodeRadius]: "node radius editing",
+  [SpatialSkeletonActions.editNodeConfidence]: "node confidence editing",
+  [SpatialSkeletonActions.mergeSkeletons]: "skeleton merging",
+  [SpatialSkeletonActions.splitSkeletons]: "skeleton splitting",
+};
+
+export function getSpatialSkeletonActionSupportLabel(
+  action: SpatialSkeletonAction,
+) {
+  return spatialSkeletonActionSupportLabels[action];
+}
+
 export interface SpatialSkeletonCommandContext {
   readonly identities: SpatialSkeletonIdentityService;
 }

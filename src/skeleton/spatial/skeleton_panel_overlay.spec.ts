@@ -295,6 +295,48 @@ describe("SkeletonPanelOverlay", () => {
     expect(Number(ring3d.style.opacity)).toBe(1);
   });
 
+  it("joins the two nodes of a queued edit with a connector that ends at both", () => {
+    const [connector] = getDrawnElements(
+      drawOverlay(
+        [
+          {
+            kind: "pendingEditConnector",
+            from: Float32Array.of(0, 0, 0),
+            to: Float32Array.of(1, 0, 0),
+            width: 2,
+          },
+        ],
+        { width: 200, height: 100, clipDepth: 4 },
+      ),
+    );
+
+    expect(connector.dataset.kind).toBe("pendingEditConnector");
+    // One unit along x is 50 pixels in a 200 pixel panel that shows 4 units.
+    expect(connector.style.getPropertyValue("--connector-length")).toBe("50px");
+    expect(connector.style.transform).toBe(
+      "translate(100px, 50px) rotate(0rad)",
+    );
+  });
+
+  it("labels the ring of a queued edit with the edit's kind", () => {
+    const [marker] = getDrawnElements(
+      drawOverlay(
+        [
+          {
+            kind: "pendingEditMarker",
+            position: Float32Array.of(0, 0, 0),
+            label: "×",
+            ring: { diameter: 10, borderWidth: 3 },
+          },
+        ],
+        { width: 200, height: 100, clipDepth: 4 },
+      ),
+    );
+
+    expect(marker.textContent).toBe("×");
+    expect(marker.style.transform).toBe("translate(95px, 45px)");
+  });
+
   it("hides the overlay while there is nothing to draw", () => {
     const primitives = [makeMarker([0, 0, 0], 10)];
     const overlay = drawOverlay(primitives, {
