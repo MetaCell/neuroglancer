@@ -621,6 +621,11 @@ export class SpatiallyIndexedSkeletonLayer
     return this.editSession.getCachedSegmentNodes(segmentId);
   }
 
+  getExportGeometry() {
+    const toNanometers = this.multiscaleSource.skeletonToNanometers;
+    return toNanometers === undefined ? undefined : { toNanometers };
+  }
+
   get parentsInferred() {
     return (
       this.fragmentSource?.edgeDirection === SkeletonEdgeDirection.UNDIRECTED

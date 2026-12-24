@@ -85,6 +85,7 @@ import {
 } from "#src/ui/skeleton_tool_base.js";
 import { makeToolButton } from "#src/ui/tool.js";
 import type { ArraySpliceOp } from "#src/util/array.js";
+import { saveBlobToFile } from "#src/util/file_download.js";
 import * as matrix from "#src/util/matrix.js";
 import { formatScaleWithUnitAsString } from "#src/util/si_units.js";
 import { Signal } from "#src/util/signal.js";
@@ -206,6 +207,9 @@ export class SkeletonTab extends Tab {
     nodesSummaryBar.className = "neuroglancer-skeleton-summary-bar";
     const nodesSummary = document.createElement("div");
     nodesSummary.className = "neuroglancer-skeleton-summary";
+    const exportSwcButton = document.createElement("button");
+    exportSwcButton.type = "button";
+    exportSwcButton.textContent = "Export SWC";
     const disconnectedBadge = document.createElement("div");
     disconnectedBadge.className = "neuroglancer-skeleton-disconnected";
     disconnectedBadge.textContent = "Disconnected";
@@ -246,6 +250,7 @@ export class SkeletonTab extends Tab {
     nodesSection.appendChild(preparationStatus);
     nodesSummaryBar.appendChild(nodesSummary);
     nodesSummaryBar.appendChild(disconnectedBadge);
+    nodesSummaryBar.appendChild(exportSwcButton);
     nodesSection.appendChild(nodesSummaryBar);
     nodesSection.appendChild(nodesList.element);
     element.appendChild(nodesSection);
@@ -445,6 +450,28 @@ export class SkeletonTab extends Tab {
         )?.state;
       return getSegmentIdFromLayerSelectionValue(layerSelectionState);
     };
+
+    const updateExportButton = (segmentId: bigint | undefined) => {
+      const reason =
+        layer.skeletonSourceConnection.getSwcExportDisabledReason(segmentId);
+      exportSwcButton.disabled = reason !== undefined;
+      exportSwcButton.title =
+        reason ?? "Download the complete local skeleton as SWC";
+    };
+
+    exportSwcButton.addEventListener("click", () => {
+      const segmentId = getSelectedSegmentId();
+      if (segmentId === undefined) return;
+      try {
+        const text = layer.exportSkeletonAsSwc(segmentId);
+        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+        saveBlobToFile(blob, `skeleton-${segmentId}.swc`);
+      } catch (error) {
+        StatusMessage.showTemporaryMessage(
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    });
 
     const getDetailsPreparationState = () => {
       const selectedSegmentId = getSelectedSegmentId();
@@ -1306,6 +1333,7 @@ export class SkeletonTab extends Tab {
     const refreshNodes = () => {
       const skeletonLayer = layer.spatiallyIndexedSkeletonLayer.value;
       const selectedSegmentId = getSelectedSegmentId();
+      updateExportButton(selectedSegmentId);
       const cachedSelectedSegmentNodes =
         selectedSegmentId === undefined
           ? undefined
@@ -1349,6 +1377,7 @@ export class SkeletonTab extends Tab {
     };
 
     const updateGateStatus = () => {
+      updateExportButton(getSelectedSegmentId());
       findPathButton.hidden =
         layer.skeletonSourceConnection.getFindPathContext() === undefined;
       updatePreparationStatus();

@@ -34,6 +34,7 @@ import { SpatialSkeletonInspectionRequiredError } from "#src/skeleton/edit_queue
 import type { SpatialSkeletonQueueInputRequirement } from "#src/skeleton/edit_queue/queue_input.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { resolveSkeletonParents } from "#src/skeleton/topology.js";
+import { arraysEqual } from "#src/util/array.js";
 import { bigintCompare } from "#src/util/bigint.js";
 import { PromiseConcurrencyLimiter } from "#src/util/promise_concurrency_limiter.js";
 
@@ -124,6 +125,10 @@ function cloneSkeletonNode(node: SkeletonNode): SkeletonNode {
   return {
     ...node,
     position: new Float32Array(node.position),
+    labels:
+      node.labels === undefined || Object.isFrozen(node.labels)
+        ? node.labels
+        : Object.freeze([...node.labels]),
   };
 }
 
@@ -150,6 +155,10 @@ function cachedSkeletonNodesEqual(a: SkeletonNode, b: SkeletonNode) {
     a.segmentId !== b.segmentId ||
     a.parentNodeId !== b.parentNodeId ||
     a.description !== b.description ||
+    (a.labels !== b.labels &&
+      (a.labels === undefined ||
+        b.labels === undefined ||
+        !arraysEqual(a.labels, b.labels))) ||
     !skeletonNodeAttributesEqual(a.attributes, b.attributes) ||
     a.position.length !== b.position.length
   ) {

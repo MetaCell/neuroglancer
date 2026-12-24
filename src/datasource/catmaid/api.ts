@@ -996,6 +996,7 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
     );
     return currentNodes.map((n) => {
       const nodeId = parseCatmaidId(n[0]);
+      const labels = labelsByNodeId.get(nodeId);
       return {
         nodeId,
         parentNodeId: parseOptionalCatmaidId(n[1]),
@@ -1009,6 +1010,11 @@ export class CatmaidClient implements CatmaidSpatialSkeletonEditApi {
           isTrueEnd: trueEndByNodeId.has(nodeId),
         }),
         description: descriptionByNodeId.get(nodeId),
+        // Keep every tag name, including tags filtered out of the description.
+        labels:
+          labels === undefined
+            ? undefined
+            : Object.freeze([...new Set(labels.map(({ label }) => label))]),
       };
     });
   }

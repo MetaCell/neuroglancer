@@ -43,6 +43,8 @@ import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
+import { exportSwc, type SwcExportOptions } from "#src/skeleton/swc/export.js";
+import { physicalSamples } from "#src/skeleton/swc/geometry.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import type { Uint64Set } from "#src/uint64_set.js";
 import { RefCounted } from "#src/util/disposable.js";
@@ -97,6 +99,55 @@ export class SkeletonSourceConnection
 
   getSpatiallyIndexedSkeletonLayer() {
     return this.options.spatiallyIndexedSkeletonLayer.value;
+  }
+
+  private readSwcInput(segmentId: bigint | undefined) {
+    if (segmentId === undefined) return "Select a skeleton to export.";
+    const session = this.spatialSkeletonEditSession;
+    if (session.getReloadRequired() !== undefined) {
+      return "Reload the page before exporting a skeleton.";
+    }
+    const { removedSegmentIds } = session.spatialSkeletonDisplay.value;
+    if (removedSegmentIds.includes(segmentId)) {
+      return "This skeleton was removed. Select another skeleton to export.";
+    }
+    if (
+      this.getSpatiallyIndexedSkeletonLayer() !== undefined &&
+      session.hasUnfinishedPreview(segmentId)
+    ) {
+      return "Wait for the local skeleton preview to finish preparing.";
+    }
+    const access = this.options.skeletonNodeAccess.value;
+    const nodes = access?.getSegmentNodes(segmentId);
+    if (access === undefined || !nodes?.length) {
+      return "Load a complete, non-empty skeleton to export.";
+    }
+    const geometry = access.getExportGeometry?.(segmentId);
+    if (geometry === undefined)
+      return "Physical geometry is unavailable. Load a supported skeleton source.";
+    return {
+      nodes,
+      geometry,
+      loopEdges: access.getSegmentLoopEdges?.(segmentId) ?? [],
+      parentsInferred: access.parentsInferred,
+    };
+  }
+
+  getSwcExportDisabledReason(
+    segmentId: bigint | undefined,
+  ): string | undefined {
+    const input = this.readSwcInput(segmentId);
+    return typeof input === "string" ? input : undefined;
+  }
+
+  exportSkeletonAsSwc(segmentId: bigint, options?: SwcExportOptions): string {
+    const input = this.readSwcInput(segmentId);
+    if (typeof input === "string") throw new Error(input);
+    const { nodes, geometry, loopEdges, parentsInferred } = input;
+    return exportSwc(
+      { samples: physicalSamples(nodes, geometry), loopEdges, parentsInferred },
+      options,
+    );
   }
 
   getInspectionDisabledReason(): string | undefined {

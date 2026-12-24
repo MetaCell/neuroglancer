@@ -43,6 +43,7 @@ import {
 } from "#src/sliceview/frontend.js";
 import { DataType } from "#src/util/data_type.js";
 import { type Borrowed } from "#src/util/disposable.js";
+import type { mat4 } from "#src/util/geom.js";
 import type { GLBuffer } from "#src/webgl/buffer.js";
 import type { GL } from "#src/webgl/context.js";
 import {
@@ -208,6 +209,10 @@ export function disposeSpatiallyIndexedSkeletonSourceRuntimeState(
 }
 
 export abstract class MultiscaleSpatiallyIndexedSkeletonSource extends MultiscaleSliceViewChunkSource<SpatiallyIndexedSkeletonSource> {
+  get skeletonToNanometers(): mat4 | undefined {
+    return undefined;
+  }
+
   abstract readonly fragmentSource: SkeletonFragmentSource;
   private readonly levelSpecs: SpatiallyIndexedSkeletonChunkSpecification[];
   // Undefined when the source cannot be edited.

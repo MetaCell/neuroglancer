@@ -21,6 +21,7 @@
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import type { SpatialSkeletonPendingEdit } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
+import { preparationAffectsSegment } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   getFlatListNodeIds,
   type SkeletonNavigationGraph,
@@ -276,13 +277,12 @@ export function getSpatialSkeletonDetailsPreparationState(options: {
     options;
   if (selectedSegmentId === undefined) return undefined;
   const overlapping = options.preparations
-    .filter(
-      (preparation) =>
-        preparation.segmentIds.includes(selectedSegmentId) ||
-        (selectedSegmentStableId !== undefined &&
-          preparation.stableSegmentHandles?.some(
-            (handle) => handle.stableId === selectedSegmentStableId,
-          )),
+    .filter((preparation) =>
+      preparationAffectsSegment(
+        preparation,
+        selectedSegmentId,
+        selectedSegmentStableId,
+      ),
     )
     .sort((a, b) => a.sequence - b.sequence);
   const preparation = overlapping[0];

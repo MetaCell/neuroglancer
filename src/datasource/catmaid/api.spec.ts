@@ -297,7 +297,7 @@ describe("CatmaidClient", () => {
     });
   });
 
-  it("loads a skeleton's nodes, descriptions and true ends in one request", async () => {
+  it("loads nodes, labels, descriptions and true ends in one request", async () => {
     const client = new CatmaidClient("https://example.invalid", 1);
     const fetchMock = vi.fn().mockResolvedValue([
       [
@@ -337,6 +337,7 @@ describe("CatmaidClient", () => {
       ],
       [],
       {
+        soma: [22107946],
         "afonso reviewed it": [22107946],
         "test 123 4": [
           [22107955, "2026-03-29 10:16:00.000000+00:00"],
@@ -356,6 +357,7 @@ describe("CatmaidClient", () => {
         parentNodeId: undefined,
         position: new Float32Array([23697030, 15055839, 16651262]),
         segmentId: 2n,
+        labels: ["soma", "afonso reviewed it"],
         description: "afonso reviewed it",
         attributes: { radius: [2000], confidence: [100] },
       },
@@ -364,6 +366,7 @@ describe("CatmaidClient", () => {
         parentNodeId: 22107954n,
         position: new Float32Array([23705874, 15093672, 16682375]),
         segmentId: 2n,
+        labels: ["test 123 4", "stale description"],
         description: "test 123 4",
         attributes: { radius: [2000], confidence: [100] },
       },
@@ -372,6 +375,7 @@ describe("CatmaidClient", () => {
         parentNodeId: 22107958n,
         position: new Float32Array([23704520, 15085237, 16708998]),
         segmentId: 2n,
+        labels: ["ends"],
         description: undefined,
         attributes: { radius: [2000], confidence: [100], true_end: [1] },
       },
@@ -432,6 +436,7 @@ describe("CatmaidClient", () => {
         parentNodeId: undefined,
         position: new Float32Array([23697030, 15055839, 16651262]),
         segmentId: 2n,
+        labels: ["left, branch"],
         description: "left, branch",
         attributes: { radius: [2000], confidence: [100] },
       },
@@ -513,6 +518,10 @@ describe("CatmaidClient", () => {
         parentNodeId: undefined,
         position: new Float32Array([23697030, 15055839, 16651262]),
         segmentId: 2n,
+        labels: [
+          "plain stale description",
+          "neuroglancer-description:v1:left%2C%20branch",
+        ],
         description: "left, branch",
         attributes: { radius: [2000], confidence: [100] },
       },
@@ -521,6 +530,11 @@ describe("CatmaidClient", () => {
         parentNodeId: 22107946n,
         position: new Float32Array([23705874, 15093672, 16682375]),
         segmentId: 2n,
+        labels: [
+          "plain duplicate",
+          "neuroglancer-description:v1:left%2C%20branch",
+          "ends",
+        ],
         description: "left, branch",
         attributes: { radius: [2000], confidence: [100], true_end: [1] },
       },

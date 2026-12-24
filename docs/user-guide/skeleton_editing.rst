@@ -164,6 +164,28 @@ the node, you can also delete it, change its end type, or make it the root.
 These changes preview and save through the same queue as edits made in the
 viewport. A read-only source still allows inspection, but disables editing.
 
+Export a skeleton as SWC
+------------------------
+
+Select a skeleton and open the **Skeleton** tab. Once its complete details
+have loaded, click **Export SWC** to download ``skeleton-<segmentId>.swc``.
+You can also export from read-only CATMAID layers and from precomputed
+skeletons, whether loaded directly or through a volume.
+
+The file includes the entire local tree, even nodes hidden by filters or
+collapsed in the list. It records edits already visible in the preview, even
+if CATMAID is still saving them. If a save later fails, the downloaded file
+keeps those edits. While a new preview is being prepared, export is disabled
+to avoid downloading the previous version.
+
+Neuroglancer exports one connected tree at a time. If the skeleton has
+disconnected parts or loops, Neuroglancer explains the problem and saves no
+file. For precomputed skeletons, Neuroglancer infers parents from the edges
+and records this in the file header.
+
+Coordinates and radii are in micrometres (µm). The file uses type ``0``
+(unknown) for each node and a radius of ``0`` µm when none was measured.
+
 Understand the visual cues
 --------------------------
 

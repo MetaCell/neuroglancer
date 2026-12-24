@@ -43,6 +43,8 @@ export interface SkeletonNode {
   readonly parentNodeId?: bigint;
   readonly attributes?: SkeletonNodeAttributes;
   readonly description?: string;
+  /** Source labels at load time, independent of local description edits. */
+  readonly labels?: readonly string[];
 }
 
 export enum SkeletonEdgeDirection {
