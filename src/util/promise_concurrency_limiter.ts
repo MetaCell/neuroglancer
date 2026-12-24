@@ -19,11 +19,13 @@ interface QueuedTask {
   reject: (reason: unknown) => void;
   signal: AbortSignal | undefined;
   abortListener: (() => void) | undefined;
+  isPrioritized: (() => boolean) | undefined;
 }
 
 /**
  * A task under the limit starts synchronously.
  * The rest start in the order they were queued, as running tasks settle.
+ * A queued task whose `isPrioritized` returns true when a slot frees starts before the others.
  * The limit is read again before each start.
  */
 export class PromiseConcurrencyLimiter {
@@ -38,9 +40,9 @@ export class PromiseConcurrencyLimiter {
 
   run<T>(
     task: () => Promise<T>,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; isPrioritized?: () => boolean } = {},
   ): Promise<T> {
-    const { signal } = options;
+    const { signal, isPrioritized } = options;
     if (signal?.aborted) {
       return Promise.reject(signal.reason);
     }
@@ -55,6 +57,7 @@ export class PromiseConcurrencyLimiter {
         reject,
         signal,
         abortListener: undefined,
+        isPrioritized,
       };
       if (signal !== undefined) {
         const abortListener = () => {
@@ -92,7 +95,10 @@ export class PromiseConcurrencyLimiter {
       this.queue.length > 0 &&
       this.runningCount < Math.max(1, this.getLimit())
     ) {
-      const entry = this.queue.shift()!;
+      const prioritizedIndex = this.queue.findIndex(
+        (queuedTask) => queuedTask.isPrioritized?.() ?? false,
+      );
+      const [entry] = this.queue.splice(Math.max(0, prioritizedIndex), 1);
       if (entry.abortListener !== undefined) {
         entry.signal!.removeEventListener("abort", entry.abortListener);
       }

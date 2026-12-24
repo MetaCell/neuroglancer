@@ -21,7 +21,10 @@
   will-change: transform;
 }
 
-.neuroglancer-skeleton-panel-overlay-primitive[data-kind="marker"] {
+.neuroglancer-skeleton-panel-overlay-primitive:is(
+  [data-kind="marker"],
+  [data-kind="pendingEditMarker"]
+) {
   box-sizing: border-box;
   width: var(--ring-diameter);
   height: var(--ring-diameter);
@@ -30,4 +33,21 @@
   box-shadow:
     0 0 0 1px var(--ring-outline-color),
     inset 0 0 0 1px var(--ring-outline-color);
+}
+
+.neuroglancer-skeleton-panel-overlay-primitive[data-kind="pendingEditMarker"] {
+  --ring-color: #ffcc33;
+  --ring-outline-color: rgba(0, 0, 0, 0.8);
+  border-style: dashed;
+  color: var(--ring-color);
+  font-weight: bold;
+  font-size: max(8px, calc(var(--ring-diameter) * 0.55));
+  line-height: calc(var(--ring-diameter) - 2 * var(--ring-border-width));
+  text-align: center;
+}
+
+.neuroglancer-skeleton-panel-overlay-primitive[data-kind="pendingEditConnector"] {
+  width: var(--connector-length);
+  border-top: var(--connector-width) dashed #ffcc33;
+  transform-origin: 0 50%;
 }

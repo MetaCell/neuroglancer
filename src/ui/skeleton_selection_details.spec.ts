@@ -27,6 +27,7 @@ import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/in
 import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
 import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
@@ -112,12 +113,19 @@ function makeDetailsLayer(
     spatiallyIndexedSkeletonLayer,
     skeletonStore,
   });
-  const skeletonSourceConnection = new SkeletonSourceConnection({
+  const spatialSkeletonEditSession = new SpatialSkeletonEditSession(
     skeletonStore,
+  );
+  const segmentationGroupState = new WatchableValue({} as any);
+  const skeletonSourceConnection = new SkeletonSourceConnection({
+    spatialSkeletonEditSession,
+    selection: skeletonNodeSelection,
     overlaySegments: new SkeletonOverlaySegments({
-      segmentationGroupState: new WatchableValue({} as any),
-      skeletonStore: skeletonStore,
+      segmentationGroupState,
+      skeletonStore,
+      editDisplay: spatialSkeletonEditSession.display,
     }),
+    segmentationGroupState,
     skeletonNodeAccess,
     spatiallyIndexedSkeletonLayer,
   });

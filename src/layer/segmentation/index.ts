@@ -93,6 +93,7 @@ import type {
 import { SegmentationGraphSourceTab } from "#src/segmentation_graph/source.js";
 import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import { SharedWatchableValue } from "#src/shared_watchable_value.js";
+import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import {
   PerspectiveViewSkeletonLayer,
   SkeletonLayer,
@@ -911,6 +912,9 @@ export class SegmentationUserLayer extends Base {
   sliceViewRenderScaleTarget = trackableRenderScaleTarget(1);
   codeVisible = new TrackableBoolean(true);
   readonly skeletonStore = new CompleteSkeletonStore();
+  readonly spatialSkeletonEditSession = this.registerDisposer(
+    new SpatialSkeletonEditSession(this.skeletonStore),
+  );
   readonly skeletonNodeSelection: SkeletonNodeSelection;
   readonly skeletonOverlaySegments: SkeletonOverlaySegments;
   readonly skeletonSourceConnection: SkeletonSourceConnection;
@@ -1117,12 +1121,15 @@ export class SegmentationUserLayer extends Base {
       new SkeletonOverlaySegments({
         segmentationGroupState: this.displayState.segmentationGroupState,
         skeletonStore: this.skeletonStore,
+        editDisplay: this.spatialSkeletonEditSession.display,
       }),
     );
     this.skeletonSourceConnection = this.registerDisposer(
       new SkeletonSourceConnection({
-        skeletonStore: this.skeletonStore,
+        spatialSkeletonEditSession: this.spatialSkeletonEditSession,
+        selection: this.skeletonNodeSelection,
         overlaySegments: this.skeletonOverlaySegments,
+        segmentationGroupState: this.displayState.segmentationGroupState,
         skeletonNodeAccess: this.skeletonNodeAccess,
         spatiallyIndexedSkeletonLayer: this.spatiallyIndexedSkeletonLayer,
       }),
@@ -1240,6 +1247,7 @@ export class SegmentationUserLayer extends Base {
       multiscaleSource: source,
       displayState,
       skeletonStore: this.skeletonStore,
+      editDisplay: this.spatialSkeletonEditSession.display,
       nodeSelection: this.skeletonNodeSelection,
       overlaySegments: this.skeletonOverlaySegments,
     });

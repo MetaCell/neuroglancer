@@ -27,6 +27,10 @@ import type {
 } from "#src/skeleton/api.js";
 import type { CompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
 import { createCompleteSkeleton } from "#src/skeleton/edit_queue/complete_skeleton.js";
+import type {
+  SpatialSkeletonQueueInputRequirement,
+  SpatialSkeletonQueueSegmentInput,
+} from "#src/skeleton/edit_queue/queue_input.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { resolveSkeletonParents } from "#src/skeleton/topology.js";
 import { bigintCompare } from "#src/util/bigint.js";
@@ -177,11 +181,28 @@ export interface CompleteSkeletonStoreEditHook {
   retainedSegmentIds(): Iterable<bigint>;
 }
 
+/** Keeps its skeleton through eviction until it is released or the skeleton changes. */
+export interface SpatialSkeletonInputReference extends SpatialSkeletonQueueSegmentInput {
+  /** False once released or once the skeleton's generation advances. */
+  isCurrent(): boolean;
+  release(): void;
+}
+
+interface PendingSkeletonDownload {
+  readonly promise: Promise<readonly SkeletonNode[]>;
+  readonly abortController: AbortController;
+  /** While it has an owner, the download starts first and survives eviction and replacement by a local change. */
+  readonly downloadOwners: Set<object>;
+  hasUnownedConsumer: boolean;
+}
+
 /** Valid while no generation has advanced since it was staged. */
 export interface CompleteSkeletonStagedChanges {
   readonly expectedGenerationClock: number;
   /** `undefined` removes a skeleton. */
   readonly changedSkeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>;
+  /** Their downloads are cancelled even when an edit awaits them. */
+  readonly retiredSegmentIds: ReadonlySet<bigint>;
   /** Set when the only changed skeleton differs from the stored one in these nodes alone. */
   readonly changedNodeIds: ReadonlySet<bigint> | undefined;
 }
@@ -192,10 +213,11 @@ export class CompleteSkeletonStore {
   private readonly generations = new SkeletonGenerations();
   private pendingFullSegmentNodeFetches = new Map<
     bigint,
-    {
-      promise: Promise<readonly SkeletonNode[]>;
-      abortController: AbortController;
-    }
+    PendingSkeletonDownload
+  >();
+  private readonly inputReferences = new Map<
+    bigint,
+    Set<SpatialSkeletonInputReference>
   >();
   private fullSegmentNodeFetchLimitLayer:
     | SpatiallyIndexedSkeletonLayer
@@ -242,6 +264,52 @@ export class CompleteSkeletonStore {
 
   getNode(nodeId: bigint) {
     return this.cachedNodesById.get(nodeId);
+  }
+
+  get generationClock() {
+    return this.generations.latest;
+  }
+
+  /** Returns `undefined` if the skeleton is not loaded or lacks the required node. */
+  tryAcquireInputReference(
+    requirement: SpatialSkeletonQueueInputRequirement,
+  ): SpatialSkeletonInputReference | undefined {
+    const { segmentId, nodeId } = requirement;
+    if (nodeId === 0n) {
+      throw new RangeError(`Invalid spatial skeleton node id: ${nodeId}`);
+    }
+    const generation = this.getSegmentGeneration(segmentId);
+    const skeleton = this.completeSkeletons.get(segmentId);
+    if (skeleton === undefined) return undefined;
+    if (nodeId !== undefined && skeleton.getNode(nodeId) === undefined) {
+      return undefined;
+    }
+    let references = this.inputReferences.get(segmentId);
+    if (references === undefined) {
+      references = new Set();
+      this.inputReferences.set(segmentId, references);
+    }
+    let released = false;
+    const reference: SpatialSkeletonInputReference = Object.freeze({
+      segmentId,
+      skeleton,
+      generation,
+      isCurrent: () =>
+        !released && this.generations.get(segmentId) === generation,
+      release: () => {
+        if (released) return;
+        released = true;
+        const segmentReferences = this.inputReferences.get(segmentId);
+        if (
+          segmentReferences?.delete(reference) &&
+          segmentReferences.size === 0
+        ) {
+          this.inputReferences.delete(segmentId);
+        }
+      },
+    });
+    references.add(reference);
+    return reference;
   }
 
   /** Returns `undefined` if a segment no longer has its expected generation. */
@@ -310,6 +378,7 @@ export class CompleteSkeletonStore {
     return {
       expectedGenerationClock: this.generations.latest,
       changedSkeletons,
+      retiredSegmentIds,
       changedNodeIds,
     };
   }
@@ -381,9 +450,13 @@ export class CompleteSkeletonStore {
   /** Aborts the downloads of the segments that applied changes replaced. */
   finishApply(staged: CompleteSkeletonStagedChanges) {
     for (const segmentId of staged.changedSkeletons.keys()) {
+      const retired = staged.retiredSegmentIds.has(segmentId);
       this.abortPendingFullSegmentNodeFetch(
         segmentId,
-        "spatial skeleton full-segment inspection request replaced by an edit",
+        retired
+          ? "complete skeleton download of a retired skeleton"
+          : "complete skeleton download replaced by an edit",
+        { keepOwned: !retired },
       );
     }
   }
@@ -505,6 +578,7 @@ export class CompleteSkeletonStore {
       this.abortPendingFullSegmentNodeFetch(
         segmentId,
         "complete skeleton download replaced by a local change",
+        { keepOwned: true },
       );
     }
     // Compare identity to keep a newer entry if an invariant broke elsewhere.
@@ -545,12 +619,43 @@ export class CompleteSkeletonStore {
     return true;
   }
 
-  private abortPendingFullSegmentNodeFetch(segmentId: bigint, message: string) {
+  private abortPendingFullSegmentNodeFetch(
+    segmentId: bigint,
+    message: string,
+    options: { readonly keepOwned: boolean } = { keepOwned: false },
+  ) {
     const pendingEntry = this.pendingFullSegmentNodeFetches.get(segmentId);
-    if (pendingEntry === undefined) return false;
+    if (
+      pendingEntry === undefined ||
+      (options.keepOwned && pendingEntry.downloadOwners.size !== 0)
+    ) {
+      return false;
+    }
     pendingEntry.abortController.abort(new DOMException(message, "AbortError"));
     this.pendingFullSegmentNodeFetches.delete(segmentId);
     return true;
+  }
+
+  /** Aborts each download whose last owner this was, unless a display also awaits it. */
+  releaseDownloadOwner(owner: object) {
+    let released = false;
+    for (const [
+      segmentId,
+      pendingEntry,
+    ] of this.pendingFullSegmentNodeFetches) {
+      if (!pendingEntry.downloadOwners.delete(owner)) continue;
+      released = true;
+      if (
+        pendingEntry.downloadOwners.size === 0 &&
+        !pendingEntry.hasUnownedConsumer
+      ) {
+        this.abortPendingFullSegmentNodeFetch(
+          segmentId,
+          "complete skeleton download no longer awaited",
+        );
+      }
+    }
+    return released;
   }
 
   // Does not dispatch `changed`: evicted skeletons are not displayed.
@@ -559,13 +664,32 @@ export class CompleteSkeletonStore {
     for (const segmentId of this.editHook?.retainedSegmentIds() ?? []) {
       activeSegmentIdSet.add(segmentId);
     }
+    for (const [segmentId, references] of this.inputReferences) {
+      for (const reference of references) {
+        if (reference.isCurrent()) {
+          activeSegmentIdSet.add(segmentId);
+        } else {
+          // A stale reference must not keep a newer skeleton.
+          references.delete(reference);
+        }
+      }
+      if (references.size === 0) this.inputReferences.delete(segmentId);
+    }
     let changed = false;
     for (const segmentId of this.completeSkeletons.keys()) {
       if (activeSegmentIdSet.has(segmentId)) continue;
       changed = this.deleteCachedSegment(segmentId) || changed;
     }
-    for (const segmentId of this.pendingFullSegmentNodeFetches.keys()) {
-      if (activeSegmentIdSet.has(segmentId)) continue;
+    for (const [
+      segmentId,
+      pendingEntry,
+    ] of this.pendingFullSegmentNodeFetches) {
+      if (
+        activeSegmentIdSet.has(segmentId) ||
+        pendingEntry.downloadOwners.size !== 0
+      ) {
+        continue;
+      }
       if (
         this.abortPendingFullSegmentNodeFetch(
           segmentId,
@@ -579,16 +703,26 @@ export class CompleteSkeletonStore {
     return changed;
   }
 
+  /** `owner` keeps the download, also one it joins, until `releaseDownloadOwner`. */
   async fetchSegmentNodes(
     skeletonLayer: SpatiallyIndexedSkeletonLayer,
     segmentId: bigint,
+    options: { readonly owner?: object } = {},
   ): Promise<readonly SkeletonNode[]> {
     const cached = this.getSegmentNodes(segmentId);
     if (cached !== undefined) {
       return cached;
     }
+    const { owner } = options;
     const pendingEntry = this.pendingFullSegmentNodeFetches.get(segmentId);
-    if (pendingEntry !== undefined) return pendingEntry.promise;
+    if (pendingEntry !== undefined) {
+      if (owner === undefined) {
+        pendingEntry.hasUnownedConsumer = true;
+      } else {
+        pendingEntry.downloadOwners.add(owner);
+      }
+      return pendingEntry.promise;
+    }
     const skeletonSource = skeletonLayer.fragmentSource;
     if (skeletonSource === undefined) {
       throw new Error(
@@ -675,7 +809,17 @@ export class CompleteSkeletonStore {
           }
           return normalizedNodes;
         },
-        { signal: abortController.signal },
+        {
+          signal: abortController.signal,
+          isPrioritized: () => {
+            const entry = this.pendingFullSegmentNodeFetches.get(segmentId);
+            return (
+              entry !== undefined &&
+              entry.promise === pendingFetch.promise &&
+              entry.downloadOwners.size !== 0
+            );
+          },
+        },
       )
       .finally(() => {
         if (
@@ -689,6 +833,8 @@ export class CompleteSkeletonStore {
     this.pendingFullSegmentNodeFetches.set(segmentId, {
       promise: fetchPromise,
       abortController,
+      downloadOwners: new Set(owner === undefined ? [] : [owner]),
+      hasUnownedConsumer: owner === undefined,
     });
     return fetchPromise;
   }
@@ -705,6 +851,7 @@ export class CompleteSkeletonStore {
     }
     this.completeSkeletons.clear();
     this.cachedNodesById.clear();
+    this.inputReferences.clear();
     if (heldData) this.changed.dispatch();
     return heldData;
   }

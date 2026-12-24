@@ -77,6 +77,7 @@ export interface CatmaidSpatialIndexInfo {
   readonly bounds: BoundingBox;
   readonly spatial: readonly SkeletonSpatialIndexLevel[];
   readonly cacheProvider: string | undefined;
+  readonly readOnly: boolean;
 }
 
 interface CatmaidStackInfo {
@@ -85,11 +86,17 @@ interface CatmaidStackInfo {
   readonly translation: { x: number; y: number; z: number };
   readonly metadata?: {
     readonly cache_provider?: string;
+    readonly read_only?: unknown;
     readonly spatial?: Array<{
       readonly chunk_size: SkeletonVector;
       readonly limit: number;
     }>;
   };
+}
+
+interface CatmaidSpatialStackInfo {
+  readonly stackId: number;
+  readonly info: CatmaidStackInfo;
 }
 
 export interface CatmaidToken {
@@ -493,6 +500,18 @@ export function requireCatmaidPositiveRank3Vector(
   return values;
 }
 
+// A stack that does not say it is writable is read-only.
+function isCatmaidStackReadOnly({ stackId, info }: CatmaidSpatialStackInfo) {
+  const readOnly = info.metadata?.read_only;
+  if (readOnly === undefined || typeof readOnly === "boolean") {
+    return readOnly ?? true;
+  }
+  console.warn(
+    `CATMAID stack ${stackId} metadata read_only is not a boolean, so the stack is read-only.`,
+  );
+  return true;
+}
+
 function requireCatmaidNonNegativeInt(value: unknown, label: string): number {
   const numberValue = Number(value);
   if (!Number.isInteger(numberValue) || numberValue < 0) {
@@ -788,7 +807,7 @@ export class CatmaidClient {
   // The first stack with spatial levels defines the space, or else the first stack.
   private async getSpatialStackInfo(
     init: CatmaidRequestInit,
-  ): Promise<CatmaidStackInfo> {
+  ): Promise<CatmaidSpatialStackInfo> {
     const stacks: unknown = await this.fetchProjectEndpoint("stacks", init);
     if (!Array.isArray(stacks)) {
       throw new Error(
@@ -798,14 +817,18 @@ export class CatmaidClient {
     if (stacks.length === 0) {
       throw new Error(`CATMAID project ${this.projectId} has no stacks.`);
     }
-    const getStackInfo = (stack: { id: number }): Promise<CatmaidStackInfo> =>
-      this.fetchProjectEndpoint(`stack/${stack.id}/info`, init);
+    const getStackInfo = async (stack: {
+      id: number;
+    }): Promise<CatmaidSpatialStackInfo> => ({
+      stackId: stack.id,
+      info: await this.fetchProjectEndpoint(`stack/${stack.id}/info`, init),
+    });
     const firstStackInfo = await getStackInfo(stacks[0]);
-    if (hasSpatialLevels(firstStackInfo)) return firstStackInfo;
+    if (hasSpatialLevels(firstStackInfo.info)) return firstStackInfo;
     for (const stack of stacks.slice(1)) {
       try {
         const stackInfo = await getStackInfo(stack);
-        if (hasSpatialLevels(stackInfo)) return stackInfo;
+        if (hasSpatialLevels(stackInfo.info)) return stackInfo;
       } catch (error) {
         init.signal?.throwIfAborted();
         // A project that opened from its first stack keeps opening when another stack is unreadable.
@@ -853,9 +876,10 @@ export class CatmaidClient {
   async getSpatialIndexMetadata(
     options: { signal?: AbortSignal } = {},
   ): Promise<CatmaidSpatialIndexInfo> {
-    const stackInfo = await this.getSpatialStackInfo({
+    const spatialStackInfo = await this.getSpatialStackInfo({
       signal: options.signal,
     });
+    const stackInfo = spatialStackInfo.info;
     const bounds = getCatmaidProjectSpaceBounds(stackInfo);
     return {
       bounds,
@@ -864,6 +888,7 @@ export class CatmaidClient {
         bounds,
       ),
       cacheProvider: stackInfo.metadata?.cache_provider,
+      readOnly: isCatmaidStackReadOnly(spatialStackInfo),
     };
   }
 

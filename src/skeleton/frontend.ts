@@ -54,6 +54,7 @@ import {
   type VertexAttributeInfo,
 } from "#src/skeleton/base.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import { PROVISIONAL_SEGMENT_COLOR } from "#src/skeleton/provisional_segment_color.js";
 import {
   getSkeletonChunkNodes,
   type SkeletonChunkNodes,
@@ -175,6 +176,8 @@ export enum SkeletonGeometryKind {
 export enum SkeletonSegmentState {
   // Another pass draws the whole skeleton.
   EXCLUDED_FROM_CHUNKS = 1,
+  // Exists only in an edit preview.
+  PROVISIONAL = 2,
 }
 
 export interface SkeletonShaderContext {
@@ -444,7 +447,8 @@ void spatialChunkCull(highp vec3 cullPos) {
 
   private definePerVertexSegments(builder: ShaderBuilder) {
     this.visibleSegmentsShaderManager.defineShader(builder);
-    this.segmentStatesShaderManager.defineShader(builder);
+    const fragment = false;
+    this.segmentStatesShaderManager.defineShader(builder, fragment);
     builder.addUniform("highp float", "uHiddenAlpha");
     builder.addTextureSampler(
       "usampler2D",
@@ -460,25 +464,30 @@ void spatialChunkCull(highp vec3 cullPos) {
       ),
     );
     builder.addVarying("highp uvec2", "vSegmentId", "flat");
+    builder.addVarying("highp uint", "vSegmentStates", "flat");
     const excludedAlphaFragment =
       this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK
         ? `
-  if ((states & ${SkeletonSegmentState.EXCLUDED_FROM_CHUNKS}u) != 0u) {
+  if ((vSegmentStates & ${SkeletonSegmentState.EXCLUDED_FROM_CHUNKS}u) != 0u) {
     return 0.0;
   }`
         : "";
-    builder.addFragmentCode(`
+    builder.addVertexCode(`
 uint getSegmentStates(uint64_t segmentId) {
   uint64_t states;
   return ${this.segmentStatesShaderManager.getFunctionName}(segmentId, states) ? states.value[0] : 0u;
 }
+`);
+    builder.addFragmentCode(`
 vec4 segmentColor() {
   uint64_t segmentId = uint64_t(vSegmentId);
+  if ((vSegmentStates & ${SkeletonSegmentState.PROVISIONAL}u) != 0u) {
+    return vec4(${PROVISIONAL_SEGMENT_COLOR.join(", ")}, 1.0);
+  }
   return segmentColorUserShader(segmentId);
 }
 highp float getSegmentAlpha() {
   uint64_t segmentId = uint64_t(vSegmentId);
-  uint states = getSegmentStates(segmentId);
 ${excludedAlphaFragment}
   bool isVisible = ${this.visibleSegmentsShaderManager.hasFunctionName}(segmentId);
   return isVisible ? uAlpha : uHiddenAlpha;
@@ -888,7 +897,9 @@ ${excludedAlphaFragment}
 
   private readSegmentIdGlsl(indexExpression: string): string {
     if (!this.hasSegmentIdPerVertex) return "";
-    return `vSegmentId = readSegmentId(${indexExpression}).value;\n`;
+    return `vSegmentId = readSegmentId(${indexExpression}).value;
+vSegmentStates = getSegmentStates(uint64_t(vSegmentId));
+`;
   }
 
   private defineEdgeShader(

@@ -149,7 +149,44 @@ describe("CatmaidClient spatial index metadata", () => {
         { chunkSize: [1500000, 1500000, 1500000], limit: 0 },
       ],
       cacheProvider: "cached_msgpack_grid",
+      readOnly: true,
     });
+  });
+
+  it("treats a stack whose metadata does not say read_only as read-only", async () => {
+    makeCatmaidServer({
+      stacks: () => makeJsonResponse([{ id: 7 }]),
+      "stack/7/info": () =>
+        makeJsonResponse(
+          makeStackInfo({
+            spatial: [{ chunk_size: [100, 100, 100], limit: 10 }],
+          }),
+        ),
+    });
+
+    await expect(makeClient().getSpatialIndexMetadata()).resolves.toMatchObject(
+      { readOnly: true },
+    );
+  });
+
+  it("treats a stack whose read_only is not a boolean as read-only and warns", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    makeCatmaidServer({
+      stacks: () => makeJsonResponse([{ id: 7 }]),
+      "stack/7/info": () =>
+        makeJsonResponse(
+          makeStackInfo({
+            read_only: "false",
+            spatial: [{ chunk_size: [100, 100, 100], limit: 10 }],
+          }),
+        ),
+    });
+
+    await expect(makeClient().getSpatialIndexMetadata()).resolves.toMatchObject(
+      { readOnly: true },
+    );
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toContain("stack 7");
   });
 
   it.each([
@@ -219,6 +256,7 @@ describe("CatmaidClient spatial index metadata", () => {
       },
       spatial: [{ chunkSize: [100, 100, 100], limit: 10 }],
       cacheProvider: undefined,
+      readOnly: true,
     });
   });
 
