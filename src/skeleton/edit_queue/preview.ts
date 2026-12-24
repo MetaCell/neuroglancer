@@ -144,9 +144,27 @@ interface IntentPreview {
   >;
 }
 
-interface StagedPreviewState {
+type IntentPreviewInput = Omit<IntentPreview, "mappingToken" | "inverseDelta">;
+
+type PhysicalSegments = ReturnType<typeof materializeCompleteSkeletonSet>;
+
+/** The active intents replayed over history, before the store and display are read. */
+interface ReducedPreviewState {
   readonly generation: number;
   /** Generation of the live id map from which this state was derived. */
+  readonly expectedMappingGeneration: number;
+  readonly idMap: SpatialSkeletonLogicalIdMap<bigint, bigint>;
+  readonly activeIntents: Map<number, IntentPreview>;
+  readonly retainedHistoryWorkspace: CompleteSkeletonSet;
+  readonly previewedWorkspace: CompleteSkeletonSet;
+  /** History segments that an active delta reads. */
+  readonly candidateBaselinePhysical: PhysicalSegments;
+  readonly historyPhysical: PhysicalSegments;
+  readonly nextPhysical: PhysicalSegments;
+}
+
+interface StagedPreviewState {
+  readonly generation: number;
   readonly expectedMappingGeneration: number;
   readonly request: SpatialSkeletonPreviewChangeRequest;
   readonly idMap: SpatialSkeletonLogicalIdMap<bigint, bigint>;
@@ -154,6 +172,24 @@ interface StagedPreviewState {
   readonly retainedHistoryWorkspace: CompleteSkeletonSet;
   readonly previewedWorkspace: CompleteSkeletonSet;
   readonly staged: SpatialSkeletonStagedPreview;
+}
+
+interface ReduceStateOptions<T extends SpatialSkeletonPreviewEditTypes> {
+  readonly activeIntents: ReadonlyMap<number, IntentPreviewInput>;
+  /** A private clone that this call may change. */
+  readonly idMap?: SpatialSkeletonLogicalIdMap<bigint, bigint>;
+  readonly retainedHistoryWorkspace?: CompleteSkeletonSet;
+  readonly precedingPreviews?: readonly SpatialSkeletonIntentPreview<T>[];
+  readonly rebaseActivePreview?: SpatialSkeletonAuthoritativeUpdate<T>["rebaseActivePreview"];
+}
+
+interface StageReducedOptions {
+  /** History snapshots that this application must show. */
+  readonly showHistorySegmentIds?: readonly bigint[];
+  /** Deletions whose generation advances although no preview shows them. */
+  readonly retiredSegmentIds?: ReadonlySet<bigint>;
+  readonly removedPendingEditIntentId?: number;
+  readonly acceptedGenerations?: ReadonlyMap<bigint, number>;
 }
 
 function getRollbackUiHints({
@@ -351,8 +387,9 @@ export class SpatialSkeletonEditPreview<
     number,
     {
       readonly preview: SpatialSkeletonPreviewIntentDelta;
-      readonly inversePreview: SpatialSkeletonEditDelta;
-      readonly state: StagedPreviewState;
+      readonly reduced: ReducedPreviewState;
+      /** Store generations of the segments that `reduced` shows, when it was prepared. */
+      readonly segmentGenerations: ReadonlyMap<bigint, number>;
     }
   >();
   private generationValue = 0;
@@ -580,29 +617,42 @@ export class SpatialSkeletonEditPreview<
       );
     }
     const normalized = normalizePreview(preview);
-    const seeded = this.prepareInspectionSeed(normalized.inspectionSeed);
-    const active = new Map(this.activeIntents);
-    active.set(intentId, {
-      intentId,
-      preview: normalized,
-      inverseDelta: normalized.delta,
-    });
-    const state = this.stageState({
-      activeIntents: active,
-      idMap: seeded.idMap,
-      retainedHistoryWorkspace: seeded.retainedHistoryWorkspace,
-      acceptedGenerations: normalized.inspectionSeed?.expectedCacheGenerations,
-      removedPendingEditIntentId: intentId,
-    });
-    const preparedRecord = state.activeIntents.get(intentId)!;
+    const reduced = this.reduceWithPreview(intentId, normalized);
+    const segmentGenerations = new Map<bigint, number>();
+    for (const physical of [
+      reduced.candidateBaselinePhysical,
+      reduced.historyPhysical,
+      reduced.nextPhysical,
+    ]) {
+      for (const segmentId of physical.keys()) {
+        segmentGenerations.set(
+          segmentId,
+          this.target.getSegmentGeneration(segmentId),
+        );
+      }
+    }
     this.preparedPreviews.set(intentId, {
       preview: normalized,
-      inversePreview: preparedRecord.inverseDelta,
-      state,
+      reduced,
+      segmentGenerations,
     });
     return Object.freeze({
       preview: normalized,
-      inversePreview: preparedRecord.inverseDelta,
+      inversePreview: reduced.activeIntents.get(intentId)!.inverseDelta,
+    });
+  }
+
+  private reduceWithPreview(
+    intentId: number,
+    preview: SpatialSkeletonPreviewIntentDelta,
+  ) {
+    const seeded = this.prepareInspectionSeed(preview.inspectionSeed);
+    const active = new Map<number, IntentPreviewInput>(this.activeIntents);
+    active.set(intentId, { intentId, preview });
+    return this.reduceState({
+      activeIntents: active,
+      idMap: seeded.idMap,
+      retainedHistoryWorkspace: seeded.retainedHistoryWorkspace,
     });
   }
 
@@ -634,26 +684,25 @@ export class SpatialSkeletonEditPreview<
       );
     }
     const { preview } = pending;
-    let state = pending.state;
+    let reduced = pending.reduced;
     if (
-      state.generation !== this.generationValue ||
-      state.expectedMappingGeneration !== this.idMapValue.generation
+      reduced.generation !== this.generationValue ||
+      reduced.expectedMappingGeneration !== this.idMapValue.generation
     ) {
-      const seeded = this.prepareInspectionSeed(preview.inspectionSeed);
-      const active = new Map(this.activeIntents);
-      active.set(intentId, {
-        intentId,
-        preview,
-        inverseDelta: pending.inversePreview,
-      });
-      state = this.stageState({
-        activeIntents: active,
-        idMap: seeded.idMap,
-        retainedHistoryWorkspace: seeded.retainedHistoryWorkspace,
-        acceptedGenerations: preview.inspectionSeed?.expectedCacheGenerations,
-        removedPendingEditIntentId: intentId,
-      });
+      reduced = this.reduceWithPreview(intentId, preview);
+    } else {
+      for (const [segmentId, generation] of pending.segmentGenerations) {
+        if (this.target.getSegmentGeneration(segmentId) !== generation) {
+          throw new SpatialSkeletonEditPreviewError(
+            "A stale staged spatial skeleton preview cannot be applied.",
+          );
+        }
+      }
     }
+    const state = this.stageReduced(reduced, {
+      acceptedGenerations: preview.inspectionSeed?.expectedCacheGenerations,
+      removedPendingEditIntentId: intentId,
+    });
     const rollbackSegmentVisibilityState =
       this.captureRollbackSegmentVisibilityState(
         preview.rollbackUiHints,
@@ -1017,20 +1066,13 @@ export class SpatialSkeletonEditPreview<
     }
   }
 
-  private stageState(options: {
-    readonly activeIntents: ReadonlyMap<number, IntentPreview>;
-    /** A private clone that this call may change. */
-    readonly idMap?: SpatialSkeletonLogicalIdMap<bigint, bigint>;
-    readonly retainedHistoryWorkspace?: CompleteSkeletonSet;
-    /** History snapshots that this application must show. */
-    readonly showHistorySegmentIds?: readonly bigint[];
-    /** Deletions whose generation advances although no preview shows them. */
-    readonly retiredSegmentIds?: ReadonlySet<bigint>;
-    readonly removedPendingEditIntentId?: number;
-    readonly acceptedGenerations?: ReadonlyMap<bigint, number>;
-    readonly precedingPreviews?: readonly SpatialSkeletonIntentPreview<T>[];
-    readonly rebaseActivePreview?: SpatialSkeletonAuthoritativeUpdate<T>["rebaseActivePreview"];
-  }): StagedPreviewState {
+  private stageState(
+    options: ReduceStateOptions<T> & StageReducedOptions,
+  ): StagedPreviewState {
+    return this.stageReduced(this.reduceState(options), options);
+  }
+
+  private reduceState(options: ReduceStateOptions<T>): ReducedPreviewState {
     const expectedMappingGeneration = this.idMapValue.generation;
     const idMap = options.idMap ?? this.idMapValue.clone();
     const active = new Map(options.activeIntents);
@@ -1094,13 +1136,28 @@ export class SpatialSkeletonEditPreview<
       });
     }
 
+    return Object.freeze({
+      generation: this.generationValue,
+      expectedMappingGeneration,
+      idMap,
+      activeIntents: reducedActive,
+      retainedHistoryWorkspace,
+      previewedWorkspace,
+      candidateBaselinePhysical,
+      historyPhysical,
+      nextPhysical: materializeCompleteSkeletonSet(previewedWorkspace, idMap),
+    });
+  }
+
+  private stageReduced(
+    reduced: ReducedPreviewState,
+    options: StageReducedOptions,
+  ): StagedPreviewState {
+    const { idMap, candidateBaselinePhysical, historyPhysical, nextPhysical } =
+      reduced;
     const currentPhysical = materializeCompleteSkeletonSet(
       this.previewedWorkspaceValue,
       this.idMapValue,
-    );
-    const nextPhysical = materializeCompleteSkeletonSet(
-      previewedWorkspace,
-      idMap,
     );
     const snapshots = new Map<bigint, CompleteSkeleton | undefined>();
     const showHistorySegmentIds = new Set(options.showHistorySegmentIds ?? []);
@@ -1207,13 +1264,13 @@ export class SpatialSkeletonEditPreview<
     }
 
     return Object.freeze({
-      generation: this.generationValue,
-      expectedMappingGeneration,
+      generation: reduced.generation,
+      expectedMappingGeneration: reduced.expectedMappingGeneration,
       request,
       idMap,
-      activeIntents: reducedActive,
-      retainedHistoryWorkspace,
-      previewedWorkspace,
+      activeIntents: reduced.activeIntents,
+      retainedHistoryWorkspace: reduced.retainedHistoryWorkspace,
+      previewedWorkspace: reduced.previewedWorkspace,
       staged,
     });
   }
@@ -1318,7 +1375,7 @@ export class SpatialSkeletonEditPreview<
 
   private reconcileMappingOverlays(
     idMap: SpatialSkeletonLogicalIdMap<bigint, bigint>,
-    active: ReadonlyMap<number, IntentPreview>,
+    active: ReadonlyMap<number, IntentPreviewInput>,
   ) {
     const desired = new Set(
       [...active.values()]
