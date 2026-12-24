@@ -297,6 +297,34 @@ function makeUnsavedMoveProvider(
   };
 }
 
+function makeMoveProviderHeldWhilePrepared(
+  session: SpatialSkeletonEditSession,
+  move: {
+    segmentId: bigint;
+    nodeId: bigint;
+    position: [number, number, number];
+  },
+  whilePrepared: () => Promise<unknown>,
+): SpatialSkeletonEditPlannerProvider {
+  const moveProvider = makeUnsavedMoveProvider(session, move);
+  return {
+    createPlanner: (context) => {
+      const preview = context.identities as SpatialSkeletonEditPreview;
+      const prepare = preview.preparePreview.bind(preview);
+      const heldPrepare = async (...args: Parameters<typeof prepare>) => {
+        const prepared = prepare(...args);
+        await whilePrepared();
+        return prepared;
+      };
+      // The queue awaits preparation, so a hook may finish it later.
+      vi.spyOn(preview, "preparePreview").mockImplementation(
+        heldPrepare as unknown as typeof prepare,
+      );
+      return moveProvider.createPlanner(context);
+    },
+  };
+}
+
 describe("skeleton edit session", () => {
   describe("edit queue for a source", () => {
     it("edits to one source share one edit queue, set up once", () => {
@@ -595,18 +623,20 @@ describe("skeleton edit session", () => {
       const displayBefore = session.display.snapshot.value;
       const added = spatialSkeletonLogicalNode("added");
 
-      expect(() =>
-        preview.preparePreview(1, {
-          delta: {
-            kind: "add",
-            segment,
-            node: added,
-            parent: root,
-            position: [9, 9, 9],
-          },
-          provisionalBindings: { nodes: [[added, 2n]] },
-        }),
-      ).toThrow("node 2 is present in both segment 17 and segment 11");
+      preview.preparePreview(1, {
+        delta: {
+          kind: "add",
+          segment,
+          node: added,
+          parent: root,
+          position: [9, 9, 9],
+        },
+        provisionalBindings: { nodes: [[added, 2n]] },
+      });
+
+      expect(() => preview.stagePreview(1)).toThrow(
+        "node 2 is present in both segment 17 and segment 11",
+      );
 
       expect(session.store.getSnapshot(11n)).toBe(skeletonBefore);
       expect(session.store.getNode(2n)?.segmentId).toBe(17n);
@@ -853,6 +883,79 @@ describe("skeleton edit session", () => {
       );
 
       expect(session.store.getNode(21n)?.position).toEqual([7, 8, 9]);
+      session.dispose();
+    });
+
+    it("a Move still shows when another skeleton finishes downloading while the Move is prepared", async () => {
+      const session = makeSession();
+      session.store.replaceSegmentNodes([
+        [11n, [{ nodeId: 21n, segmentId: 11n, position: [1, 2, 3] }]],
+      ]);
+      const otherRead = Promise.withResolvers<readonly SkeletonNode[]>();
+      const otherDownload = session.store.fetchSegmentNodes(
+        makeSkeletonLayer(() => otherRead.promise),
+        17n,
+      );
+      ensureSpatialSkeletonEditQueue(
+        { spatialSkeletonEditSession: session },
+        makeSource(
+          makeMoveProviderHeldWhilePrepared(
+            session,
+            { segmentId: 11n, nodeId: 21n, position: [7, 8, 9] },
+            () => {
+              otherRead.resolve([
+                { nodeId: 7n, segmentId: 17n, position: [4, 5, 6] },
+              ]);
+              return otherDownload;
+            },
+          ),
+        ),
+      );
+
+      await session.executeEdit(makeMoveCommand(), { segments: [] });
+
+      expect(session.store.getNode(7n)?.position).toEqual([4, 5, 6]);
+      expect(session.store.getNode(21n)?.position).toEqual([7, 8, 9]);
+      session.dispose();
+    });
+
+    it("a Move still shows when another edit's marker appears while the Move is prepared", async () => {
+      const session = makeSession();
+      session.store.replaceSegmentNodes([
+        [11n, [{ nodeId: 21n, segmentId: 11n, position: [1, 2, 3] }]],
+      ]);
+      ensureSpatialSkeletonEditQueue(
+        { spatialSkeletonEditSession: session },
+        makeSource(
+          makeMoveProviderHeldWhilePrepared(
+            session,
+            { segmentId: 11n, nodeId: 21n, position: [7, 8, 9] },
+            async () => {
+              session.display.setPendingEdit({
+                intentId: 99,
+                kind: "execute",
+                descriptor: {
+                  operation: "reroot",
+                  segmentIds: [11n],
+                  logicalNodeHandles: [],
+                  logicalSegmentHandles: [],
+                  nodeId: 21n,
+                  rootNodeId: 21n,
+                },
+              });
+            },
+          ),
+        ),
+      );
+
+      await session.executeEdit(makeMoveCommand(), { segments: [] });
+
+      expect(session.store.getNode(21n)?.position).toEqual([7, 8, 9]);
+      expect(
+        session.display.snapshot.value.pendingEdits.map(
+          ({ intentId }) => intentId,
+        ),
+      ).toEqual([99]);
       session.dispose();
     });
   });
