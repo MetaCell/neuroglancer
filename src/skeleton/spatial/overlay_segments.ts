@@ -21,6 +21,10 @@
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import type {
+  SpatialSkeletonDisplaySnapshot,
+  SpatialSkeletonEditDisplay,
+} from "#src/skeleton/edit/spatial_skeleton_edit_display.js";
 import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
@@ -121,6 +125,7 @@ export type SkeletonOverlaySegmentsStore = Pick<
 export interface SkeletonOverlaySegmentsOptions {
   readonly segmentationGroupState: WatchableValueInterface<VisibleSegmentsState>;
   readonly skeletonStore: SkeletonOverlaySegmentsStore;
+  readonly editDisplay: Pick<SpatialSkeletonEditDisplay, "snapshot">;
 }
 
 interface OverlaySegmentEntry {
@@ -156,6 +161,7 @@ export class SkeletonOverlaySegments extends RefCounted {
         readonly generation: number;
         readonly membershipGeneration: number;
         readonly storeGeneration: number;
+        readonly displaySnapshot: SpatialSkeletonDisplaySnapshot;
       }
     | undefined;
 
@@ -173,6 +179,36 @@ export class SkeletonOverlaySegments extends RefCounted {
       retainedSegments.delete(retainedSegments.values().next().value!);
     }
     this.markMembershipChanged();
+  }
+
+  /** Moves pooled skeletons and browse exclusions to the ids that replaced them. */
+  remap(remappings: ReadonlyMap<bigint, bigint>): void {
+    if (remappings.size === 0) return;
+    const resolve = (segmentId: bigint) => {
+      const next = remappings.get(segmentId);
+      return next !== undefined && next !== 0n ? next : segmentId;
+    };
+    let changed = false;
+    for (const exclusion of this.temporaryBrowseExclusions) {
+      const resolved = resolve(exclusion.segmentId);
+      if (resolved === exclusion.segmentId) continue;
+      exclusion.segmentId = resolved;
+      changed = true;
+    }
+    const { retainedSegments } = this;
+    const leastRecentFirst = [...retainedSegments];
+    retainedSegments.clear();
+    // Two pooled skeletons may become one, which takes the place of the later.
+    for (const segmentId of leastRecentFirst) {
+      const resolved = resolve(segmentId);
+      if (resolved !== segmentId) changed = true;
+      retainedSegments.delete(resolved);
+      retainedSegments.add(resolved);
+    }
+    for (const segmentId of remappings.keys()) {
+      changed = this.pendingLoads.delete(segmentId) || changed;
+    }
+    if (changed) this.markMembershipChanged();
   }
 
   clear(): void {
@@ -218,6 +254,10 @@ export class SkeletonOverlaySegments extends RefCounted {
       skeletonStore.evictInactive(segmentIds);
     }
     const desiredSegmentIds = new Set(segmentIds);
+    for (const segmentId of this.options.editDisplay.snapshot.value
+      .removedSegmentIds) {
+      desiredSegmentIds.delete(segmentId);
+    }
     for (const segmentId of this.entries.keys()) {
       if (desiredSegmentIds.has(segmentId)) continue;
       this.entries.delete(segmentId);
@@ -246,13 +286,14 @@ export class SkeletonOverlaySegments extends RefCounted {
   }
 
   updateBrowseExcludedSegments(): void {
-    const { skeletonStore, segmentationGroupState } = this.options;
+    const { skeletonStore, segmentationGroupState, editDisplay } = this.options;
     const visibleSegments = getVisibleSegments(segmentationGroupState.value);
     const key = {
       visibleSegments,
       generation: visibleSegments.hashTable.generation,
       membershipGeneration: this.membershipGeneration,
       storeGeneration: skeletonStore.changed.count,
+      displaySnapshot: editDisplay.snapshot.value,
     };
     const previous = this.browseExclusionKey;
     if (
@@ -260,11 +301,16 @@ export class SkeletonOverlaySegments extends RefCounted {
       previous.visibleSegments !== key.visibleSegments ||
       previous.generation !== key.generation ||
       previous.membershipGeneration !== key.membershipGeneration ||
-      previous.storeGeneration !== key.storeGeneration
+      previous.storeGeneration !== key.storeGeneration ||
+      previous.displaySnapshot !== key.displaySnapshot
     ) {
       this.browseExclusionKey = key;
       // Pooled skeletons own their full copy even off-screen.
       const segmentIds = new Set(this.retainedSegments);
+      // An edit removed these, so their chunks are out of date.
+      for (const segmentId of key.displaySnapshot.removedSegmentIds) {
+        segmentIds.add(segmentId);
+      }
       for (const exclusion of this.temporaryBrowseExclusions) {
         segmentIds.add(exclusion.segmentId);
       }

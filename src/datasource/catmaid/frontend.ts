@@ -15,8 +15,8 @@
  */
 
 /**
- * @file Opens a catmaid:// data source with its spatially indexed skeletons
- * and its bounds.
+ * @file Opens a catmaid:// data source with its spatially indexed skeletons,
+ * editable only if the stack's metadata sets `read_only` to false, and its bounds.
  */
 
 import { makeDataBoundsBoundingBoxAnnotationSet } from "#src/annotation/index.js";
@@ -40,6 +40,7 @@ import {
   makeCatmaidClient,
   parseCatmaidUrl,
 } from "#src/datasource/catmaid/base.js";
+import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
 import type {
   DataSource,
   DataSourceProvider,
@@ -50,10 +51,10 @@ import {
   type SkeletonEdge,
   type SkeletonFragment,
   type SkeletonFragmentNode,
-  type SkeletonFragmentSource,
   type SkeletonManifest,
   type SkeletonSpatialIndexMetadata,
 } from "#src/skeleton/api.js";
+import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
 import {
   SpatiallyIndexedSkeletonSource,
   MultiscaleSpatiallyIndexedSkeletonSource,
@@ -66,11 +67,16 @@ export class CatmaidSpatiallyIndexedSkeletonSource extends WithParameters(
   CatmaidSkeletonSourceParameters,
 ) {}
 
-class CatmaidSkeletonSource implements SkeletonFragmentSource {
+class CatmaidSkeletonSource
+  extends CatmaidSpatialSkeletonEditCommands
+  implements EditableSkeletonSource
+{
   readonly edgeDirection = SkeletonEdgeDirection.CHILD_TO_PARENT;
   readonly recordsTrueEndsAndDescriptions = true;
 
-  constructor(private readonly catmaidClient: CatmaidClient) {}
+  constructor(private readonly catmaidClient: CatmaidClient) {
+    super({ getClient: () => catmaidClient });
+  }
 
   // One compact-detail request returns a whole skeleton.
   async getSkeletonManifest(): Promise<SkeletonManifest> {
@@ -106,15 +112,18 @@ interface CatmaidLevelSourceOptions {
 
 class CatmaidMultiscaleSpatiallyIndexedSkeletonSource extends MultiscaleSpatiallyIndexedSkeletonSource {
   readonly fragmentSource: CatmaidSkeletonSource;
+  readonly editableSource: CatmaidSkeletonSource | undefined;
 
   constructor(
     chunkManager: ChunkManager,
     metadata: SkeletonSpatialIndexMetadata,
     client: CatmaidClient,
+    options: { readonly readOnly: boolean },
     private readonly levelSourceOptions: CatmaidLevelSourceOptions,
   ) {
     super(chunkManager, metadata);
     this.fragmentSource = new CatmaidSkeletonSource(client);
+    this.editableSource = options.readOnly ? undefined : this.fragmentSource;
   }
 
   getSources() {
@@ -168,7 +177,7 @@ export class CatmaidDataSourceProvider implements DataSourceProvider {
       credentialsProvider,
     );
 
-    const { bounds, spatial, cacheProvider } =
+    const { bounds, spatial, cacheProvider, readOnly } =
       await options.registry.chunkManager.memoize.getAsync(
         { type: "catmaid:spatial-index-metadata", baseUrl, projectId },
         options,
@@ -192,6 +201,7 @@ export class CatmaidDataSourceProvider implements DataSourceProvider {
         options.registry.chunkManager,
         { modelSpace, levels: spatial },
         client,
+        { readOnly },
         { baseUrl, projectId, cacheProvider, credentialsProvider },
       );
     const subsources = [

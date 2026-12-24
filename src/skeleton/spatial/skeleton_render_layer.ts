@@ -55,6 +55,8 @@ import {
   type SkeletonFragmentSource,
   type SkeletonNode,
 } from "#src/skeleton/api.js";
+import type { SpatialSkeletonEditDisplay } from "#src/skeleton/edit/spatial_skeleton_edit_display.js";
+import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
 import {
   getSkeletonNodeDiameter,
   RenderHelper,
@@ -198,6 +200,7 @@ export interface SpatiallyIndexedSkeletonLayerOptions {
     readonly localPosition: WatchableValueInterface<Float32Array>;
   };
   readonly skeletonStore: CompleteSkeletonStore;
+  readonly editDisplay: SpatialSkeletonEditDisplay;
   readonly nodeSelection: SkeletonNodeHighlightSelection;
   readonly overlaySegments: SkeletonOverlaySegments;
 }
@@ -304,6 +307,7 @@ export class SpatiallyIndexedSkeletonLayer
   private readonly sources: SpatiallyIndexedSkeletonSourceEntry[];
   readonly source: SpatiallyIndexedSkeletonSource;
   readonly fragmentSource: SkeletonFragmentSource;
+  readonly editableSource: EditableSkeletonSource | undefined;
   readonly overlaySegments: SkeletonOverlaySegments;
   private readonly overlayChunks = new Map<
     bigint,
@@ -367,6 +371,7 @@ export class SpatiallyIndexedSkeletonLayer
       multiscaleSource,
       displayState,
       skeletonStore,
+      editDisplay,
       nodeSelection,
       overlaySegments,
     } = options;
@@ -375,6 +380,7 @@ export class SpatiallyIndexedSkeletonLayer
     this.displayState = displayState;
     this.skeletonStore = skeletonStore;
     this.fragmentSource = multiscaleSource.fragmentSource;
+    this.editableSource = multiscaleSource.editableSource;
     this.registerDisposer(() => {
       for (const { chunk } of this.overlayChunks.values()) {
         chunk.dispose(this.gl);
@@ -408,12 +414,14 @@ export class SpatiallyIndexedSkeletonLayer
     this.overlaySegments = overlaySegments;
     this.segmentStates = new SpatialSkeletonSegmentStates(
       overlaySegments.browseExcludedSegments,
+      editDisplay.provisionalSegmentIds,
     );
     this.overlayPrimitives = this.registerDisposer(
       new SkeletonOverlayPrimitives({
         displayState,
         nodeSelection,
         skeletonStore,
+        editDisplay,
         getBaseSegmentColor: (segmentId) =>
           getBaseObjectColor(displayState, segmentId) as vec3,
       }),
@@ -438,6 +446,9 @@ export class SpatiallyIndexedSkeletonLayer
     this.vertexAttributes = [...this.source.vertexAttributes];
     this.registerDisposer(
       skeletonStore.changed.add(this.redrawNeeded.dispatch),
+    );
+    this.registerDisposer(
+      editDisplay.snapshot.changed.add(this.redrawNeeded.dispatch),
     );
     this.registerDisposer(
       overlaySegments.changed.add(this.redrawNeeded.dispatch),
