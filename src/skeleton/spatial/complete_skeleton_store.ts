@@ -182,6 +182,8 @@ export interface CompleteSkeletonStagedChanges {
   readonly expectedGenerationClock: number;
   /** `undefined` removes a skeleton. */
   readonly changedSkeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>;
+  /** Set when the only changed skeleton differs from the stored one in these nodes alone. */
+  readonly changedNodeIds: ReadonlySet<bigint> | undefined;
 }
 
 export class CompleteSkeletonStore {
@@ -265,9 +267,20 @@ export class CompleteSkeletonStore {
         changedSkeletons.set(segmentId, skeleton);
       }
     }
+    const changedNodeIds = this.getChangedNodeIds(
+      changedSkeletons,
+      retiredSegmentIds,
+    );
     const nextSegmentIdByNodeId = new Map<bigint, bigint>();
     for (const [segmentId, skeleton] of changedSkeletons) {
-      for (const node of skeleton?.materialize() ?? []) {
+      const nodes = skeleton?.materialize() ?? [];
+      const nodesToValidate =
+        changedNodeIds === undefined
+          ? nodes
+          : [...changedNodeIds].flatMap(
+              (nodeId) => skeleton?.getNode(nodeId) ?? [],
+            );
+      for (const node of nodesToValidate) {
         if (node.nodeId === 0n) {
           throw new RangeError(
             `Invalid spatial skeleton node id: ${node.nodeId}`,
@@ -297,7 +310,25 @@ export class CompleteSkeletonStore {
     return {
       expectedGenerationClock: this.generations.latest,
       changedSkeletons,
+      changedNodeIds,
     };
+  }
+
+  private getChangedNodeIds(
+    changedSkeletons: ReadonlyMap<bigint, CompleteSkeleton | undefined>,
+    retiredSegmentIds: ReadonlySet<bigint>,
+  ) {
+    if (changedSkeletons.size !== 1) return undefined;
+    const [[segmentId, skeleton]] = changedSkeletons;
+    const previousSkeleton = this.completeSkeletons.get(segmentId);
+    if (
+      skeleton === undefined ||
+      previousSkeleton === undefined ||
+      retiredSegmentIds.has(segmentId)
+    ) {
+      return undefined;
+    }
+    return skeleton.getChangedNodeIds(previousSkeleton);
   }
 
   /** Every generation advance also advances the clock. */
@@ -307,7 +338,26 @@ export class CompleteSkeletonStore {
 
   /** Requires `canApply`. Does not dispatch `changed`. */
   apply(staged: CompleteSkeletonStagedChanges) {
-    const { changedSkeletons } = staged;
+    const { changedSkeletons, changedNodeIds } = staged;
+    if (changedNodeIds !== undefined) {
+      // Every other node is the same object in both skeletons, so its cache entry stays.
+      const [[segmentId, skeleton]] = changedSkeletons;
+      const previousSkeleton = this.completeSkeletons.get(segmentId)!;
+      for (const nodeId of changedNodeIds) {
+        const previousNode = previousSkeleton.getNode(nodeId);
+        if (
+          previousNode !== undefined &&
+          this.cachedNodesById.get(nodeId) === previousNode
+        ) {
+          this.cachedNodesById.delete(nodeId);
+        }
+        const node = skeleton!.getNode(nodeId);
+        if (node !== undefined) this.cachedNodesById.set(nodeId, node);
+      }
+      this.completeSkeletons.set(segmentId, skeleton!);
+      this.generations.advance(segmentId);
+      return;
+    }
     for (const segmentId of changedSkeletons.keys()) {
       for (const node of this.getSegmentNodes(segmentId) ?? []) {
         if (this.cachedNodesById.get(node.nodeId) === node) {
