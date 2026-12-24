@@ -1350,6 +1350,23 @@ describe("skeleton edit session", () => {
   });
 
   describe("cached skeletons", () => {
+    it("isolates node labels and detects changes to labels alone", () => {
+      const state = new SpatialSkeletonEditSession();
+      const replace = (labels?: string[]) =>
+        state.replaceCachedSegmentSnapshots([
+          [11n, [{ nodeId: 1n, segmentId: 11n, position: [1, 2, 3], labels }]],
+        ]);
+      const labels = ["axon"];
+      expect(replace(labels)).toBe(true);
+      labels[0] = "soma";
+      expect(state.getCachedNode(1n)?.labels).toEqual(["axon"]);
+      expect(replace(["axon"])).toBe(false);
+      expect(replace(["soma"])).toBe(true);
+      expect(state.getCachedNode(1n)?.labels).toEqual(["soma"]);
+      expect(replace()).toBe(true);
+      expect(state.getCachedNode(1n)?.labels).toBeUndefined();
+    });
+
     it("a split moves nodes to the new skeleton in one notification, and the caller's arrays cannot change the cache later", () => {
       const state = new SpatialSkeletonEditSession();
       const originalNodes = [

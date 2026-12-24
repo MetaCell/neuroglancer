@@ -277,17 +277,22 @@ it("a resolver that throws on the third node leaves future exports unchanged", (
 it("captures remaining rows, callback nodes and headers before caller code runs", () => {
   const first = sample(10n);
   const secondPosition: [number, number, number] = [1, 0, 0];
-  const second = sample(20n, 10n, secondPosition);
+  const child = sample(20n, 10n, secondPosition);
+  const sourceLabels = ["axon"];
+  const second = { ...child, node: { ...child.node, labels: sourceLabels } };
   const headers = ["Task 42"];
   const text = exportSwc(snapshot([first, second]), {
     headers,
     resolveNodeAttributes({ node }) {
       if (node.nodeId === 10n) {
         headers[0] = "Changed";
+        sourceLabels[0] = "soma";
         (second.node.position as Float32Array)[0] = 2000;
         secondPosition[0] = 2;
         (second.node.attributes!.radius as Float32Array)[0] = 500;
       } else {
+        expect(node.labels).toEqual(["axon"]);
+        expect(Object.isFrozen(node.labels)).toBe(true);
         expect(node.position[0]).toBe(1000);
         expect(node.attributes!.radius[0]).toBe(250);
       }

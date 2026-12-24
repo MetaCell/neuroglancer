@@ -137,6 +137,8 @@ function copyNode(node: SkeletonNode): SkeletonNode {
     segmentId,
     parentNodeId,
     description,
+    labels:
+      node.labels === undefined ? undefined : Object.freeze([...node.labels]),
     position: Object.freeze(Array.from(position)),
     attributes:
       attributes === undefined

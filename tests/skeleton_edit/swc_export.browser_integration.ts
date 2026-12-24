@@ -18,7 +18,10 @@ import { readFile } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import type { Viewer } from "#src/viewer.js";
-import { startCatmaidMockServer } from "./harness/catmaid_mock_server.js";
+import {
+  makeCatmaidTestNodes,
+  startCatmaidMockServer,
+} from "./harness/catmaid_mock_server.js";
 import { test } from "./harness/fixtures.js";
 import { readGraph, SkeletonEditPage } from "./harness/skeleton_edit_page.js";
 
@@ -145,6 +148,39 @@ test("enables export on selection even with read-only CATMAID", async ({
       return layer.skeletonSourceConnection.getActionsDisabledReason();
     });
     expect(editReason).toMatch(/read-only/);
+    expect(backend.mutations).toHaveLength(0);
+  } finally {
+    await backend.close();
+  }
+});
+
+test("a client can inherit CATMAID compartments without writing tags to SWC", async ({
+  page,
+}) => {
+  const backend = await startCatmaidMockServer();
+  try {
+    const nodes = makeCatmaidTestNodes();
+    nodes.find((node) => node.id === 101)!.labels = ["soma"];
+    nodes.find((node) => node.id === 102)!.labels = ["reviewed", "axon"];
+    backend.reset(nodes);
+    await openViewer(page, backend.sourceUrl);
+    await pinSegment(page);
+    const plain = await downloadSwc(page);
+    const enriched = await page.evaluate(() => {
+      const viewer = (window as unknown as { viewer: Viewer }).viewer;
+      const layer = viewer.layerManager.getLayerByName("Skeletons")!
+        .layer as SegmentationUserLayer;
+      return layer.exportSkeletonAsSwc(10n, {
+        resolveNodeAttributes({ node, parent }) {
+          if (node.labels?.includes("soma")) return { type: 1 };
+          if (node.labels?.includes("axon")) return { type: 2 };
+          return { type: parent?.type };
+        },
+      });
+    });
+    expect(rows(plain).map((row) => row[1])).toEqual([0, 0, 0]);
+    expect(rows(enriched).map((row) => row[1])).toEqual([1, 2, 2]);
+    expect(plain + enriched).not.toMatch(/soma|reviewed|axon/);
     expect(backend.mutations).toHaveLength(0);
   } finally {
     await backend.close();
