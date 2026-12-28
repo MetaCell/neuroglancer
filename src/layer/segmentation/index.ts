@@ -163,6 +163,7 @@ import {
   verifyOptionalObjectProperty,
   verifyString,
 } from "#src/util/json.js";
+import { MessageList, MessageSeverity } from "#src/util/message_list.js";
 import { Signal } from "#src/util/signal.js";
 import {
   SEGMENTATION_ERASE_SENTINEL,
@@ -902,6 +903,28 @@ class SegmentationPreviewRenderLayer extends VoxelEditingPreviewRenderLayerMixin
 const Base = UserLayerWithVoxelEditingMixin(
   UserLayerWithAnnotationsMixin(UserLayer),
 );
+// Equivalences reach a layer that refuses its own through a linked group root
+// or a segmentation graph.
+function reportUnsupportedEquivalences(
+  context: RefCounted,
+  loadedSubsource: LoadedDataSubsource,
+  segmentEquivalences: SharedDisjointUint64Sets,
+) {
+  const messages = new MessageList();
+  const update = () => {
+    messages.clearMessages();
+    if (segmentEquivalences.size === 0) return;
+    messages.addMessage({
+      severity: MessageSeverity.warning,
+      message:
+        "Segment equivalences are not supported by spatially indexed skeletons",
+    });
+  };
+  update();
+  context.registerDisposer(segmentEquivalences.changed.add(update));
+  context.registerDisposer(loadedSubsource.messages.addChild(messages));
+}
+
 export class SegmentationUserLayer extends Base {
   declare selectionState: SegmentationLayerSelectionState;
 
@@ -1251,6 +1274,13 @@ export class SegmentationUserLayer extends Base {
     );
   }
 
+  private hasLoadingDataSource() {
+    return this.dataSources.some(
+      (dataSource) =>
+        dataSource.spec.url.length > 0 && dataSource.loadState === undefined,
+    );
+  }
+
   activateDataSubsources(subsources: Iterable<LoadedDataSubsource>) {
     const loadedSubsources = [...subsources];
     const spatialSkeletonSubsource = loadedSubsources.find(
@@ -1345,7 +1375,7 @@ export class SegmentationUserLayer extends Base {
           );
           continue;
         }
-        loadedSubsource.activate(() => {
+        loadedSubsource.activate((context) => {
           const displayState = {
             ...this.displayState,
             transform: loadedSubsource.getRenderLayerTransform(),
@@ -1355,6 +1385,11 @@ export class SegmentationUserLayer extends Base {
             loadedSubsource,
             spatialSkeleton,
             displayState,
+          );
+          reportUnsupportedEquivalences(
+            context,
+            loadedSubsource,
+            this.displayState.segmentationGroupState.value.segmentEquivalences,
           );
         }, this.displayState.segmentationGroupState.value);
       } else if (segmentPropertyMap !== undefined) {
@@ -1406,6 +1441,21 @@ export class SegmentationUserLayer extends Base {
           loadedSubsource.deactivate(
             "Not supported on non-root linked segmentation layers",
           );
+        } else if (spatialSkeletonSubsource !== undefined) {
+          const wasConnected = loadedSubsource.activated !== undefined;
+          loadedSubsource.deactivate(
+            "Not supported on segmentation layers with spatially indexed skeletons",
+          );
+          if (wasConnected) {
+            this.displayState.segmentationGroupState.value.segmentEquivalences.clear();
+          }
+        } else if (
+          loadedSubsource.activated === undefined &&
+          this.hasLoadingDataSource()
+        ) {
+          // Connecting would rewrite the visible segments to group representatives
+          // before a spatially indexed skeleton source can refuse the equivalences.
+          continue;
         } else {
           if (updatedGraph !== undefined) {
             loadedSubsource.deactivate(
