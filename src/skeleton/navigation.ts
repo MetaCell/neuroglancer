@@ -558,6 +558,59 @@ export function getParentNode(graph: SkeletonNavigationGraph, nodeId: bigint) {
     : getNodeTarget(graph, parentNodeId);
 }
 
+function getNodeDepth(graph: SkeletonNavigationGraph, nodeId: bigint) {
+  if (!graph.nodeById.has(nodeId)) return undefined;
+  let depth = 0;
+  for (
+    let ancestorNodeId = getParentNodeId(graph, nodeId);
+    ancestorNodeId !== undefined;
+    ancestorNodeId = getParentNodeId(graph, ancestorNodeId)
+  ) {
+    // Parent links that form a loop never reach a root.
+    if (++depth >= graph.nodeById.size) return undefined;
+  }
+  return depth;
+}
+
+/** Joins two nodes of one tree through their lowest common ancestor. */
+export function getPathBetweenNodes(
+  graph: SkeletonNavigationGraph,
+  sourceNodeId: bigint,
+  targetNodeId: bigint,
+): SkeletonNavigationTarget[] | undefined {
+  const sourceDepth = getNodeDepth(graph, sourceNodeId);
+  const targetDepth = getNodeDepth(graph, targetNodeId);
+  if (sourceDepth === undefined || targetDepth === undefined) return undefined;
+  const sourceSideNodeIds: bigint[] = [];
+  const targetSideNodeIds: bigint[] = [];
+  let sourceAncestorNodeId = sourceNodeId;
+  let targetAncestorNodeId = targetNodeId;
+  for (let depth = sourceDepth; depth > targetDepth; --depth) {
+    sourceSideNodeIds.push(sourceAncestorNodeId);
+    sourceAncestorNodeId = getParentNodeId(graph, sourceAncestorNodeId)!;
+  }
+  for (let depth = targetDepth; depth > sourceDepth; --depth) {
+    targetSideNodeIds.push(targetAncestorNodeId);
+    targetAncestorNodeId = getParentNodeId(graph, targetAncestorNodeId)!;
+  }
+  while (sourceAncestorNodeId !== targetAncestorNodeId) {
+    sourceSideNodeIds.push(sourceAncestorNodeId);
+    targetSideNodeIds.push(targetAncestorNodeId);
+    const sourceParentNodeId = getParentNodeId(graph, sourceAncestorNodeId);
+    const targetParentNodeId = getParentNodeId(graph, targetAncestorNodeId);
+    if (sourceParentNodeId === undefined || targetParentNodeId === undefined) {
+      return undefined;
+    }
+    sourceAncestorNodeId = sourceParentNodeId;
+    targetAncestorNodeId = targetParentNodeId;
+  }
+  sourceSideNodeIds.push(sourceAncestorNodeId);
+  targetSideNodeIds.reverse();
+  return [...sourceSideNodeIds, ...targetSideNodeIds].map((nodeId) =>
+    getNodeTarget(graph, nodeId),
+  );
+}
+
 export function getRandomChildNode(
   graph: SkeletonNavigationGraph,
   nodeId: bigint,
@@ -745,7 +798,11 @@ export class SkeletonNavigator {
 
   constructor(
     private readonly nodeAccess: WatchableValueInterface<
-      SkeletonNodeAccess | undefined
+      | Pick<
+          SkeletonNodeAccess,
+          "getSegmentNodes" | "getSegmentLoopEdges" | "hasPickableNodes"
+        >
+      | undefined
     >,
   ) {}
 

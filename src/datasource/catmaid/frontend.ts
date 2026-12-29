@@ -58,6 +58,7 @@ import {
   type SkeletonSpatialIndexMetadata,
 } from "#src/skeleton/api.js";
 import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
+import { SpatialSkeletonDataSourceState } from "#src/skeleton/find_path/find_path.js";
 import {
   SpatiallyIndexedSkeletonSource,
   MultiscaleSpatiallyIndexedSkeletonSource,
@@ -168,6 +169,7 @@ export class CatmaidDataSourceProvider implements DataSourceProvider {
 
   async get(options: GetDataSourceOptions): Promise<DataSource> {
     const { providerUrl } = options;
+    const state = new SpatialSkeletonDataSourceState(options.state);
     const { baseUrl, projectId } = parseCatmaidUrl(providerUrl);
 
     const credentialsProvider =
@@ -228,6 +230,7 @@ export class CatmaidDataSourceProvider implements DataSourceProvider {
     return {
       modelTransform: makeIdentityTransform(modelSpace),
       subsources,
+      state,
     };
   }
 }

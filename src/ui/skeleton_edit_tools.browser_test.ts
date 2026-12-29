@@ -19,9 +19,16 @@ import "#layer/segmentation";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  AnnotationType,
+  LocalAnnotationSource,
+} from "#src/annotation/index.js";
 import { DisplayContext } from "#src/display_context.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
-import { executeSpatialSkeletonMoveNode } from "#src/skeleton/edit/submit_edits.js";
+import {
+  executeSpatialSkeletonDeleteNode,
+  executeSpatialSkeletonMoveNode,
+} from "#src/skeleton/edit/submit_edits.js";
 import { StatusMessage } from "#src/status.js";
 import svg_addNodeCursor from "#src/ui/images/add_node_cursor.svg?raw";
 import svg_deleteCursor from "#src/ui/images/delete_cursor.svg?raw";
@@ -30,6 +37,7 @@ import svg_insertNodeCursor from "#src/ui/images/insert_node_cursor.svg?raw";
 import svg_mergeCursor from "#src/ui/images/merge_cursor.svg?raw";
 import svg_newSkeletonCursor from "#src/ui/images/new_skeleton_cursor.svg?raw";
 import svg_splitCursor from "#src/ui/images/split_cursor.svg?raw";
+import { listSpatialSkeletonFindPathTool } from "#src/ui/skeleton_find_path_tool.js";
 import { SkeletonTab } from "#src/ui/skeleton_tab.js";
 import { listSpatialSkeletonEditTool } from "#src/ui/skeleton_tool_base.js";
 import { svgCursor } from "#src/ui/tool_cursor.js";
@@ -58,6 +66,26 @@ interface CatmaidEditRequest {
   readonly form: URLSearchParams;
 }
 
+function makeViewerWithSegmentationLayer(layerJson: object) {
+  const container = document.createElement("div");
+  container.style.width = "800px";
+  container.style.height = "400px";
+  document.body.appendChild(container);
+  resources.registerDisposer(() => container.remove());
+  const display = resources.registerDisposer(new DisplayContext(container));
+  const viewer = resources.registerDisposer(new Viewer(display));
+  viewer.state.restoreState({
+    dimensions: { x: [1e-9, "m"], y: [1e-9, "m"], z: [1e-9, "m"] },
+    position: [50, 50, 50],
+    crossSectionScale: 1,
+    layout: "xy",
+    layers: [{ type: "segmentation", name: "skeletons", ...layerJson }],
+  });
+  const layer = viewer.layerManager.getLayerByName("skeletons")!
+    .layer as SegmentationUserLayer;
+  return { viewer, layer };
+}
+
 // CATMAID sends the edits of one project one at a time, so each viewer gets its own project.
 let lastProjectId = 0;
 
@@ -69,6 +97,7 @@ async function makeViewerWithCatmaidLayer(
     visibleSegmentIds?: readonly bigint[];
     unloadableSegmentIds?: readonly bigint[];
     answerEdit?: (path: string) => unknown;
+    sourceState?: unknown;
   } = {},
 ) {
   const project = `https://catmaid.example/${++lastProjectId}`;
@@ -150,29 +179,13 @@ async function makeViewerWithCatmaidLayer(
         : HttpResponse.json(answer);
     }),
   );
-  const container = document.createElement("div");
-  container.style.width = "800px";
-  container.style.height = "400px";
-  document.body.appendChild(container);
-  resources.registerDisposer(() => container.remove());
-  const display = resources.registerDisposer(new DisplayContext(container));
-  const viewer = resources.registerDisposer(new Viewer(display));
-  viewer.state.restoreState({
-    dimensions: { x: [1e-9, "m"], y: [1e-9, "m"], z: [1e-9, "m"] },
-    position: [50, 50, 50],
-    crossSectionScale: 1,
-    layout: "xy",
-    layers: [
-      {
-        type: "segmentation",
-        name: "skeletons",
-        source: `catmaid://${project}`,
-        segments: (options.visibleSegmentIds ?? []).map(String),
-      },
-    ],
+  const { viewer, layer } = makeViewerWithSegmentationLayer({
+    source:
+      options.sourceState === undefined
+        ? `catmaid://${project}`
+        : { url: `catmaid://${project}`, state: options.sourceState },
+    segments: (options.visibleSegmentIds ?? []).map(String),
   });
-  const layer = viewer.layerManager.getLayerByName("skeletons")!
-    .layer as SegmentationUserLayer;
   await vi.waitFor(
     () => {
       expect(layer.spatiallyIndexedSkeletonLayer.value).toBeDefined();
@@ -361,6 +374,34 @@ function readToolStatus() {
     ?.textContent;
 }
 
+function readFindPath({ layer }: CatmaidViewer) {
+  return layer.skeletonSourceConnection.getFindPath()!;
+}
+
+function readPathNodeIds(catmaid: CatmaidViewer) {
+  return readFindPath(catmaid).path?.map(({ nodeId }) => nodeId);
+}
+
+function readEndpointNodeIds(catmaid: CatmaidViewer) {
+  const { source, target } = readFindPath(catmaid);
+  return [source?.nodeId, target?.nodeId];
+}
+
+function readFindPathAnnotations({ layer }: CatmaidViewer) {
+  return layer.annotationStates.states.flatMap(({ source }) =>
+    source instanceof LocalAnnotationSource
+      ? Array.from(source, (annotation) =>
+          annotation.type === AnnotationType.POLYLINE
+            ? {
+                type: "line",
+                points: annotation.points.map((point) => Array.from(point)),
+              }
+            : { type: "marker" },
+        )
+      : [],
+  );
+}
+
 function observeTemporaryMessages() {
   return vi.spyOn(StatusMessage, "showTemporaryMessage");
 }
@@ -397,14 +438,21 @@ describe("skeleton edit tool", () => {
   });
 
   it.each([
-    ["a read-only", true, []],
-    ["an editable", false, [{ type: "skeletonEditMode" }]],
+    ["a read-only", true, [{ type: "skeletonFindPath" }]],
+    [
+      "an editable",
+      false,
+      [{ type: "skeletonEditMode" }, { type: "skeletonFindPath" }],
+    ],
   ])(
     "the tool list of %s CATMAID source",
     async (_name, readOnly, expectedTools) => {
       const { layer } = await makeViewerWithCatmaidLayer({ readOnly });
 
-      expect(listSpatialSkeletonEditTool(layer)).toEqual(expectedTools);
+      expect([
+        ...listSpatialSkeletonEditTool(layer),
+        ...listSpatialSkeletonFindPathTool(layer),
+      ]).toEqual(expectedTools);
     },
   );
 
@@ -895,6 +943,250 @@ describe("skeleton edit tool add", () => {
 
     expect(layer.spatialSkeletonEditSession.getEditQueueRows()).toEqual([]);
     expect(catmaid.editRequests).toEqual([]);
+  });
+});
+
+describe("Find Path tool", () => {
+  const nodes = [
+    { nodeId: 1n, segmentId: 11n, position: [30, 50] },
+    { nodeId: 2n, segmentId: 11n, parentNodeId: 1n, position: [40, 50] },
+    { nodeId: 3n, segmentId: 11n, parentNodeId: 2n, position: [50, 50] },
+    { nodeId: 9n, segmentId: 22n, position: [60, 50] },
+  ] as const;
+
+  async function activateFindPath() {
+    const catmaid = await makeViewerWithCatmaidLayer({
+      readOnly: true,
+      nodes,
+      visibleSegmentIds: [11n, 22n],
+    });
+    const { viewer, layer } = catmaid;
+    await vi.waitFor(() =>
+      expect(layer.skeletonStore.getSegmentNodes(11n)).toHaveLength(3),
+    );
+    layer.toolBinder.setJson("B", "skeletonFindPath");
+    viewer.globalToolBinder.activate("B");
+    return catmaid;
+  }
+
+  it("two clicks on a read-only source find the path and show it as a line", async () => {
+    const catmaid = await activateFindPath();
+
+    await click(catmaid, [30, 50], 1n);
+    await click(catmaid, [50, 50], 3n);
+
+    expect(readPathNodeIds(catmaid)).toEqual([1n, 2n, 3n]);
+    expect(readFindPathAnnotations(catmaid)).toContainEqual({
+      type: "line",
+      points: [
+        [30, 50, 50],
+        [40, 50, 50],
+        [50, 50, 50],
+      ],
+    });
+  });
+
+  it("refuses a second node on another skeleton", async () => {
+    const temporaryMessages = observeTemporaryMessages();
+    const catmaid = await activateFindPath();
+    await click(catmaid, [30, 50], 1n);
+
+    await click(catmaid, [60, 50], 9n);
+
+    expect(temporaryMessages).toHaveBeenCalledWith(
+      "Find Path endpoints must belong to the same skeleton segment.",
+    );
+    expect(readFindPath(catmaid).target).toBeUndefined();
+  });
+
+  it("refuses a third node and keeps the first two", async () => {
+    const temporaryMessages = observeTemporaryMessages();
+    const catmaid = await activateFindPath();
+    await click(catmaid, [30, 50], 1n);
+    await click(catmaid, [50, 50], 3n);
+
+    await click(catmaid, [40, 50], 2n);
+
+    expect(temporaryMessages).toHaveBeenCalledWith(
+      "Clear Find Path or delete an endpoint before selecting another node.",
+    );
+    expect(readEndpointNodeIds(catmaid)).toEqual([1n, 3n]);
+  });
+
+  it("Clear removes both nodes and the path", async () => {
+    const catmaid = await activateFindPath();
+    await click(catmaid, [30, 50], 1n);
+    await click(catmaid, [50, 50], 3n);
+
+    document.querySelector<HTMLElement>('[title="Clear Find Path"]')!.click();
+
+    expect(readEndpointNodeIds(catmaid)).toEqual([undefined, undefined]);
+    expect(readFindPathAnnotations(catmaid)).toEqual([]);
+  });
+
+  it("the node rows name the type of each node", async () => {
+    const catmaid = await activateFindPath();
+
+    await click(catmaid, [30, 50], 1n);
+    await click(catmaid, [50, 50], 3n);
+
+    const rows = document.querySelector(
+      ".neuroglancer-skeleton-find-path-annotations",
+    )!;
+    expect(Array.from(rows.children, (row) => row.textContent)).toEqual([
+      expect.stringContaining("First node · Root"),
+      expect.stringContaining("Second node · Leaf"),
+    ]);
+  });
+
+  it("a segmentation layer without a skeleton source refuses the tool", async () => {
+    const temporaryMessages = observeTemporaryMessages();
+    const { viewer, layer } = makeViewerWithSegmentationLayer({});
+    layer.toolBinder.setJson("B", "skeletonFindPath");
+
+    viewer.globalToolBinder.activate("B");
+
+    await vi.waitFor(() =>
+      expect(viewer.globalToolBinder.activeTool_).toBeUndefined(),
+    );
+    expect(temporaryMessages).toHaveBeenCalledWith(
+      "The active skeleton source does not support full skeleton inspection.",
+    );
+  });
+});
+
+describe("Find Path in the saved state", () => {
+  const nodes = [
+    { nodeId: 1n, segmentId: 11n, position: [30, 50] },
+    { nodeId: 2n, segmentId: 11n, parentNodeId: 1n, position: [40, 50] },
+    { nodeId: 3n, segmentId: 11n, parentNodeId: 2n, position: [50, 50] },
+  ] as const;
+  const findPath = {
+    source: { nodeId: "1", segmentId: "11", position: [30, 50, 50] },
+    target: { nodeId: "3", segmentId: "11", position: [50, 50, 50] },
+  };
+
+  function readSavedSourceState({ viewer }: CatmaidViewer) {
+    return viewer.state.toJSON().layers[0].source.state;
+  }
+
+  it("restored nodes get their path once the skeleton is shown and loads", async () => {
+    const catmaid = await makeViewerWithCatmaidLayer({
+      readOnly: true,
+      nodes,
+      sourceState: { findPath },
+    });
+    await waitForFrames();
+    expect(readPathNodeIds(catmaid)).toBeUndefined();
+
+    catmaid.layer.displayState.segmentationGroupState.value.visibleSegments.add(
+      11n,
+    );
+
+    await vi.waitFor(() =>
+      expect(readPathNodeIds(catmaid)).toEqual([1n, 2n, 3n]),
+    );
+  });
+
+  it("a restored node that the skeleton does not have is dropped", async () => {
+    const catmaid = await makeViewerWithCatmaidLayer({
+      readOnly: true,
+      nodes,
+      visibleSegmentIds: [11n],
+      sourceState: {
+        findPath: {
+          source: { nodeId: "99", segmentId: "11", position: [70, 50, 50] },
+          target: findPath.target,
+        },
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(readEndpointNodeIds(catmaid)).toEqual([undefined, 3n]),
+    );
+  });
+
+  it("saves the restored nodes back unchanged", async () => {
+    const catmaid = await makeViewerWithCatmaidLayer({
+      readOnly: true,
+      nodes,
+      visibleSegmentIds: [11n],
+      sourceState: { findPath },
+    });
+    await vi.waitFor(() =>
+      expect(readPathNodeIds(catmaid)).toEqual([1n, 2n, 3n]),
+    );
+
+    expect(readSavedSourceState(catmaid)).toEqual({ findPath });
+  });
+});
+
+describe("Find Path after an edit", () => {
+  const nodes = [
+    { nodeId: 1n, segmentId: 11n, position: [30, 50] },
+    { nodeId: 2n, segmentId: 11n, parentNodeId: 1n, position: [40, 50] },
+    { nodeId: 3n, segmentId: 11n, parentNodeId: 2n, position: [50, 50] },
+  ] as const;
+
+  async function restorePathFromFirstToThirdNode(
+    answerEdit: (path: string) => unknown,
+  ) {
+    const catmaid = await makeViewerWithCatmaidLayer({
+      nodes,
+      visibleSegmentIds: [11n],
+      answerEdit,
+      sourceState: {
+        findPath: {
+          source: { nodeId: "1", segmentId: "11", position: [30, 50, 50] },
+          target: { nodeId: "3", segmentId: "11", position: [50, 50, 50] },
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(readPathNodeIds(catmaid)).toEqual([1n, 2n, 3n]),
+    );
+    return catmaid;
+  }
+
+  it("moving the second node moves its endpoint and the end of the line", async () => {
+    const catmaid = await restorePathFromFirstToThirdNode(() => ({
+      updated: 1,
+      old_treenodes: [],
+    }));
+    const { layer } = catmaid;
+
+    await executeSpatialSkeletonMoveNode(layer.skeletonSourceConnection, {
+      node: layer.skeletonStore.getNode(3n)!,
+      nextPositionInModelSpace: new Float32Array([50, 60, 50]),
+    }).outcome;
+
+    expect(Array.from(readFindPath(catmaid).target!.position)).toEqual([
+      50, 60, 50,
+    ]);
+    expect(readFindPathAnnotations(catmaid)).toContainEqual({
+      type: "line",
+      points: [
+        [30, 50, 50],
+        [40, 50, 50],
+        [50, 60, 50],
+      ],
+    });
+  });
+
+  it("deleting a node on the path shortens the path", async () => {
+    const catmaid = await restorePathFromFirstToThirdNode((path) =>
+      path === "treenode/delete"
+        ? { success: "Removed treenode successfully." }
+        : undefined,
+    );
+    const { layer } = catmaid;
+
+    await executeSpatialSkeletonDeleteNode(
+      layer.skeletonSourceConnection,
+      layer.skeletonStore.getNode(2n)!,
+    ).outcome;
+
+    expect(readPathNodeIds(catmaid)).toEqual([1n, 3n]);
   });
 });
 
