@@ -36,6 +36,9 @@ import { LayerTool } from "#src/ui/tool.js";
 import type { ActionEvent } from "#src/util/event_action_map.js";
 import { dispatchEventAction } from "#src/util/event_action_map.js";
 
+export const NO_SKELETON_LAYER_MESSAGE =
+  "No spatially indexed skeleton source is currently loaded.";
+
 function isRenderedDataPanel(panel: RenderedPanel): panel is RenderedDataPanel {
   return (
     ("translateDataPointByViewportPixels" satisfies keyof RenderedDataPanel) in

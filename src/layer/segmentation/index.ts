@@ -95,6 +95,7 @@ import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import { SharedWatchableValue } from "#src/shared_watchable_value.js";
 import { SpatialSkeletonEditSession } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
+import { attachFindPath } from "#src/skeleton/find_path/find_path_attachment.js";
 import {
   PerspectiveViewSkeletonLayer,
   SkeletonLayer,
@@ -140,6 +141,7 @@ import { registerSegmentSelectTools } from "#src/ui/segment_select_tools.js";
 import { registerSegmentSplitMergeTools } from "#src/ui/segment_split_merge_tools.js";
 import { DisplayOptionsTab } from "#src/ui/segmentation_display_options_tab.js";
 import { registerSpatialSkeletonEditTool } from "#src/ui/skeleton_edit_tools.js";
+import { registerSpatialSkeletonFindPathTool } from "#src/ui/skeleton_find_path_tool.js";
 import {
   displayProvisionalSkeletonSegment,
   displaySkeletonNodeSelection,
@@ -1290,6 +1292,7 @@ export class SegmentationUserLayer extends Base {
       nodeSelection: this.skeletonNodeSelection,
       overlaySegments: this.skeletonOverlaySegments,
     });
+    attachFindPath(this, loadedSubsource);
     loadedSubsource.addRenderLayer(
       new PerspectiveViewSpatiallyIndexedSkeletonLayer(base.addRef()),
     );
@@ -2095,5 +2098,6 @@ registerLayerShaderControlsTool(
 );
 
 registerSpatialSkeletonEditTool(SegmentationUserLayer);
+registerSpatialSkeletonFindPathTool(SegmentationUserLayer);
 registerSegmentSplitMergeTools(SegmentationUserLayer);
 registerSegmentSelectTools(SegmentationUserLayer);

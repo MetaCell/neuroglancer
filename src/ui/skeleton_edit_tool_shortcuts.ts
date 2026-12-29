@@ -15,8 +15,9 @@
  */
 
 /**
- * @file Binds the input events of the skeleton edit tool to actions. Derives the
- * shortcut hints of the tool status bar from those bindings.
+ * @file Binds the input events of the skeleton edit and Find Path tools to
+ * actions. Derives the shortcut hints of the tool status bar from those
+ * bindings.
  */
 
 import { getDefaultRenderedDataPanelBindings } from "#src/ui/default_input_event_bindings.js";
@@ -46,6 +47,9 @@ export const SKELETON_ENTER_DELETE_MODE = "skeleton-enter-delete-mode";
 
 export const SKELETON_CLEAR_SELECTION = "skeleton-clear-node-selection";
 
+export const SKELETON_FIND_PATH_SELECT_ENDPOINT =
+  "skeleton-find-path-select-endpoint";
+
 const SKELETON_TOOL_NAVIGATION_INPUT_EVENT_MAP = EventActionMap.fromObject({
   // Control+left mirrors middle drag for trackpads.
   "at:mousedown1": SKELETON_DRAG_VIEW,
@@ -71,6 +75,14 @@ export const SKELETON_EDIT_TOOL_INPUT_EVENT_MAP = EventActionMap.fromObject(
   },
   { parents: [[SKELETON_TOOL_NAVIGATION_INPUT_EVENT_MAP, 0]] },
 );
+
+export const SKELETON_FIND_PATH_TOOL_INPUT_EVENT_MAP =
+  EventActionMap.fromObject(
+    {
+      "at:shift?+mousedown0": SKELETON_FIND_PATH_SELECT_ENDPOINT,
+    },
+    { parents: [[SKELETON_TOOL_NAVIGATION_INPUT_EVENT_MAP, 0]] },
+  );
 
 export const SKELETON_EDIT_AUX_INPUT_EVENT_MAP = EventActionMap.fromObject({
   "at:shift+control+mousedown2": {

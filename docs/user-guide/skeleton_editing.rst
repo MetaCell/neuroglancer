@@ -544,3 +544,35 @@ spatial index for the current view. **Spacing (cross section)** and
 In **Render**, **Opacity (3d)** controls fully loaded visible skeletons.
 **Hidden Opacity (3d)** controls the spatially indexed indicators for hidden
 skeletons.
+
+.. _skeleton-editing-find-path:
+
+Find Path
+---------
+
+Click **Find Path** in the Skeleton tab. Left-click the first node, then the
+second node. You may also hold :kbd:`Shift` while you click. The two nodes must
+be different nodes of the same skeleton. Points on edges are not accepted. A
+third click is refused until you remove an endpoint or click **Clear**. Each
+endpoint row shows the node type (Root, Branch point, Leaf, True end or Node)
+and the coordinates. Hover a row to see the node ID.
+
+When you select the second node, Find Path shows the path as a white annotation
+line. Find Path uses the complete skeleton that is already loaded and does not
+start a download. A loaded skeleton can be used even when it is hidden. If the
+skeleton is not loaded, make it visible and wait for it to load. The path then
+appears by itself.
+
+An edit to the skeleton recomputes the path. If an edit removes the node of an
+endpoint, Find Path removes that endpoint. Click **Clear** to remove both
+endpoints and the path. Deleting an endpoint marker removes that endpoint.
+Deleting the path line clears Find Path. After a reload, the endpoint markers
+appear at once, and the path appears once the skeleton is downloaded.
+
+While Find Path is active, use the middle mouse button to navigate. Control plus
+left mouse gives the same trackpad-friendly navigation as the **Skeleton edit**
+tool.
+
+A segmentation layer has one spatially indexed skeleton source. Find Path state
+is saved with that source. If you change the source, Find Path stops until you
+activate it again.
