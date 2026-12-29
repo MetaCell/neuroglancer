@@ -15,32 +15,47 @@
  */
 
 /**
- * @file Defines the Playwright projects that run the skeleton edit
- * browser-integration suites and the end-to-end suites.
+ * @file Defines the Playwright projects that run the skeleton edit suites
+ * against the mock CATMAID server and against a real CATMAID in Docker.
  */
 
 import { defineConfig, type Project } from "@playwright/test";
 
+const shared: Project = {
+  testDir: "tests/skeleton_edit",
+  fullyParallel: false,
+  retries: 0,
+  timeout: 45_000,
+  expect: { timeout: 10_000 },
+};
+
+const use: Project["use"] = {
+  browserName: "chromium",
+  viewport: { width: 1280, height: 1000 },
+  headless: true,
+  screenshot: "only-on-failure",
+  serviceWorkers: "block",
+  launchOptions: {
+    args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  },
+};
+
 export default defineConfig({
-  projects: ["browser-integration", "e2e"].map((kind): Project => ({
-    name: `skeleton-${kind}`,
-    testDir: "tests/skeleton_edit",
-    testMatch: kind === "e2e" ? "*.e2e.ts" : "*.browser_integration.ts",
-    fullyParallel: false,
-    retries: 0,
-    timeout: 45_000,
-    expect: { timeout: 10_000 },
-    outputDir: `test-results/skeleton-${kind}`,
-    use: {
-      browserName: "chromium",
-      viewport: { width: 1280, height: 1000 },
-      headless: true,
-      trace: "retain-on-failure",
-      screenshot: "only-on-failure",
-      serviceWorkers: "block",
-      launchOptions: {
-        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-      },
+  projects: [
+    {
+      ...shared,
+      name: "skeleton-browser-integration",
+      testMatch: "*.browser_integration.ts",
+      outputDir: "test-results/skeleton-browser-integration",
+      use: { ...use, trace: "retain-on-failure" },
     },
-  })),
+    {
+      ...shared,
+      name: "catmaid-docker",
+      testMatch: "*.e2e.ts",
+      outputDir: "test-results/catmaid-docker",
+      // Traces of requests to a real CATMAID would hold its API token.
+      use: { ...use, trace: "off" },
+    },
+  ],
 });

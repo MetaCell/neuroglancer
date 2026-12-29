@@ -1,0 +1,57 @@
+name: CATMAID Docker tests
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "src/datasource/catmaid/**"
+      - "src/skeleton/edit_queue/**"
+      - "tests/skeleton_edit/harness/**"
+      - "tests/skeleton_edit/*.e2e.ts"
+      - ".github/workflows/catmaid_docker.yml"
+  pull_request:
+    paths:
+      - "src/datasource/catmaid/**"
+      - "src/skeleton/edit_queue/**"
+      - "tests/skeleton_edit/harness/**"
+      - "tests/skeleton_edit/*.e2e.ts"
+      - ".github/workflows/catmaid_docker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  real-catmaid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # Need full history to determine version number.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.x
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run the skeleton tests against CATMAID in Docker
+        run: npm run test:catmaid:docker -- --reporter=html
+        env:
+          CATMAID_DOCKER_REQUIRED: "1"
+      - name: Upload report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ failure() }}
+        with:
+          name: catmaid-docker-test-results
+          path: |
+            playwright-report/
+            test-results/

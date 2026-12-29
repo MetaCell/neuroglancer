@@ -30,7 +30,7 @@
     "test": "vitest --run",
     "test:watch": "vitest watch",
     "test:skeleton:browser": "playwright test --project=skeleton-browser-integration --workers=1",
-    "test:skeleton:e2e": "playwright test --project=skeleton-e2e --workers=1",
+    "test:catmaid:docker": "playwright test --project=catmaid-docker --workers=1",
     "example-mock-catmaid": "node tests/skeleton_edit/harness/serve_mock_catmaid.ts",
     "example-project-test": "playwright test tests/example_project_test",
     "benchmark": "vitest bench --run",

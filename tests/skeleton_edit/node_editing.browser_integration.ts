@@ -485,7 +485,8 @@ test("a rejected move cancels its child and preserves Undo of a saved descriptio
     });
     await expect
       .poll(
-        async () => (await readGraph(page, [102n], "Skeletons", true)).length,
+        async () =>
+          (await readGraph(page, [102n], { completeComponents: true })).length,
       )
       .toBe(4);
     expect(catmaidServer.mutations).toHaveLength(1);
@@ -497,7 +498,9 @@ test("a rejected move cancels its child and preserves Undo of a saved descriptio
     position: original.position,
     description: "checked",
   });
-  expect(await readGraph(page, [102n], "Skeletons", true)).toHaveLength(3);
+  expect(
+    await readGraph(page, [102n], { completeComponents: true }),
+  ).toHaveLength(3);
   expect((await readQueue(page)).recent.map(({ status }) => status)).toEqual([
     "not-saved",
     "not-saved",
@@ -807,14 +810,16 @@ test("two layers on the same CATMAID project show previews independently, while 
 }) => {
   const first = new SkeletonEditPage(page);
   const second = new SkeletonEditPage(page, "Second");
-  await first.open(catmaidServer.sourceUrl, [10n, 20n], true);
+  await first.open(catmaidServer.sourceUrl, { secondLayer: true });
   await second.inspect(20n);
   const held = catmaidServer.holdNextMutation("treenode/101/radius");
   await first.radius(101n, 80);
   await held.received;
   await second.radius(201n, 120);
   expect((await readGraph(page, [101n]))[0].radius).toBe(80);
-  expect((await readGraph(page, [201n], "Second"))[0].radius).toBe(120);
+  expect(
+    (await readGraph(page, [201n], { layerName: "Second" }))[0].radius,
+  ).toBe(120);
   expect((await readQueue(page)).pending).toBe(true);
   expect((await readQueue(page, "Second")).pending).toBe(true);
   expect(catmaidServer.mutations).toHaveLength(1);
@@ -1040,9 +1045,12 @@ test("inserting a node previews the edge and persists through Undo, Redo, and re
     }
   });
   await held.received;
-  const provisional = (await readGraph(page, [101n], ui.layerName, true)).find(
-    (node) => node.id >= 1_000_000_000n,
-  )!;
+  const provisional = (
+    await readGraph(page, [101n], {
+      layerName: ui.layerName,
+      completeComponents: true,
+    })
+  ).find((node) => node.id >= 1_000_000_000n)!;
   expect(provisional.parentId).toBe(101n);
   expect((await readGraph(page, [102n]))[0].parentId).toBe(provisional.id);
   held.release();

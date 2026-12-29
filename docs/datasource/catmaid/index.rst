@@ -85,3 +85,17 @@ Keep any other metadata keys, such as ``spatial`` and ``cache_provider``. If
 in the browser console. Reload the Neuroglancer page after changing the
 metadata. The CATMAID account still needs edit permission on the project; see
 :ref:`skeleton-editing-sources`.
+
+Testing against a real CATMAID
+------------------------------
+
+The end-to-end suites start a disposable CATMAID server in Docker and edit it
+through the viewer. They need Docker with Docker Compose:
+
+.. code-block:: shell
+
+   npm run test:catmaid:docker
+
+Run them when you change the CATMAID datasource or the skeleton edit queue.
+Without Docker the suites are skipped. CI runs them on pull requests that
+change that code, and on demand from the workflow's manual run button.
