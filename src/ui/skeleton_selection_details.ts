@@ -184,7 +184,7 @@ interface SkeletonNodeOutline {
 
 type SkeletonNodeDetailsAction =
   | typeof SpatialSkeletonActions.deleteNodes
-  | typeof SpatialSkeletonActions.reroot
+  | typeof SpatialSkeletonActions.rerootSkeletons
   | typeof SpatialSkeletonActions.editNodeTrueEnd
   | typeof SpatialSkeletonActions.editNodeRadius
   | typeof SpatialSkeletonActions.editNodeConfidence
@@ -320,16 +320,16 @@ function readSkeletonNodeDetails(
             : connection.getActionsDisabledReason([
                 SpatialSkeletonActions.deleteNodes,
               ]),
-      [SpatialSkeletonActions.reroot]:
+      [SpatialSkeletonActions.rerootSkeletons]:
         node.parentNodeId === undefined
           ? "Selected node is already root."
           : nodeIsTrueEnd
             ? "True end nodes cannot be set as root. Clear the true end state first."
             : (connection.getActionsDisabledReason([
-                SpatialSkeletonActions.reroot,
+                SpatialSkeletonActions.rerootSkeletons,
               ]) ??
               (segmentNodes === undefined
-                ? getLoadSkeletonPrompt(SpatialSkeletonActions.reroot)
+                ? getLoadSkeletonPrompt(SpatialSkeletonActions.rerootSkeletons)
                 : undefined)),
       [SpatialSkeletonActions.editNodeTrueEnd]: editReason(
         SpatialSkeletonActions.editNodeTrueEnd,
@@ -686,7 +686,7 @@ class SkeletonNodeDetails extends RefCounted {
     const nodeTypeControl = lifetime.registerDisposer(
       new SkeletonNodeTypeControl({
         reroot: () =>
-          void runChoice(SpatialSkeletonActions.reroot, (node) =>
+          void runChoice(SpatialSkeletonActions.rerootSkeletons, (node) =>
             executeSpatialSkeletonReroot(connection, node),
           ),
         setTrueEnd: (trueEnd) =>
@@ -864,7 +864,8 @@ class SkeletonNodeDetails extends RefCounted {
       nodeTypeControl.update(
         { nodeType, nodeIsTrueEnd, isLeaf: model.isLeaf },
         {
-          reroot: pendingReason ?? reasons[SpatialSkeletonActions.reroot],
+          reroot:
+            pendingReason ?? reasons[SpatialSkeletonActions.rerootSkeletons],
           trueEnd:
             pendingReason ?? reasons[SpatialSkeletonActions.editNodeTrueEnd],
         },

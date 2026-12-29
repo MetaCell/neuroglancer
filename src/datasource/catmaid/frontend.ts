@@ -79,10 +79,6 @@ class CatmaidSkeletonSource
   readonly recordsTrueEndsAndDescriptions = true;
   readonly confidenceValues = CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES;
 
-  constructor(private readonly catmaidClient: CatmaidClient) {
-    super({ getClient: () => catmaidClient });
-  }
-
   // One compact-detail request returns a whole skeleton.
   async getSkeletonManifest(): Promise<SkeletonManifest> {
     return { fragmentKeys: ["skeleton"] };

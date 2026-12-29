@@ -682,7 +682,6 @@ export class CatmaidEditPlanner implements SpatialSkeletonEditPlanner<CatmaidEdi
   describeIntent(input: CatmaidSpatialSkeletonEditCommand) {
     const { payload } = input;
     return Object.freeze({
-      operation: getQueueOperation(payload.operation),
       authorityLabels: CATMAID_AUTHORITY_LABELS[payload.operation],
       ...(payload.operation === "merge"
         ? {
@@ -727,7 +726,6 @@ export class CatmaidEditPlanner implements SpatialSkeletonEditPlanner<CatmaidEdi
         ? this.createExecutePlan(input, context.intentId, context.queueInput)
         : this.createHistoryPlan(context.recipe, context.kind);
     return {
-      operation: getQueueOperation(plan.operation),
       authorityLabels: CATMAID_AUTHORITY_LABELS[plan.operation],
       logicalResources: getLogicalResources(plan.delta),
       pendingEdit: this.makePendingEditDescriptor(plan),
@@ -1598,32 +1596,6 @@ export class CatmaidEditPlanner implements SpatialSkeletonEditPlanner<CatmaidEdi
       }),
       expectedCacheGenerations,
     });
-  }
-}
-
-function getQueueOperation(operation: CatmaidOperation) {
-  switch (operation) {
-    case "add-node":
-    case "insert-node":
-      return "addNode";
-    case "move-node":
-      return "moveNode";
-    case "delete-node":
-      return "deleteNode";
-    case "reroot":
-      return "rerootSkeleton";
-    case "description":
-      return "editDescription";
-    case "true-end":
-      return "editTrueEnd";
-    case "radius":
-      return "editRadius";
-    case "confidence":
-      return "editConfidence";
-    case "split":
-      return "splitSkeleton";
-    case "merge":
-      return "mergeSkeletons";
   }
 }
 

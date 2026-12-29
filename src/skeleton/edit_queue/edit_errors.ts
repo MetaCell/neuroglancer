@@ -70,7 +70,7 @@ export class SpatialSkeletonEditConflictError extends Error {
 export class SpatialSkeletonEditQueueCapacityError extends Error {
   constructor(limit: number) {
     super(
-      `Optimistic edit queue has reached its ${limit}-edit safety limit. Wait for the skeleton source to confirm some edits.`,
+      `The edit queue has reached its ${limit}-edit safety limit. Wait for the skeleton source to confirm some edits.`,
     );
     this.name = "SpatialSkeletonEditQueueCapacityError";
   }

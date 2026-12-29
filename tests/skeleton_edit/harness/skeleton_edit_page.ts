@@ -134,13 +134,13 @@ export class SkeletonEditPage {
     readonly page: Page,
     readonly layerName = "Skeletons",
   ) {}
-  private lastOperationId: number | undefined;
+  private lastIntentId: number | undefined;
 
   async runEdit(action: () => Promise<void>) {
     const before = Math.max(
       0,
       ...(await readQueue(this.page, this.layerName)).entries.map(
-        (entry) => entry.operationId ?? 0,
+        (entry) => entry.intentId ?? 0,
       ),
     );
     await action();
@@ -150,15 +150,15 @@ export class SkeletonEditPage {
           Math.max(
             0,
             ...(await readQueue(this.page, this.layerName)).entries.map(
-              (entry) => entry.operationId ?? 0,
+              (entry) => entry.intentId ?? 0,
             ),
           ),
         { message: "The gesture must admit a new skeleton edit" },
       )
       .toBeGreaterThan(before);
-    this.lastOperationId = Math.max(
+    this.lastIntentId = Math.max(
       ...(await readQueue(this.page, this.layerName)).entries.map(
-        (entry) => entry.operationId ?? 0,
+        (entry) => entry.intentId ?? 0,
       ),
     );
   }
@@ -383,8 +383,8 @@ export class SkeletonEditPage {
         async () =>
           (await readQueue(this.page, this.layerName)).recent.find(
             (entry) =>
-              this.lastOperationId === undefined ||
-              entry.operationId === this.lastOperationId,
+              this.lastIntentId === undefined ||
+              entry.intentId === this.lastIntentId,
           )?.status,
       )
       .toBe("saved");
@@ -445,7 +445,7 @@ export class SkeletonEditPage {
       )
       .toEqual([...segmentIds].sort(bigintCompare));
     await this.page.reload();
-    this.lastOperationId = undefined;
+    this.lastIntentId = undefined;
     await expect(
       this.page.getByText("Skeleton", { exact: true }),
     ).toBeVisible();

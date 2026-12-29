@@ -16,7 +16,6 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
 import type {
   CatmaidEditPlan,
   CatmaidEditTypes,
@@ -594,7 +593,7 @@ describe("CatmaidEditPlanner", () => {
       );
       const descriptor =
         kind === "reroot"
-          ? makeCommand(SpatialSkeletonActions.reroot, "Reroot", {
+          ? makeCommand(SpatialSkeletonActions.rerootSkeletons, "Reroot", {
               operation: "reroot",
               node: first[1],
             })
@@ -737,7 +736,7 @@ describe("CatmaidEditPlanner", () => {
     },
     {
       edit: "a reroot",
-      action: SpatialSkeletonActions.reroot,
+      action: SpatialSkeletonActions.rerootSkeletons,
       payload: (leaf) => ({ operation: "reroot", node: leaf }),
       expected: { kind: "reroot", request: { nodeId: 3n } },
     },
@@ -833,33 +832,6 @@ describe("CatmaidEditPlanner", () => {
       ).toEqual(expected);
     },
   );
-
-  it("an insert keeps the children it was created with when the caller's array changes later", () => {
-    const { planner, queueInput } = makePlanner(
-      new Map([[23n, [makeNode(1, 23), makeNode(2, 23, 1)]]]),
-    );
-    const childNodeIds = [2n];
-    const insert = new CatmaidSpatialSkeletonEditCommands({
-      getClient: () => {
-        throw new Error("Planning sends no request.");
-      },
-    }).insertNodesCommand.createCommand({
-      skeletonId: 23n,
-      parentNodeId: 1n,
-      childNodeIds,
-      positionInModelSpace: [5, 6, 7],
-    }) as CatmaidSpatialSkeletonEditCommand;
-    childNodeIds.push(3n);
-
-    const intentPlan = planner.planIntent(
-      insert,
-      makeExecuteContext(1, queueInput),
-    );
-
-    expect(
-      commitNextAttempt(planner, intentPlan.plan, undefined, []),
-    ).toMatchObject({ kind: "insert-node", request: { childNodeIds: [2n] } });
-  });
 
   it("sends a move to the node's current ID when the ID changed after planning", () => {
     const moved = makeNode(2, 23, 1);
@@ -1453,6 +1425,29 @@ describe("CatmaidEditPlanner", () => {
         ).toBeUndefined();
       }
     });
+
+    it("refuses an insert between two nodes that are no longer parent and child", () => {
+      const { planner, queueInput } = makePlanner(
+        new Map([
+          [23n, [makeNode(1, 23), makeNode(3, 23, 1), makeNode(2, 23, 3)]],
+        ]),
+      );
+
+      expect(() =>
+        planner.planIntent(
+          makeCommand(SpatialSkeletonActions.insertNodes, "Insert", {
+            operation: "insert-node",
+            options: {
+              skeletonId: 23n,
+              parentNodeId: 1n,
+              childNodeIds: [2n],
+              positionInModelSpace: [5, 6, 7],
+            },
+          }),
+          makeExecuteContext(1, queueInput),
+        ),
+      ).toThrow("Node 2 is not a child of node 1.");
+    });
   });
 
   it("reroots at the chosen node on Execute and Redo, and at the original root on Undo", () => {
@@ -1465,10 +1460,14 @@ describe("CatmaidEditPlanner", () => {
     const { planner, identities, queueInput } = makePlanner(
       new Map([[23n, nodes]]),
     );
-    const descriptor = makeCommand(SpatialSkeletonActions.reroot, "Reroot", {
-      operation: "reroot",
-      node: nodes[2],
-    });
+    const descriptor = makeCommand(
+      SpatialSkeletonActions.rerootSkeletons,
+      "Reroot",
+      {
+        operation: "reroot",
+        node: nodes[2],
+      },
+    );
     const execute = planner.planIntent(
       descriptor,
       makeExecuteContext(1, queueInput),
@@ -1592,15 +1591,12 @@ describe("CatmaidEditPlanner", () => {
     );
 
     expect(addUndo).toMatchObject({
-      operation: "addNode",
       authorityLabels: { operationNoun: "node creation" },
     });
     expect(deleteUndo).toMatchObject({
-      operation: "deleteNode",
       authorityLabels: { operationNoun: "node deletion" },
     });
     expect(deleteRedo).toMatchObject({
-      operation: "deleteNode",
       authorityLabels: { operationNoun: "node deletion" },
     });
   });

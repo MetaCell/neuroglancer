@@ -133,14 +133,14 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     commits[0]!.resolve({ authority: "accepted" });
 
-    const settlement = await attempt.attemptOutcome;
-    expect(settlement.outcome).toEqual({
+    const attemptOutcome = await attempt.attemptOutcome;
+    expect(attemptOutcome.outcome).toEqual({
       status: "committed",
       editRequest: { name: "move" },
       result: { authority: "accepted" },
     });
-    expect(settlement.lock?.state).toBe("held");
-    settlement.lock?.release();
+    expect(attemptOutcome.lock?.state).toBe("held");
+    attemptOutcome.lock?.release();
   });
 
   it("sends edits to one source one at a time, in the order they were made", async () => {
@@ -177,22 +177,22 @@ describe("SpatialSkeletonRequestScheduler", () => {
       "first",
     ]);
     commits[0]!.resolve({ authority: "first" });
-    const firstSettlement = await first.attemptOutcome;
+    const firstOutcome = await first.attemptOutcome;
     await flush();
     expect(commits).toHaveLength(1);
 
-    firstSettlement.lock?.release();
+    firstOutcome.lock?.release();
     await flush();
     expect(commits.map(({ editRequest }) => editRequest.name)).toEqual([
       "first",
       "second",
     ]);
     commits[1]!.resolve({ authority: "second" });
-    const secondSettlement = await second.attemptOutcome;
+    const secondOutcome = await second.attemptOutcome;
     await flush();
     expect(commits).toHaveLength(2);
 
-    secondSettlement.lock?.release();
+    secondOutcome.lock?.release();
     await flush();
     expect(commits.map(({ editRequest }) => editRequest.name)).toEqual([
       "first",
@@ -247,9 +247,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     commits[0]!.reject(classifiedError("indeterminate"));
-    const settlement = await unknown.attemptOutcome;
+    const attemptOutcome = await unknown.attemptOutcome;
 
-    expect(settlement.outcome.status).toBe("indeterminate");
+    expect(attemptOutcome.outcome.status).toBe("indeterminate");
     expect(unknown.cancelBeforeCommit("reload required")).toBe("too-late");
     const blocked = scheduler.schedule(
       "execute",
@@ -258,7 +258,7 @@ describe("SpatialSkeletonRequestScheduler", () => {
     await flush();
     expect(commits).toHaveLength(1);
 
-    settlement.lock?.release();
+    attemptOutcome.lock?.release();
     await flush();
     expect(commits[1]!.editRequest.name).toBe("blocked");
     commits[1]!.resolve({ authority: "saved" });
@@ -274,14 +274,14 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     commits[0]!.resolve({ authority: "split" });
-    const firstSettlement = await first.attemptOutcome;
+    const firstOutcome = await first.attemptOutcome;
 
     const queuedIntent = scheduler.schedule(
       "execute",
       attemptRequest({ name: "later-intent" }),
     );
     const compound = scheduler.runWithLock(
-      firstSettlement.lock!,
+      firstOutcome.lock!,
       "execute",
       attemptRequest({ name: "reroot" }),
     );
@@ -292,9 +292,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
     ]);
 
     commits[1]!.resolve({ authority: "reroot" });
-    const compoundSettlement = await compound.attemptOutcome;
-    expect(compoundSettlement.lock).toBe(firstSettlement.lock);
-    compoundSettlement.lock?.release();
+    const compoundOutcome = await compound.attemptOutcome;
+    expect(compoundOutcome.lock).toBe(firstOutcome.lock);
+    compoundOutcome.lock?.release();
     await flush();
     expect(commits[2]!.editRequest.name).toBe("later-intent");
     commits[2]!.resolve({ authority: "later" });
@@ -353,9 +353,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     commits[0]!.resolve({ authority: "running" });
-    const runningSettlement = await running.attemptOutcome;
+    const runningOutcome = await running.attemptOutcome;
 
-    runningSettlement.lock?.release();
+    runningOutcome.lock?.release();
     expect(queued.cancelBeforeCommit("reload required")).toBe("canceled");
     await expect(queued.attemptOutcome).resolves.toEqual(
       expect.objectContaining({
@@ -408,9 +408,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
       },
     });
 
-    const settlement = await attempt.attemptOutcome;
-    expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLock);
+    const attemptOutcome = await attempt.attemptOutcome;
+    expect(attemptOutcome.outcome.status).toBe("not-started");
+    expect(attemptOutcome.lock).toBe(acquiredLock);
     expect(acquiredLock?.state).toBe("held");
 
     const blocked = scheduler.schedule(
@@ -442,9 +442,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
       },
     });
 
-    const settlement = await attempt.attemptOutcome;
-    expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLock);
+    const attemptOutcome = await attempt.attemptOutcome;
+    expect(attemptOutcome.outcome.status).toBe("not-started");
+    expect(attemptOutcome.lock).toBe(acquiredLock);
     expect(acquiredLock?.state).toBe("held");
     expect(commits).toEqual([]);
     acquiredLock?.release();
@@ -468,9 +468,9 @@ describe("SpatialSkeletonRequestScheduler", () => {
 
     scheduler.dispose();
     resolveMaterialization({ name: "too-late" });
-    const settlement = await attempt.attemptOutcome;
-    expect(settlement.outcome.status).toBe("not-started");
-    expect(settlement.lock).toBe(acquiredLock);
+    const attemptOutcome = await attempt.attemptOutcome;
+    expect(attemptOutcome.outcome.status).toBe("not-started");
+    expect(attemptOutcome.lock).toBe(acquiredLock);
     expect(acquiredLock?.state).toBe("held");
     expect(commits).toEqual([]);
     expect(() =>
@@ -491,10 +491,10 @@ describe("SpatialSkeletonRequestScheduler", () => {
 
     scheduler.dispose();
     commits[0]!.resolve({ authority: "late" });
-    const settlement = await running.attemptOutcome;
-    expect(settlement.outcome.status).toBe("committed");
-    expect(settlement.lock?.state).toBe("held");
-    settlement.lock?.release();
+    const attemptOutcome = await running.attemptOutcome;
+    expect(attemptOutcome.outcome.status).toBe("committed");
+    expect(attemptOutcome.lock?.state).toBe("held");
+    attemptOutcome.lock?.release();
   });
 
   it("refuses a follow-up step on another source's lock", async () => {
@@ -556,12 +556,12 @@ describe("SpatialSkeletonRequestScheduler", () => {
     );
     await flush();
     commits[0]!.reject(saveError);
-    const settlement = await attempt.attemptOutcome;
-    expect(settlement.outcome).toEqual({
+    const attemptOutcome = await attempt.attemptOutcome;
+    expect(attemptOutcome.outcome).toEqual({
       status: "indeterminate",
       error: saveError,
       classificationError,
     });
-    settlement.lock?.release();
+    attemptOutcome.lock?.release();
   });
 });

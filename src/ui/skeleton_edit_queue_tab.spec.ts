@@ -52,9 +52,7 @@ function makeCatmaidSession() {
     ++lastProjectId,
     credentialsProvider,
   );
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => client,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands(client);
   const source = {
     editPlannerProvider: commands.editPlannerProvider,
   } as unknown as EditableSkeletonSource;

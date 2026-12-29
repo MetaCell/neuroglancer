@@ -83,15 +83,15 @@ function makeNode(
 }
 
 function makeEditableSource(options: { omitReroot?: boolean } = {}) {
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => ({}) as any,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands({} as any);
   return {
     editPlannerProvider: commands.editPlannerProvider,
     deleteNodesCommand: commands.deleteNodesCommand,
     editNodeTrueEndCommand: commands.editNodeTrueEndCommand,
     editNodeRadiusCommand: commands.editNodeRadiusCommand,
-    ...(options.omitReroot ? {} : { rerootCommand: commands.rerootCommand }),
+    ...(options.omitReroot
+      ? {}
+      : { rerootSkeletonsCommand: commands.rerootSkeletonsCommand }),
   };
 }
 

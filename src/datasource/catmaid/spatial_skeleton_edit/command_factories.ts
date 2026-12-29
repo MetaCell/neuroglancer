@@ -108,10 +108,6 @@ function getCatmaidMergeQueueInputRequirements(
   });
 }
 
-export interface CatmaidSpatialSkeletonEditCommandContext {
-  getClient(): CatmaidClient;
-}
-
 const catmaidEditRequestScopes = new Map<string, object>();
 
 function getCatmaidEditRequestScope(client: CatmaidClient) {
@@ -333,18 +329,17 @@ function makeCatmaidCommandFactory<TAction extends SpatialSkeletonAction>(
 export class CatmaidSpatialSkeletonEditCommands {
   private editRequestScope: object | undefined;
 
-  constructor(
-    private readonly context: CatmaidSpatialSkeletonEditCommandContext,
-  ) {}
+  constructor(protected readonly catmaidClient: CatmaidClient) {}
 
   readonly editPlannerProvider: SpatialSkeletonEditPlannerProvider = {
     createPlanner: ({ identities, provisionalIds }) => {
-      const getClient = () => this.context.getClient();
       const registration: SpatialSkeletonEditPlannerRegistration = {
         planner: new CatmaidEditPlanner(identities, provisionalIds),
         editRequestAdapter: new CatmaidEditRequests(
-          getClient,
-          (this.editRequestScope ??= getCatmaidEditRequestScope(getClient())),
+          this.catmaidClient,
+          (this.editRequestScope ??= getCatmaidEditRequestScope(
+            this.catmaidClient,
+          )),
         ),
         provisionalPhysicalIdPolicy: CATMAID_PROVISIONAL_PHYSICAL_ID_POLICY,
       };
@@ -388,10 +383,10 @@ export class CatmaidSpatialSkeletonEditCommands {
       }),
   );
 
-  readonly rerootCommand = makeCatmaidCommandFactory(
-    SpatialSkeletonActions.reroot,
+  readonly rerootSkeletonsCommand = makeCatmaidCommandFactory(
+    SpatialSkeletonActions.rerootSkeletons,
     (payload) =>
-      makeCommand(SpatialSkeletonActions.reroot, "Reroot skeleton", {
+      makeCommand(SpatialSkeletonActions.rerootSkeletons, "Reroot skeleton", {
         operation: "reroot",
         node: requireCatmaidNodeReferenceCommandPayload(payload, "reroot"),
       }),

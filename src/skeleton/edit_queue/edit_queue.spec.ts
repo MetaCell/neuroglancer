@@ -21,6 +21,7 @@ import type {
   SpatialSkeletonEditRequestFailureDisposition,
   SpatialSkeletonEditRequestAdapter,
 } from "#src/skeleton/edit_queue/api.js";
+import type { SpatialSkeletonAction } from "#src/skeleton/edit_queue/edit_commands.js";
 import { SpatialSkeletonInspectionRequiredError } from "#src/skeleton/edit_queue/edit_errors.js";
 import { SpatialSkeletonEditQueue } from "#src/skeleton/edit_queue/edit_queue.js";
 import type {
@@ -48,6 +49,7 @@ import {
 import { HttpError } from "#src/util/http_request.js";
 
 interface Input {
+  readonly action: SpatialSkeletonAction;
   readonly label: string;
   readonly segment: number;
   readonly steps?: number;
@@ -103,7 +105,7 @@ function flush() {
 
 function makeHarness(
   options: {
-    failPublication?: boolean;
+    failAuthoritativeApply?: boolean;
     failRollback?: boolean;
     failPreparationFor?: string;
     delayPreparationFor?: string;
@@ -117,7 +119,7 @@ function makeHarness(
 ) {
   const events: string[] = [];
   const commits: Commit[] = [];
-  let failPublication = options.failPublication ?? false;
+  let failAuthoritativeApply = options.failAuthoritativeApply ?? false;
   let failRollback = options.failRollback ?? false;
   let reloadRequired: SpatialSkeletonReloadRequiredDetails | undefined;
   const commandHistory = new SpatialSkeletonUndoHistory({
@@ -141,8 +143,8 @@ function makeHarness(
   const prepared = new Map<number, string>();
   const listeners = new Set<SpatialSkeletonIntentPreviewsListener<EditTypes>>();
   const emit = () => {
-    const artifacts = [...active.values()];
-    for (const listener of listeners) listener(artifacts);
+    const intentPreviews = [...active.values()];
+    for (const listener of listeners) listener(intentPreviews);
   };
   const preview: SpatialSkeletonPreviewHook<EditTypes> = {
     subscribeIntentPreviews: (listener) => {
@@ -177,26 +179,26 @@ function makeHarness(
     rollbackAndReplay: ({ rollbackIntents, replayIntents }) => {
       if (failRollback) {
         failRollback = false;
-        throw new Error("rollback publication failed");
+        throw new Error("rollback failed");
       }
       events.push(
         `rollback:${rollbackIntents.map(({ intentId }) => intentId).join(",")}`,
       );
       for (const { intentId } of rollbackIntents) active.delete(intentId);
-      for (const artifact of replayIntents)
-        active.set(artifact.intentId, artifact);
+      for (const intentPreview of replayIntents)
+        active.set(intentPreview.intentId, intentPreview);
       emit();
     },
     applyAuthoritative: ({ intentId, reconciliation }) => {
-      if (failPublication) {
-        failPublication = false;
-        throw new Error("publication failed");
+      if (failAuthoritativeApply) {
+        failAuthoritativeApply = false;
+        throw new Error("authoritative apply failed");
       }
-      const artifact = active.get(intentId)!;
+      const intentPreview = active.get(intentId)!;
       active.delete(intentId);
       events.push(`authority:${intentId}:${reconciliation}`);
       emit();
-      return artifact;
+      return intentPreview;
     },
     setRetainedHistoryPreviews: () => undefined,
     ownsAuthoritativeReadSegment: () => false,
@@ -204,9 +206,8 @@ function makeHarness(
   };
 
   const planner: SpatialSkeletonEditPlanner<EditTypes> = {
-    describeIntent: () => ({ operation: "test" }),
+    describeIntent: () => ({}),
     planIntent: (input, context) => ({
-      operation: "test",
       logicalResources: [
         {
           handle: spatialSkeletonLogicalSegment(input.segment),
@@ -308,7 +309,7 @@ async function saveEdit(
   label: string,
 ) {
   const execution = harness.engine.submitExecute(
-    { label, segment: 1 },
+    { action: "moveNodes", label, segment: 1 },
     queueInput,
   );
   await execution;
@@ -322,7 +323,7 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, preview, commits, events, getReloadRequired } =
       makeHarness();
     const execute = engine.submitExecute(
-      { label: "merge", segment: 1 },
+      { action: "moveNodes", label: "merge", segment: 1 },
       queueInput,
     );
     await execute;
@@ -335,25 +336,25 @@ describe("SpatialSkeletonEditQueue", () => {
       await gate.promise;
       return result;
     });
-    const publish = preview.applyAuthoritative.bind(preview);
+    const applyAuthoritative = preview.applyAuthoritative.bind(preview);
     vi.spyOn(preview, "applyAuthoritative").mockImplementationOnce(
-      (publication) => ({
-        ...publish(publication),
+      (reconciliation) => ({
+        ...applyAuthoritative(reconciliation),
         inversePreview: "corrected inverse",
       }),
     );
-    const publishExact = vi.spyOn(preview, "stagePreview");
+    const stagePreview = vi.spyOn(preview, "stagePreview");
     const undo = engine.submitUndo();
     await flush();
     commits[0].resolve({ value: "merged" });
     await execute.outcome;
-    expect(publishExact).not.toHaveBeenCalled();
+    expect(stagePreview).not.toHaveBeenCalled();
     gate.resolve();
     await undo;
     await flush();
     expect(events).toContain("discard:2");
     expect(prepareSpy).toHaveBeenLastCalledWith(2, "corrected inverse");
-    expect(publishExact).toHaveBeenCalledExactlyOnceWith(2);
+    expect(stagePreview).toHaveBeenCalledExactlyOnceWith(2);
     commits[1].resolve({ value: "undone" });
     await undo.outcome;
     expect(getReloadRequired()).toBeUndefined();
@@ -385,7 +386,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("reports unconfirmed edits from submission until the save finishes", async () => {
     const { engine, commits } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "move", segment: 1 },
+      { action: "moveNodes", label: "move", segment: 1 },
       queueInput,
     );
     expect(engine.hasUnconfirmedActions()).toBe(true);
@@ -401,7 +402,7 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, commits } = makeHarness();
     const inputs = makeInputPreparation({ protectedSegmentIds: [7n] });
     const execution = engine.submitExecute(
-      { label: "move", segment: 1 },
+      { action: "moveNodes", label: "move", segment: 1 },
       inputs.preparation,
     );
     expect(engine.getProtectedPreviewSegmentIds()).toEqual([7n]);
@@ -425,11 +426,11 @@ describe("SpatialSkeletonEditQueue", () => {
     await undo.outcome;
 
     const failed = engine.submitExecute(
-      { label: "failed", segment: 1 },
+      { action: "moveNodes", label: "failed", segment: 1 },
       queueInput,
     );
     const later = engine.submitExecute(
-      { label: "later", segment: 2 },
+      { action: "moveNodes", label: "later", segment: 2 },
       queueInput,
     );
     await Promise.all([failed, later]);
@@ -487,13 +488,13 @@ describe("SpatialSkeletonEditQueue", () => {
       const { engine, commits, commandHistory } = harness;
       await saveEdit(harness, "saved before both");
       const earlier = engine.submitExecute(
-        { label: "earlier", segment: 1 },
+        { action: "moveNodes", label: "earlier", segment: 1 },
         queueInput,
       );
       await earlier;
       await flush();
       const failed = engine.submitExecute(
-        { label: "bad preview", segment: 2 },
+        { action: "moveNodes", label: "bad preview", segment: 2 },
         queueInput,
       );
       await expect(failed).rejects.toThrow("preview preparation failed");
@@ -525,19 +526,19 @@ describe("SpatialSkeletonEditQueue", () => {
       previewPreparation: pendingEdit.promise,
     });
     const earlier = engine.submitExecute(
-      { label: "saving", segment: 1 },
+      { action: "moveNodes", label: "saving", segment: 1 },
       queueInput,
     );
     await earlier;
     await flush();
     const reverted = engine.submitExecute(
-      { label: "restore to Redo", segment: 2 },
+      { action: "moveNodes", label: "restore to Redo", segment: 2 },
       queueInput,
     );
     await reverted;
     await engine.submitUndo().outcome;
     const failed = engine.submitExecute(
-      { label: "bad preview", segment: 3 },
+      { action: "moveNodes", label: "bad preview", segment: 3 },
       queueInput,
     );
     const failedPreview = expect(failed).rejects.toThrow(
@@ -545,7 +546,7 @@ describe("SpatialSkeletonEditQueue", () => {
     );
     for (let index = 0; index < 4; ++index) {
       const later = engine.submitExecute(
-        { label: `later pair ${index}`, segment: 4 },
+        { action: "moveNodes", label: `later pair ${index}`, segment: 4 },
         queueInput,
       );
       await later;
@@ -581,13 +582,13 @@ describe("SpatialSkeletonEditQueue", () => {
         harness;
       await saveEdit(harness, "saved");
       const failed = engine.submitExecute(
-        { label: "failed", segment: 1 },
+        { action: "moveNodes", label: "failed", segment: 1 },
         queueInput,
       );
       await failed;
       await flush();
       const later = engine.submitExecute(
-        { label: "later", segment: 2 },
+        { action: "moveNodes", label: "later", segment: 2 },
         queueInput,
       );
       const canceled = expect(later).rejects.toThrow(
@@ -613,7 +614,7 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, commits, commandHistory, getReloadRequired } = harness;
     await saveEdit(harness, "saved");
     const failed = engine.submitExecute(
-      { label: "failed", segment: 1 },
+      { action: "moveNodes", label: "failed", segment: 1 },
       queueInput,
     );
     await failed;
@@ -629,7 +630,10 @@ describe("SpatialSkeletonEditQueue", () => {
     expect(engine.canUndo()).toBe(false);
     expect(engine.canRedo()).toBe(false);
     expect(() =>
-      engine.submitExecute({ label: "blocked", segment: 1 }, queueInput),
+      engine.submitExecute(
+        { action: "moveNodes", label: "blocked", segment: 1 },
+        queueInput,
+      ),
     ).toThrow();
   });
 
@@ -652,7 +656,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("shows why the server rejected an edit, in the queue and in recent activity, without the request URL", async () => {
     const { engine, commits } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "Delete node", segment: 1 },
+      { action: "moveNodes", label: "Delete node", segment: 1 },
       queueInput,
     );
     await execution;
@@ -676,7 +680,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("shortens a long server explanation of a rejected edit to 240 characters", async () => {
     const { engine, commits } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "Delete node", segment: 1 },
+      { action: "moveNodes", label: "Delete node", segment: 1 },
       queueInput,
     );
     await execution;
@@ -696,7 +700,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("the Queue tab shows an edit as preparing, then saving, then saved", async () => {
     const { engine, commits } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "edit", segment: 1 },
+      { action: "moveNodes", label: "edit", segment: 1 },
       queueInput,
     );
     expect(engine.getSnapshot()).toMatchObject([{ status: "preparing" }]);
@@ -712,11 +716,16 @@ describe("SpatialSkeletonEditQueue", () => {
     const firstPreparation = deferred<void>();
     const { engine, commits, events } = makeHarness();
     const first = engine.submitExecute(
-      { label: "first", segment: 1, prepare: firstPreparation.promise },
+      {
+        action: "moveNodes",
+        label: "first",
+        segment: 1,
+        prepare: firstPreparation.promise,
+      },
       queueInput,
     );
     const second = engine.submitExecute(
-      { label: "second", segment: 2 },
+      { action: "moveNodes", label: "second", segment: 2 },
       queueInput,
     );
 
@@ -751,11 +760,11 @@ describe("SpatialSkeletonEditQueue", () => {
     async (disposition) => {
       const { engine, commits, events, getReloadRequired } = makeHarness();
       const compound = engine.submitExecute(
-        { label: "compound", segment: 1, steps: 2 },
+        { action: "moveNodes", label: "compound", segment: 1, steps: 2 },
         queueInput,
       );
       const later = engine.submitExecute(
-        { label: "later", segment: 2 },
+        { action: "moveNodes", label: "later", segment: 2 },
         queueInput,
       );
       await Promise.all([compound, later]);
@@ -802,12 +811,15 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, commits } = makeHarness(options);
     const peer = makeHarness(options);
     const compound = engine.submitExecute(
-      { label: "compound", segment: 1, steps: 2 },
+      { action: "moveNodes", label: "compound", segment: 1, steps: 2 },
       queueInput,
     );
     await compound;
     await flush();
-    await peer.engine.submitExecute({ label: "peer", segment: 3 }, queueInput);
+    await peer.engine.submitExecute(
+      { action: "moveNodes", label: "peer", segment: 3 },
+      queueInput,
+    );
 
     commits[0]!.resolve({ value: "first step saved" });
     await flush();
@@ -822,11 +834,11 @@ describe("SpatialSkeletonEditQueue", () => {
   it("a rejected edit is undone on screen and cancels every later edit", async () => {
     const { engine, commits } = makeHarness();
     const failed = engine.submitExecute(
-      { label: "failed", segment: 1 },
+      { action: "moveNodes", label: "failed", segment: 1 },
       queueInput,
     );
     const later = engine.submitExecute(
-      { label: "later", segment: 2 },
+      { action: "moveNodes", label: "later", segment: 2 },
       queueInput,
     );
     await Promise.all([failed, later]);
@@ -859,11 +871,11 @@ describe("SpatialSkeletonEditQueue", () => {
       failRollback: true,
     });
     const failed = engine.submitExecute(
-      { label: "failed", segment: 1 },
+      { action: "moveNodes", label: "failed", segment: 1 },
       queueInput,
     );
     const later = engine.submitExecute(
-      { label: "later", segment: 2 },
+      { action: "moveNodes", label: "later", segment: 2 },
       queueInput,
     );
     await Promise.all([failed, later]);
@@ -893,11 +905,16 @@ describe("SpatialSkeletonEditQueue", () => {
     const earlierPreparation = deferred<void>();
     const { engine, commits } = makeHarness({ failRollback: true });
     const earlier = engine.submitExecute(
-      { label: "earlier", segment: 1, prepare: earlierPreparation.promise },
+      {
+        action: "moveNodes",
+        label: "earlier",
+        segment: 1,
+        prepare: earlierPreparation.promise,
+      },
       queueInput,
     );
     const move = engine.submitExecute(
-      { label: "move", segment: 2 },
+      { action: "moveNodes", label: "move", segment: 2 },
       queueInput,
     );
     await expect(move).resolves.toBe(true);
@@ -910,7 +927,7 @@ describe("SpatialSkeletonEditQueue", () => {
       status: "unchanged",
       reason: "not-started",
       error: expect.objectContaining({
-        message: "rollback publication failed",
+        message: "rollback failed",
       }),
     });
     await expect(undo.outcome).resolves.toMatchObject({
@@ -928,11 +945,11 @@ describe("SpatialSkeletonEditQueue", () => {
   it("Undo of an edit waiting to be sent cancels it without sending a request", async () => {
     const { engine, commits } = makeHarness();
     const sending = engine.submitExecute(
-      { label: "sending", segment: 1 },
+      { action: "moveNodes", label: "sending", segment: 1 },
       queueInput,
     );
     const waiting = engine.submitExecute(
-      { label: "waiting", segment: 2 },
+      { action: "moveNodes", label: "waiting", segment: 2 },
       queueInput,
     );
     await Promise.all([sending, waiting]);
@@ -963,11 +980,14 @@ describe("SpatialSkeletonEditQueue", () => {
       previewPreparation: pendingPreview.promise,
     });
     const unsent = engine.submitExecute(
-      { label: "unsent", segment: 1 },
+      { action: "moveNodes", label: "unsent", segment: 1 },
       queueInput,
     );
     expect(() =>
-      engine.submitExecute({ label: "refused", segment: 2 }, queueInput),
+      engine.submitExecute(
+        { action: "moveNodes", label: "refused", segment: 2 },
+        queueInput,
+      ),
     ).toThrow("safety limit");
 
     const undo = engine.submitUndo();
@@ -987,7 +1007,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("asks for a reload and sends no waiting edit when the screen cannot be reset", async () => {
     const coordinator = new SpatialSkeletonEditRequestLockTable();
     const editRequestScope = {};
-    const externalLease = await coordinator.acquire({ editRequestScope });
+    const externalLock = await coordinator.acquire({ editRequestScope });
     const { engine, commits, getReloadRequired } = makeHarness({
       coordinator,
       editRequestScope,
@@ -995,11 +1015,11 @@ describe("SpatialSkeletonEditQueue", () => {
       failRollback: true,
     });
     const first = engine.submitExecute(
-      { label: "waiting", segment: 1 },
+      { action: "moveNodes", label: "waiting", segment: 1 },
       queueInput,
     );
     const failed = engine.submitExecute(
-      { label: "bad preview", segment: 2 },
+      { action: "moveNodes", label: "bad preview", segment: 2 },
       queueInput,
     );
     await expect(first).resolves.toBe(true);
@@ -1012,7 +1032,7 @@ describe("SpatialSkeletonEditQueue", () => {
       reason: "local-preview-reset-failed",
     });
 
-    externalLease.release();
+    externalLock.release();
     await flush();
     expect(commits).toHaveLength(0);
   });
@@ -1021,7 +1041,12 @@ describe("SpatialSkeletonEditQueue", () => {
     const pendingEdit = deferred<void>();
     const { engine, commits, commandHistory } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "unsent", segment: 1, prepare: pendingEdit.promise },
+      {
+        action: "moveNodes",
+        label: "unsent",
+        segment: 1,
+        prepare: pendingEdit.promise,
+      },
       queueInput,
     );
     const disposal = engine.dispose();
@@ -1039,7 +1064,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("a save rejected after the layer closes is reported as not saved", async () => {
     const { engine, commits } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "started", segment: 1 },
+      { action: "moveNodes", label: "started", segment: 1 },
       queueInput,
     );
     await execution;
@@ -1059,7 +1084,7 @@ describe("SpatialSkeletonEditQueue", () => {
       failRollback: true,
     });
     const execution = engine.submitExecute(
-      { label: "started", segment: 1 },
+      { action: "moveNodes", label: "started", segment: 1 },
       queueInput,
     );
     await execution;
@@ -1081,7 +1106,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("asks for a reload when an edit saves after the layer closes", async () => {
     const { engine, commits, getReloadRequired } = makeHarness();
     const execution = engine.submitExecute(
-      { label: "started", segment: 1 },
+      { action: "moveNodes", label: "started", segment: 1 },
       queueInput,
     );
     await execution;
@@ -1112,11 +1137,11 @@ describe("SpatialSkeletonEditQueue", () => {
     const second = makeHarness({ reloadRequired });
     const inputs = makeInputPreparation();
     const waiting = second.engine.submitExecute(
-      { label: "waiting", segment: 2 },
+      { action: "moveNodes", label: "waiting", segment: 2 },
       inputs.preparation,
     );
     const unknown = first.engine.submitExecute(
-      { label: "unknown", segment: 1 },
+      { action: "moveNodes", label: "unknown", segment: 1 },
       queueInput,
     );
     await unknown;
@@ -1135,11 +1160,11 @@ describe("SpatialSkeletonEditQueue", () => {
   it("after a save with an unknown outcome, asks for a reload and sends nothing more", async () => {
     const { engine, commits, getReloadRequired } = makeHarness();
     const first = engine.submitExecute(
-      { label: "unknown", segment: 1 },
+      { action: "moveNodes", label: "unknown", segment: 1 },
       queueInput,
     );
     const later = engine.submitExecute(
-      { label: "later", segment: 2 },
+      { action: "moveNodes", label: "later", segment: 2 },
       queueInput,
     );
     await Promise.all([first, later]);
@@ -1175,7 +1200,7 @@ describe("SpatialSkeletonEditQueue", () => {
   it("sends Undo and Redo of a saved edit as undo and redo requests", async () => {
     const { engine, commits } = makeHarness();
     const execute = engine.submitExecute(
-      { label: "move", segment: 1 },
+      { action: "moveNodes", label: "move", segment: 1 },
       queueInput,
     );
     await execute;
@@ -1202,7 +1227,7 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, commits } = makeHarness();
     const inputs = makeInputPreparation();
     const execution = engine.submitExecute(
-      { label: "move", segment: 1 },
+      { action: "moveNodes", label: "move", segment: 1 },
       inputs.preparation,
     );
     await flush();
@@ -1233,11 +1258,11 @@ describe("SpatialSkeletonEditQueue", () => {
       },
     });
     const earlier = engine.submitExecute(
-      { label: "earlier", segment: 1 },
+      { action: "moveNodes", label: "earlier", segment: 1 },
       queueInput,
     );
     const changed = engine.submitExecute(
-      { label: "changed", segment: 2 },
+      { action: "moveNodes", label: "changed", segment: 2 },
       inputs.preparation,
     );
     await earlier;
@@ -1266,14 +1291,14 @@ describe("SpatialSkeletonEditQueue", () => {
     const warm = makeInputPreparation();
     warm.read.resolve();
     const first = engine.submitExecute(
-      { label: "cold", segment: 1 },
+      { action: "moveNodes", label: "cold", segment: 1 },
       cold.preparation,
     );
     const second = engine.submitExecute(
-      { label: "warm", segment: 2 },
+      { action: "moveNodes", label: "warm", segment: 2 },
       warm.preparation,
     );
-    expect(engine.getSnapshot().map(({ operationId }) => operationId)).toEqual([
+    expect(engine.getSnapshot().map(({ intentId }) => intentId)).toEqual([
       1, 2,
     ]);
     expect(engine.canUndo()).toBe(true);
@@ -1306,7 +1331,7 @@ describe("SpatialSkeletonEditQueue", () => {
       const { engine, events, commits } = makeHarness();
       const cold = makeInputPreparation();
       const first = engine.submitExecute(
-        { label: "cold", segment: 1 },
+        { action: "moveNodes", label: "cold", segment: 1 },
         cold.preparation,
       );
       if (started) await flush();
@@ -1337,11 +1362,11 @@ describe("SpatialSkeletonEditQueue", () => {
     const warm = makeInputPreparation();
     warm.read.resolve();
     const first = engine.submitExecute(
-      { label: "cold", segment: 1 },
+      { action: "moveNodes", label: "cold", segment: 1 },
       cold.preparation,
     );
     const second = engine.submitExecute(
-      { label: "warm", segment: 2 },
+      { action: "moveNodes", label: "warm", segment: 2 },
       warm.preparation,
     );
     const results = Promise.allSettled([first, second]);
@@ -1370,11 +1395,14 @@ describe("SpatialSkeletonEditQueue", () => {
     const cold = makeInputPreparation();
     const refused = makeInputPreparation();
     const first = engine.submitExecute(
-      { label: "cold", segment: 1 },
+      { action: "moveNodes", label: "cold", segment: 1 },
       cold.preparation,
     );
     expect(() =>
-      engine.submitExecute({ label: "later", segment: 2 }, refused.preparation),
+      engine.submitExecute(
+        { action: "moveNodes", label: "later", segment: 2 },
+        refused.preparation,
+      ),
     ).toThrow("safety limit");
     expect(refused.preparation.validate).not.toHaveBeenCalled();
     expect(refused.preparation.acquire).not.toHaveBeenCalled();
@@ -1387,7 +1415,7 @@ describe("SpatialSkeletonEditQueue", () => {
     const { engine, events, commits } = makeHarness();
     const cold = makeInputPreparation();
     const first = engine.submitExecute(
-      { label: "cold", segment: 1 },
+      { action: "moveNodes", label: "cold", segment: 1 },
       cold.preparation,
     );
     await flush();

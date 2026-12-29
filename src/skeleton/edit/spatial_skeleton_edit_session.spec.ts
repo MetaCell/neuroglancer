@@ -134,10 +134,8 @@ function makeRegistration(
 ): SpatialSkeletonEditPlannerRegistration {
   return {
     planner: {
-      describeIntent: () => ({ operation: "test", commandLabel: "Test" }),
+      describeIntent: () => ({}),
       planIntent: (_command, context) => ({
-        operation: "test",
-        commandLabel: "Test",
         logicalResources: [],
         plan: { intentId: context.intentId },
         preview: undefined as never,
@@ -176,10 +174,8 @@ function makeHeldCommitProvider(cleanup = vi.fn()) {
       const node = identities.getOrCreateNodeHandle(21n);
       return {
         planner: {
-          describeIntent: () => ({ operation: "test", commandLabel: "Test" }),
+          describeIntent: () => ({}),
           planIntent: () => ({
-            operation: "test",
-            commandLabel: "Controlled edit",
             logicalResources: [
               { handle: segment, access: "write" },
               { handle: node, access: "write" },
@@ -252,10 +248,8 @@ function makeUnsavedMoveProvider(
       const node = identities.getOrCreateNodeHandle(move.nodeId);
       return {
         planner: {
-          describeIntent: () => ({ operation: "move", commandLabel: "Move" }),
+          describeIntent: () => ({}),
           planIntent: () => ({
-            operation: "move",
-            commandLabel: "Move",
             logicalResources: [
               { handle: segment, access: "write" },
               { handle: node, access: "write" },
