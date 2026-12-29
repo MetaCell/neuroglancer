@@ -173,7 +173,7 @@ export class CatmaidEditRequests implements SpatialSkeletonEditRequestAdapter<
   CatmaidEditRequestResult
 > {
   constructor(
-    private readonly getClient: () => CatmaidClient,
+    private readonly client: CatmaidClient,
     readonly editRequestScope: object,
   ) {}
 
@@ -181,7 +181,7 @@ export class CatmaidEditRequests implements SpatialSkeletonEditRequestAdapter<
     editRequest: CatmaidEditRequest<TKind>,
   ): Promise<CatmaidEditRequestResult<TKind>>;
   commit(editRequest: CatmaidEditRequest): Promise<CatmaidEditRequestResult> {
-    const client = this.getClient();
+    const { client } = this;
     switch (editRequest.kind) {
       case "add-node": {
         const { position, parentNodeId } = editRequest.request;

@@ -303,7 +303,7 @@ export function executeSpatialSkeletonReroot(
   }
   return executeSpatialSkeletonAction(
     layer,
-    SpatialSkeletonActions.reroot,
+    SpatialSkeletonActions.rerootSkeletons,
     node,
   );
 }

@@ -41,10 +41,7 @@ import type {
 import { createInitialSpatialSkeletonIntentState } from "#src/skeleton/edit_queue/types.js";
 import type { SpatialSkeletonUndoHistoryStep } from "#src/skeleton/edit_queue/undo_history.js";
 
-type SpatialSkeletonIntentDependencyKind =
-  | "resource"
-  | "semantic"
-  | "coalescing";
+type SpatialSkeletonIntentDependencyKind = "resource" | "semantic" | "cancels";
 
 type SpatialSkeletonCommittedAttempt<T extends SpatialSkeletonEditTypes> =
   SpatialSkeletonCommittedEditRequestAttempt<T["editRequest"], T["result"]>;
@@ -55,14 +52,13 @@ export interface SpatialSkeletonIntentAdmission<
   readonly historyStep: SpatialSkeletonUndoHistoryStep;
   readonly input: T["input"];
   readonly inputPreparation?: SpatialSkeletonQueueInputPreparation;
-  readonly operation: string;
   readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
   readonly resources: readonly SpatialSkeletonIntentResource[];
-  readonly semanticDependencySequences: readonly number[];
+  readonly semanticDependencyIntentIds: readonly number[];
   readonly plan?: T["plan"];
   readonly preview?: T["preview"];
-  /** Shares this earlier intent's queue slot. Allowed only when it last wrote the same resources. */
-  readonly coalescesSequence?: number;
+  /** Shares that intent's queue slot. Allowed only when it last wrote the same resources. */
+  readonly cancelsIntentId?: number;
 }
 
 export interface SpatialSkeletonIntentRecord<
@@ -73,7 +69,6 @@ export interface SpatialSkeletonIntentRecord<
   readonly historyStep: SpatialSkeletonUndoHistoryStep;
   readonly input: T["input"];
   readonly inputPreparation?: SpatialSkeletonQueueInputPreparation;
-  readonly operation: string;
   readonly commandLabel: string;
   readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
   readonly resources: readonly SpatialSkeletonIntentResource[];
@@ -259,16 +254,17 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     }
   }
 
-  canAdmit(coalescesSequence?: number) {
-    if (coalescesSequence !== undefined) {
-      const target = this.records.get(coalescesSequence);
-      return (
-        target !== undefined &&
-        !target.terminal &&
-        target.state.authority === "queued"
-      );
-    }
+  canAdmit() {
     return this.unresolvedWorkCount < this.capacity;
+  }
+
+  canCancel(intentId: number) {
+    const target = this.records.get(intentId);
+    return (
+      target !== undefined &&
+      !target.terminal &&
+      target.state.authority === "queued"
+    );
   }
 
   admit(
@@ -298,12 +294,12 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
 
     const sequence = this.nextSequence;
     const resources = normalizeResources(admission.resources);
-    const coalescingTarget =
-      admission.coalescesSequence === undefined
+    const cancellationTarget =
+      admission.cancelsIntentId === undefined
         ? undefined
-        : this.requireRecord(admission.coalescesSequence);
-    if (coalescingTarget !== undefined) {
-      this.validateCoalescing(resources, coalescingTarget);
+        : this.requireRecord(admission.cancelsIntentId);
+    if (cancellationTarget !== undefined) {
+      this.validateCancellation(resources, cancellationTarget);
     }
 
     const dependencyKinds = new Map<
@@ -318,15 +314,15 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
         addDependencyKind(dependencyKinds, lastWriter, "resource");
       }
     }
-    for (const dependency of admission.semanticDependencySequences) {
+    for (const dependency of admission.semanticDependencyIntentIds) {
       this.validateEarlierActiveDependency(sequence, dependency);
       addDependencyKind(dependencyKinds, dependency, "semantic");
     }
-    if (coalescingTarget !== undefined) {
+    if (cancellationTarget !== undefined) {
       addDependencyKind(
         dependencyKinds,
-        coalescingTarget.sequence,
-        "coalescing",
+        cancellationTarget.sequence,
+        "cancels",
       );
     }
 
@@ -337,13 +333,12 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
       historyStep,
       input: admission.input,
       inputPreparation: admission.inputPreparation,
-      operation: admission.operation,
       commandLabel: admission.input.label,
       authorityLabels: admission.authorityLabels,
       resources,
       dependencyKinds,
       capacityGroupSequence:
-        coalescingTarget?.capacityGroupSequence ?? sequence,
+        cancellationTarget?.capacityGroupSequence ?? sequence,
       plan: admission.plan,
       preview: admission.preview,
       inversePreview: undefined,
@@ -444,7 +439,7 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     }
     if (removable.size === 0) return [];
 
-    // Keep a capacity group's first record until every coalesced member finishes.
+    // Keep a capacity group's first record until every member finishes.
     for (const record of this.records.values()) {
       if (!record.terminal) {
         removable.delete(record.capacityGroupSequence);
@@ -705,7 +700,7 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     record.committedEditRequestAttempts = [];
   }
 
-  /** Cancels a queued intent and its coalesced opposite together as a no-op. Rejected once another active intent depends on either. */
+  /** Cancels a queued intent and the Undo or Redo that cancels it together as a no-op. Rejected once another active intent depends on either. */
   resolveQueuedCancellationPair(
     targetSequence: number,
     oppositeSequence: number,
@@ -724,10 +719,10 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     }
     if (
       opposite.capacityGroupSequence !== target.capacityGroupSequence ||
-      !opposite.dependencyKinds.get(targetSequence)?.has("coalescing")
+      !opposite.dependencyKinds.get(targetSequence)?.has("cancels")
     ) {
       throw new SpatialSkeletonIntentInvariantError(
-        `Intent ${oppositeSequence} is not the coalesced opposite of intent ${targetSequence}.`,
+        `Intent ${oppositeSequence} does not cancel intent ${targetSequence}.`,
       );
     }
     if (opposite.state.preview !== "exact") {
@@ -865,18 +860,18 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     }
   }
 
-  private validateCoalescing(
+  private validateCancellation(
     resources: readonly SpatialSkeletonIntentResource[],
     target: MutableSpatialSkeletonIntentRecord<T>,
   ) {
     if (target.terminal) {
       throw new SpatialSkeletonIntentInvariantError(
-        `Cannot coalesce into terminal intent ${target.sequence}.`,
+        `Cannot cancel terminal intent ${target.sequence}.`,
       );
     }
     if (target.state.authority !== "queued") {
       throw new SpatialSkeletonIntentInvariantError(
-        `Cannot coalesce into intent ${target.sequence} after its plan was claimed.`,
+        `Cannot cancel intent ${target.sequence} after its plan was claimed.`,
       );
     }
     for (const dependentSequence of this.reverseDependents.get(
@@ -884,7 +879,7 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
     ) ?? []) {
       if (!this.requireRecord(dependentSequence).terminal) {
         throw new SpatialSkeletonIntentInvariantError(
-          `Cannot coalesce intent ${target.sequence} after active intent ${dependentSequence} observed it.`,
+          `Cannot cancel intent ${target.sequence} after active intent ${dependentSequence} observed it.`,
         );
       }
     }
@@ -903,7 +898,7 @@ export class SpatialSkeletonIntentJournal<T extends SpatialSkeletonEditTypes> {
       )
     ) {
       throw new SpatialSkeletonIntentInvariantError(
-        "A net-neutral coalescing intent must target the latest writer of exactly the same non-empty write set.",
+        "A canceling intent must target the latest writer of exactly the same non-empty write set.",
       );
     }
   }

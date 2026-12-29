@@ -160,7 +160,7 @@ const COMMAND_DEFINITIONS: readonly SkeletonNodeCommandDefinition[] = [
   {
     id: "skeleton-reroot",
     label: "Skeleton: Set Selected Node as Root",
-    requiredActions: [SpatialSkeletonActions.reroot],
+    requiredActions: [SpatialSkeletonActions.rerootSkeletons],
     run: async (layer) => {
       const node = requireSelectedInspectedNode(layer);
       if (node === undefined) return;
@@ -170,7 +170,10 @@ const COMMAND_DEFINITIONS: readonly SkeletonNodeCommandDefinition[] = [
           node,
         );
       } catch (error) {
-        showSpatialSkeletonActionError(SpatialSkeletonActions.reroot, error);
+        showSpatialSkeletonActionError(
+          SpatialSkeletonActions.rerootSkeletons,
+          error,
+        );
       }
     },
   },

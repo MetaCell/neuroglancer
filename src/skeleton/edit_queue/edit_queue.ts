@@ -198,11 +198,15 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
   ): SpatialSkeletonEditExecution<boolean, T["result"]> {
     this.requireActive();
     this.requireEditingAllowed();
-    const capacityCoalescingTarget =
+    const previewedOppositeIntentId =
       kind === "execute"
         ? undefined
         : this.getPreviewedQueuedOppositeTarget(kind);
-    if (!this.journal.canAdmit(capacityCoalescingTarget)) {
+    if (
+      previewedOppositeIntentId === undefined
+        ? !this.journal.canAdmit()
+        : !this.journal.canCancel(previewedOppositeIntentId)
+    ) {
       throw new SpatialSkeletonEditQueueCapacityError(this.journal.capacity);
     }
     let inputPreparation =
@@ -234,27 +238,27 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       Partial<SpatialSkeletonIntentPlan<T["plan"], T["preview"]>>;
     let historyDependencySequences: number[];
     let intentInput: T["input"];
-    let coalescesSequence: number | undefined;
+    let cancelsIntentId: number | undefined;
     try {
       historyDependencySequences =
         historyStep.semanticDependencyStepIds.flatMap((stepId) => {
           const dependency = this.journal.getByHistoryStep(stepId);
           return dependency === undefined ? [] : [dependency.sequence];
         });
-      coalescesSequence =
+      cancelsIntentId =
         this.getQueuedOppositeTarget(
           kind,
           historyEntryId,
           historyDependencySequences,
-        ) ?? capacityCoalescingTarget;
-      const canonicalInput =
+        ) ?? previewedOppositeIntentId;
+      const executeInput =
         kind === "execute"
           ? input
           : this.journal.getHistoryEntryRecord(historyEntryId)?.input;
-      if (canonicalInput === undefined) {
+      if (executeInput === undefined) {
         throw new Error("Command history lost its Execute intent.");
       }
-      intentInput = canonicalInput;
+      intentInput = executeInput;
       if (kind !== "execute") {
         inputPreparation = this.journal.getHistoryEntryRecord(
           historyEntryId,
@@ -262,12 +266,11 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         )?.inputPreparation;
       }
       const target =
-        coalescesSequence === undefined
+        cancelsIntentId === undefined
           ? undefined
-          : this.journal.get(coalescesSequence);
+          : this.journal.get(cancelsIntentId);
       if (target !== undefined) {
         descriptor = {
-          operation: target.operation,
           authorityLabels: target.authorityLabels,
           logicalResources: target.resources,
           preview: target.preview,
@@ -313,14 +316,14 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       releaseAdmissionInputs?.();
       throw error;
     }
-    const semanticDependencySequences = [...historyDependencySequences];
+    const semanticDependencyIntentIds = [...historyDependencySequences];
     // An intent whose resources are unknown until preparation waits for every earlier intent.
     const isBarrier =
       (kind === "execute" && inputPreparation !== undefined) ||
       descriptor.plan === undefined;
     for (const entry of this.journal.values()) {
       if (!entry.terminal && (isBarrier || entry.plan === undefined)) {
-        semanticDependencySequences.push(entry.sequence);
+        semanticDependencyIntentIds.push(entry.sequence);
       }
     }
     let admitted;
@@ -330,7 +333,6 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
           historyStep,
           input: intentInput,
           inputPreparation,
-          operation: descriptor.operation,
           authorityLabels: descriptor.authorityLabels,
           resources: descriptor.logicalResources ?? [
             {
@@ -338,10 +340,10 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
               access: "write" as const,
             },
           ],
-          semanticDependencySequences,
+          semanticDependencyIntentIds,
           plan: descriptor.plan,
           preview: descriptor.preview,
-          coalescesSequence,
+          cancelsIntentId,
         },
         reservation,
       );
@@ -372,12 +374,8 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       }
     }
     this.notifyChanged();
-    if (coalescesSequence !== undefined) {
-      this.coalesceQueuedOpposite(
-        admitted.sequence,
-        runtime,
-        coalescesSequence,
-      );
+    if (cancelsIntentId !== undefined) {
+      this.cancelQueuedPair(admitted.sequence, runtime, cancelsIntentId);
     } else {
       this.pumpPreparations();
     }
@@ -620,7 +618,6 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         terminal: true,
         rejectionReason: intent.rejectionReason,
         canceledLaterIntentCount: intent.canceledLaterIntentCount,
-        operation: intent.operation,
         commandLabel: intent.commandLabel,
         authorityLabels: intent.authorityLabels,
       });
@@ -1521,7 +1518,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     this.compactTerminalState();
   }
 
-  private coalesceQueuedOpposite(
+  private cancelQueuedPair(
     oppositeIntentId: number,
     opposite: QueueIntentRuntime<T["result"]>,
     targetIntentId: number,
@@ -1536,7 +1533,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     ) {
       this.rejectBeforeAttempt(
         oppositeIntentId,
-        new Error("The queued opposite is no longer coalescible."),
+        new Error("The queued opposite can no longer be canceled."),
       );
       return;
     }

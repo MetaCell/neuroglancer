@@ -97,7 +97,7 @@ const spatialSkeletonCommandFactoryProperties = {
   [SpatialSkeletonActions.insertNodes]: "insertNodesCommand",
   [SpatialSkeletonActions.moveNodes]: "moveNodesCommand",
   [SpatialSkeletonActions.deleteNodes]: "deleteNodesCommand",
-  [SpatialSkeletonActions.reroot]: "rerootCommand",
+  [SpatialSkeletonActions.rerootSkeletons]: "rerootSkeletonsCommand",
   [SpatialSkeletonActions.editNodeDescription]: "editNodeDescriptionCommand",
   [SpatialSkeletonActions.editNodeTrueEnd]: "editNodeTrueEndCommand",
   [SpatialSkeletonActions.editNodeRadius]: "editNodeRadiusCommand",

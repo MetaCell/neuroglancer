@@ -27,7 +27,7 @@ export const SpatialSkeletonActions = {
   insertNodes: "insertNodes",
   moveNodes: "moveNodes",
   deleteNodes: "deleteNodes",
-  reroot: "rerootSkeletons",
+  rerootSkeletons: "rerootSkeletons",
   editNodeDescription: "editNodeDescription",
   editNodeTrueEnd: "editNodeTrueEnd",
   editNodeRadius: "editNodeRadius",
@@ -76,7 +76,7 @@ export const SPATIAL_SKELETON_ACTION_DESCRIPTIONS: Readonly<
     failureLabel: "delete node",
     pendingText: "Deleting node...",
   },
-  [SpatialSkeletonActions.reroot]: {
+  [SpatialSkeletonActions.rerootSkeletons]: {
     supportLabel: "skeleton rerooting",
     failureLabel: "reroot skeleton",
   },
@@ -148,7 +148,9 @@ export type SpatialSkeletonMoveNodesCommandFactory =
 export type SpatialSkeletonDeleteNodesCommandFactory =
   SpatialSkeletonEditCommandFactory<typeof SpatialSkeletonActions.deleteNodes>;
 export type SpatialSkeletonRerootCommandFactory =
-  SpatialSkeletonEditCommandFactory<typeof SpatialSkeletonActions.reroot>;
+  SpatialSkeletonEditCommandFactory<
+    typeof SpatialSkeletonActions.rerootSkeletons
+  >;
 export type SpatialSkeletonEditNodeDescriptionCommandFactory =
   SpatialSkeletonEditCommandFactory<
     typeof SpatialSkeletonActions.editNodeDescription

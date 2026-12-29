@@ -56,14 +56,14 @@ import { NullarySignal } from "#src/util/signal.js";
 function makeEditableSource(
   options: { omitReroot?: boolean } = {},
 ): Record<string, unknown> {
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => ({}) as any,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands({} as any);
   return {
     editPlannerProvider: commands.editPlannerProvider,
     addNodesCommand: commands.addNodesCommand,
     deleteNodesCommand: commands.deleteNodesCommand,
-    ...(options.omitReroot ? {} : { rerootCommand: commands.rerootCommand }),
+    ...(options.omitReroot
+      ? {}
+      : { rerootSkeletonsCommand: commands.rerootSkeletonsCommand }),
   };
 }
 
@@ -109,9 +109,7 @@ function makeCatmaidSkeletonLayer(
   ) => Promise<SkeletonNode[]> = async () => [],
 ) {
   const client = makeCatmaidClient();
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => client,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands(client);
   const source = {
     editPlannerProvider: commands.editPlannerProvider,
     edgeDirection: SkeletonEdgeDirection.CHILD_TO_PARENT,
@@ -272,7 +270,7 @@ describe("SkeletonSourceConnection", () => {
     expect(
       connection.getActionsDisabledReason([
         SpatialSkeletonActions.addNodes,
-        SpatialSkeletonActions.reroot,
+        SpatialSkeletonActions.rerootSkeletons,
       ]),
     ).toBe("The active skeleton source does not support skeleton rerooting.");
     expect(

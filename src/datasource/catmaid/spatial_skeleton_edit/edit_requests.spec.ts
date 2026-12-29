@@ -48,7 +48,7 @@ function makeRequests(
     1,
     credentialsProvider,
   );
-  return new CatmaidEditRequests(() => client, {});
+  return new CatmaidEditRequests(client, {});
 }
 
 function makeFetch(respond: () => Promise<Response>) {

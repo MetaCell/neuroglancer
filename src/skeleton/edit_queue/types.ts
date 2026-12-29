@@ -183,10 +183,9 @@ export interface SpatialSkeletonEditFailure {
 }
 
 export type SpatialSkeletonEditQueueEntry = {
-  /** Distinguishes operation ids reused after the queue is replaced. */
+  /** Distinguishes intent ids reused after the queue is replaced. */
   readonly queueInstanceId?: number;
-  readonly operationId?: number;
-  readonly operation: string;
+  readonly intentId?: number;
   readonly kind: SpatialSkeletonIntentKind;
   readonly commandLabel?: string;
   readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
@@ -206,8 +205,7 @@ export type SpatialSkeletonEditActivityStatus =
 
 /** A finished edit, listed apart from the queue. */
 export interface SpatialSkeletonEditActivityEntry {
-  readonly operationId?: number;
-  readonly operation: string;
+  readonly intentId?: number;
   readonly status: SpatialSkeletonEditActivityStatus;
   readonly kind: SpatialSkeletonIntentKind;
   readonly commandLabel?: string;
