@@ -147,7 +147,7 @@ class MaterializedNodeView implements NodeView {
 class PatchNodeView implements NodeView {
   readonly nodeCount: number;
   readonly patchedNodeById = new Map<bigint, SkeletonNode | undefined>();
-  private readonly insertedNodeIds: readonly bigint[];
+  readonly insertedNodeIds: readonly bigint[];
 
   constructor(
     readonly source: NodeView,
@@ -212,19 +212,47 @@ class PatchNodeView implements NodeView {
       : this.source.getNode(nodeId);
   }
 
+  /**
+   * Folds every patch layer down to the first view that is not a patch, so a
+   * chain of `depth` layers costs one pass over its nodes, not `depth` passes.
+   */
   forEachNode(callback: (node: SkeletonNode) => void) {
-    this.source.forEachNode((sourceNode) => {
-      if (!this.patchedNodeById.has(sourceNode.nodeId)) {
-        callback(sourceNode);
+    const layers: PatchNodeView[] = [];
+    let base: NodeView = this;
+    while (base instanceof PatchNodeView) {
+      layers.push(base);
+      base = base.source;
+    }
+    const baseNodeOverrides = new Map<bigint, SkeletonNode | undefined>();
+    // Keeps the order in which nodes absent from `base` were inserted.
+    const insertedNodes = new Map<bigint, SkeletonNode>();
+    for (let index = layers.length - 1; index >= 0; --index) {
+      const { patchedNodeById, insertedNodeIds } = layers[index];
+      const insertedHere = new Set(insertedNodeIds);
+      for (const [nodeId, node] of patchedNodeById) {
+        if (insertedHere.has(nodeId)) continue;
+        if (!insertedNodes.has(nodeId)) {
+          baseNodeOverrides.set(nodeId, node);
+        } else if (node === undefined) {
+          insertedNodes.delete(nodeId);
+        } else {
+          insertedNodes.set(nodeId, node);
+        }
+      }
+      for (const nodeId of insertedNodeIds) {
+        const node = patchedNodeById.get(nodeId);
+        if (node !== undefined) insertedNodes.set(nodeId, node);
+      }
+    }
+    base.forEachNode((baseNode) => {
+      if (!baseNodeOverrides.has(baseNode.nodeId)) {
+        callback(baseNode);
         return;
       }
-      const patchedNode = this.patchedNodeById.get(sourceNode.nodeId);
+      const patchedNode = baseNodeOverrides.get(baseNode.nodeId);
       if (patchedNode !== undefined) callback(patchedNode);
     });
-    for (const nodeId of this.insertedNodeIds) {
-      const node = this.patchedNodeById.get(nodeId);
-      if (node !== undefined) callback(node);
-    }
+    for (const node of insertedNodes.values()) callback(node);
   }
 }
 
