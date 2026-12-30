@@ -1245,7 +1245,7 @@ export class SpatialSkeletonEditPreview<
     );
 
     const provisionalNodeIds = new Set<bigint>();
-    for (const overlay of idMap.backup().overlays) {
+    for (const overlay of idMap.getOverlays()) {
       for (const [, nodeId] of overlay.nodes) {
         if (nodeId === 0n) {
           throw new SpatialSkeletonEditValidationError(
@@ -1392,7 +1392,7 @@ export class SpatialSkeletonEditPreview<
         .filter(({ preview }) => hasBindings(preview.provisionalBindings))
         .map(({ intentId }) => intentId),
     );
-    for (const overlay of idMap.backup().overlays) {
+    for (const overlay of idMap.getOverlays()) {
       if (desired.has(overlay.intentId)) continue;
       idMap.rollback({
         intentId: overlay.intentId,
@@ -1400,7 +1400,7 @@ export class SpatialSkeletonEditPreview<
       });
     }
     const existingSnapshots = new Map(
-      idMap.backup().overlays.map((overlay) => [overlay.intentId, overlay]),
+      idMap.getOverlays().map((overlay) => [overlay.intentId, overlay]),
     );
     for (const { intentId, preview } of [...active.values()].sort(
       (first, second) => first.intentId - second.intentId,
@@ -1545,29 +1545,8 @@ export class SpatialSkeletonEditPreview<
     idMap: SpatialSkeletonLogicalIdMap<bigint, bigint>,
     resource: SpatialSkeletonLogicalResourceHandle,
   ) {
-    const snapshot = idMap.backup();
     // A later Undo may already overlay a provisional replacement.
-    const retiredSegmentId =
-      resource.kind === "segment"
-        ? snapshot.baselineSegments.find(
-            ([logicalId]) => logicalId === resource.logicalId,
-          )?.[1]
-        : undefined;
-    idMap.restore({
-      ...snapshot,
-      baselineNodes:
-        resource.kind === "node"
-          ? snapshot.baselineNodes.filter(
-              ([logicalId]) => logicalId !== resource.logicalId,
-            )
-          : snapshot.baselineNodes,
-      baselineSegments:
-        resource.kind === "segment"
-          ? snapshot.baselineSegments.filter(
-              ([logicalId]) => logicalId !== resource.logicalId,
-            )
-          : snapshot.baselineSegments,
-    });
-    return retiredSegmentId;
+    const retired = idMap.unbindAuthoritative(resource);
+    return resource.kind === "segment" ? retired : undefined;
   }
 }

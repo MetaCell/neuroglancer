@@ -115,6 +115,45 @@ describe("logical node and skeleton ids", () => {
     );
   });
 
+  it("a copy and its original keep their own IDs after either changes, also after many changes", () => {
+    const idMap = new SpatialSkeletonLogicalIdMap<number, number>();
+    const nodes = Array.from({ length: 2_000 }, (_, index) =>
+      spatialSkeletonLogicalNode(`node:${index}`),
+    );
+    idMap.bindNodes(nodes.map((node, index) => [node, index + 1]));
+    for (const [index, node] of nodes.entries()) {
+      idMap.bindNodes([[node, 10_000 + index]]);
+    }
+    const copy = idMap.clone();
+
+    copy.bindNodes([[nodes[0], -1]]);
+    idMap.bindNodes([[nodes[1], -2]]);
+
+    expect(idMap.resolveNode(nodes[0])).toBe(10_000);
+    expect(copy.resolveNode(nodes[0])).toBe(-1);
+    expect(idMap.resolveNode(nodes[1])).toBe(-2);
+    expect(copy.resolveNode(nodes[1])).toBe(10_001);
+    expect(copy.findFirstNodes([10_000, -2])).toEqual(new Map());
+    expect(idMap.findFirstNodes([10_000, -2])).toEqual(
+      new Map([
+        [10_000, nodes[0]],
+        [-2, nodes[1]],
+      ]),
+    );
+  });
+
+  it("a copy that changes nothing keeps the generation of its original", () => {
+    const idMap = new SpatialSkeletonLogicalIdMap<number, number>();
+    const node = spatialSkeletonLogicalNode("node");
+    idMap.bindNodes([[node, 1]]);
+    idMap.bindNodes([[node, 2]]);
+    const copy = idMap.clone();
+
+    expect(copy.generation).toBe(idMap.generation);
+    copy.bindNodes([[node, 3]]);
+    expect(copy.generation).toBe(idMap.generation + 1);
+  });
+
   it("undoing a rejected edit removes only the IDs that edit created", () => {
     const idMap = new SpatialSkeletonLogicalIdMap<number, number>();
     const segment = spatialSkeletonLogicalSegment("restored");
