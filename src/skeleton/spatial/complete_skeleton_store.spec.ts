@@ -29,6 +29,7 @@ import {
   patchCompleteSkeleton,
 } from "#src/skeleton/edit_queue/complete_skeleton.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 
 function makeWholeSkeletonReads(
   getSkeleton: (
@@ -126,6 +127,30 @@ function deferred<T>() {
     reject = rejectPromise;
   });
   return { promise, resolve, reject };
+}
+
+function makeDeferredSkeletonRead(options: { ignoresAbort?: boolean } = {}) {
+  const read: {
+    signal?: AbortSignal;
+    resolve?: (nodes: SkeletonNode[]) => void;
+  } = {};
+  const getSkeleton = vi.fn(
+    (_segmentId: bigint, readOptions: { signal: AbortSignal }) =>
+      new Promise<SkeletonNode[]>((resolve, reject) => {
+        read.signal = readOptions.signal;
+        read.resolve = resolve;
+        if (options.ignoresAbort) return;
+        readOptions.signal.addEventListener(
+          "abort",
+          () => reject(readOptions.signal.reason),
+          { once: true },
+        );
+      }),
+  );
+  const skeletonLayer = {
+    fragmentSource: makeWholeSkeletonReads(getSkeleton),
+  } as unknown as SpatiallyIndexedSkeletonLayer;
+  return { skeletonLayer, getSkeleton, read };
 }
 
 function makeFragmentNode(nodeId: bigint): SkeletonFragmentNode {
@@ -621,34 +646,132 @@ describe("complete skeleton store", () => {
     });
   });
 
+  describe("inputs for an edit", () => {
+    it("an edit reads its node from the loaded skeleton", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [11n, [{ nodeId: 5n, segmentId: 11n, position: [1, 2, 3] }]],
+      ]);
+
+      const input = store.tryAcquireInputReference({
+        segmentId: 11n,
+        nodeId: 5n,
+      });
+
+      expect(input?.skeleton).toBe(store.getSnapshot(11n));
+      expect(input?.generation).toBe(store.getSegmentGeneration(11n));
+    });
+
+    it("an edit finds nothing for a node or skeleton that is not loaded", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [11n, [{ nodeId: 5n, segmentId: 11n, position: [1, 2, 3] }]],
+      ]);
+
+      expect(
+        store.tryAcquireInputReference({ segmentId: 11n, nodeId: 6n }),
+      ).toBeUndefined();
+      expect(
+        store.tryAcquireInputReference({ segmentId: 17n, nodeId: 5n }),
+      ).toBeUndefined();
+    });
+
+    it("keeps a skeleton through eviction until every edit that reads it lets go", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [
+          11n,
+          [
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([1, 2, 3]),
+            },
+          ],
+        ],
+        [
+          17n,
+          [
+            {
+              nodeId: 7n,
+              segmentId: 17n,
+              position: new Float32Array([4, 5, 6]),
+            },
+          ],
+        ],
+      ]);
+      const requirement = { segmentId: 11n, nodeId: 5n } as const;
+      const firstInput = store.tryAcquireInputReference(requirement)!;
+      const secondInput = store.tryAcquireInputReference(requirement)!;
+
+      expect(store.evictInactive([])).toBe(true);
+      expect(store.getSegmentNodes(11n)).toHaveLength(1);
+      expect(store.getSegmentNodes(17n)).toBeUndefined();
+
+      firstInput.release();
+      firstInput.release();
+      expect(firstInput.isCurrent()).toBe(false);
+      expect(store.evictInactive([])).toBe(false);
+      expect(store.getSegmentNodes(11n)).toHaveLength(1);
+
+      secondInput.release();
+      expect(store.evictInactive([])).toBe(true);
+      expect(store.getSegmentNodes(11n)).toBeUndefined();
+    });
+
+    it("an edit's input goes out of date when its skeleton changes and stops keeping it cached", () => {
+      const store = new CompleteSkeletonStore();
+      store.replaceSegmentNodes([
+        [
+          11n,
+          [
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([1, 2, 3]),
+            },
+          ],
+        ],
+      ]);
+      const input = store.tryAcquireInputReference({
+        segmentId: 11n,
+        nodeId: 5n,
+      })!;
+
+      store.replaceSegmentNodes([
+        [
+          11n,
+          [
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([4, 5, 6]),
+            },
+          ],
+        ],
+      ]);
+      expect(input.isCurrent()).toBe(false);
+      expect(store.evictInactive([])).toBe(true);
+      expect(store.getSegmentNodes(11n)).toBeUndefined();
+      input.release();
+    });
+  });
+
   describe("skeleton downloads", () => {
     it("evicting a skeleton cancels its pending download, and a late answer is not cached", async () => {
       const store = new CompleteSkeletonStore();
-      let receivedSignal: AbortSignal | undefined;
-      let resolveFetch: ((nodes: SkeletonNode[]) => void) | undefined;
-      const getSkeleton = vi.fn(
-        (_segmentId: bigint, options?: { signal?: AbortSignal }) =>
-          new Promise<SkeletonNode[]>((resolve) => {
-            receivedSignal = options?.signal;
-            resolveFetch = resolve;
-          }),
-      );
+      const { skeletonLayer, read } = makeDeferredSkeletonRead({
+        ignoresAbort: true,
+      });
       const pending = store
-        .fetchSegmentNodes(
-          {
-            fragmentSource: {
-              ...makeWholeSkeletonReads(getSkeleton),
-            },
-          } as any,
-          11n,
-        )
+        .fetchSegmentNodes(skeletonLayer, 11n)
         .catch((error) => error);
       await flushMicrotasks();
 
-      expect(receivedSignal?.aborted).toBe(false);
+      expect(read.signal?.aborted).toBe(false);
       expect(store.evictInactive([])).toBe(false);
-      expect(receivedSignal?.aborted).toBe(true);
-      resolveFetch?.([
+      expect(read.signal?.aborted).toBe(true);
+      read.resolve?.([
         {
           nodeId: 5n,
           segmentId: 11n,
@@ -713,32 +836,14 @@ describe("complete skeleton store", () => {
 
     it("a source reset cancels pending skeleton downloads", async () => {
       const store = new CompleteSkeletonStore();
-      let receivedSignal: AbortSignal | undefined;
-      const getSkeleton = vi.fn(
-        (_segmentId: bigint, options?: { signal?: AbortSignal }) =>
-          new Promise<never>((_resolve, reject) => {
-            receivedSignal = options?.signal;
-            options?.signal?.addEventListener(
-              "abort",
-              () => reject(options.signal?.reason),
-              { once: true },
-            );
-          }),
-      );
+      const { skeletonLayer, read } = makeDeferredSkeletonRead();
 
-      const pending = store.fetchSegmentNodes(
-        {
-          fragmentSource: {
-            ...makeWholeSkeletonReads(getSkeleton),
-          },
-        } as any,
-        11n,
-      );
+      const pending = store.fetchSegmentNodes(skeletonLayer, 11n);
       await flushMicrotasks();
 
-      expect(receivedSignal?.aborted).toBe(false);
+      expect(read.signal?.aborted).toBe(false);
       expect(store.clear()).toBe(true);
-      expect(receivedSignal?.aborted).toBe(true);
+      expect(read.signal?.aborted).toBe(true);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       expect(store.getSegmentNodes(11n)).toBeUndefined();
       expect(store.getNode(11n)).toBeUndefined();
@@ -746,33 +851,15 @@ describe("complete skeleton store", () => {
 
     it("replacing a skeleton cancels its pending download and notifies once", async () => {
       const store = new CompleteSkeletonStore();
-      let receivedSignal: AbortSignal | undefined;
-      const getSkeleton = vi.fn(
-        (_segmentId: bigint, options?: { signal?: AbortSignal }) =>
-          new Promise<never>((_resolve, reject) => {
-            receivedSignal = options?.signal;
-            options?.signal?.addEventListener(
-              "abort",
-              () => reject(options.signal?.reason),
-              { once: true },
-            );
-          }),
-      );
-      const pending = store.fetchSegmentNodes(
-        {
-          fragmentSource: {
-            ...makeWholeSkeletonReads(getSkeleton),
-          },
-        } as any,
-        11n,
-      );
+      const { skeletonLayer, read } = makeDeferredSkeletonRead();
+      const pending = store.fetchSegmentNodes(skeletonLayer, 11n);
       let notifications = 0;
       store.changed.add(() => {
         notifications += 1;
       });
       await flushMicrotasks();
 
-      expect(receivedSignal?.aborted).toBe(false);
+      expect(read.signal?.aborted).toBe(false);
       expect(
         store.replaceSegmentNodes([
           [
@@ -788,7 +875,7 @@ describe("complete skeleton store", () => {
         ]),
       ).toBe(true);
 
-      expect(receivedSignal?.aborted).toBe(true);
+      expect(read.signal?.aborted).toBe(true);
       await expect(pending).rejects.toMatchObject({ name: "AbortError" });
       expect(store.getSegmentNodes(11n)?.map((node) => node.nodeId)).toEqual([
         5n,
@@ -918,6 +1005,200 @@ describe("complete skeleton store", () => {
       resolvers[0]([]);
       await first;
       expect(getSkeleton).toHaveBeenCalledTimes(1);
+    });
+
+    it("a download that finishes after a newer edit returns its nodes but does not overwrite the edit", async () => {
+      const store = new CompleteSkeletonStore();
+      const { skeletonLayer, getSkeleton, read } = makeDeferredSkeletonRead();
+      const pending = store.fetchSegmentNodes(skeletonLayer, 11n, {
+        owner: {},
+      });
+      await flushMicrotasks();
+
+      store.replaceSegmentNodes([
+        [
+          11n,
+          [
+            {
+              nodeId: 5n,
+              segmentId: 11n,
+              position: new Float32Array([4, 5, 6]),
+            },
+          ],
+        ],
+      ]);
+      expect(read.signal?.aborted).toBe(false);
+      expect(getSkeleton).toHaveBeenCalledTimes(1);
+
+      read.resolve?.([
+        { nodeId: 5n, segmentId: 11n, position: new Float32Array([7, 8, 9]) },
+      ]);
+      await expect(pending).resolves.toEqual([
+        {
+          nodeId: 5n,
+          segmentId: 11n,
+          position: new Float32Array([7, 8, 9]),
+          parentNodeId: undefined,
+          description: undefined,
+        },
+      ]);
+      expect(store.getNode(5n)?.position).toEqual([4, 5, 6]);
+    });
+
+    it("an edit that stops waiting for a skeleton download cancels it, even if the source ignores cancellation", async () => {
+      const store = new CompleteSkeletonStore();
+      const owner = {};
+      const { skeletonLayer, getSkeleton, read } = makeDeferredSkeletonRead({
+        ignoresAbort: true,
+      });
+      const outcome = store
+        .fetchSegmentNodes(skeletonLayer, 11n, { owner })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await flushMicrotasks();
+
+      expect(read.signal?.aborted).toBe(false);
+      expect(store.releaseDownloadOwner(owner)).toBe(true);
+      expect(read.signal?.aborted).toBe(true);
+      await expect(outcome).resolves.toMatchObject({ name: "AbortError" });
+      expect(getSkeleton).toHaveBeenCalledTimes(1);
+      expect(store.releaseDownloadOwner(owner)).toBe(false);
+    });
+
+    it("a download two edits wait for continues until both stop waiting", async () => {
+      const store = new CompleteSkeletonStore();
+      const firstOwner = {};
+      const secondOwner = {};
+      const { skeletonLayer, getSkeleton, read } = makeDeferredSkeletonRead();
+      const firstOutcome = store
+        .fetchSegmentNodes(skeletonLayer, 11n, { owner: firstOwner })
+        .catch((error) => error);
+      const secondOutcome = store
+        .fetchSegmentNodes(skeletonLayer, 11n, { owner: secondOwner })
+        .catch((error) => error);
+      await flushMicrotasks();
+
+      expect(getSkeleton).toHaveBeenCalledTimes(1);
+      expect(store.releaseDownloadOwner(firstOwner)).toBe(true);
+      expect(read.signal?.aborted).toBe(false);
+      expect(store.releaseDownloadOwner(secondOwner)).toBe(true);
+      expect(read.signal?.aborted).toBe(true);
+      await expect(firstOutcome).resolves.toMatchObject({ name: "AbortError" });
+      await expect(secondOutcome).resolves.toMatchObject({
+        name: "AbortError",
+      });
+    });
+
+    it("a download the display also needs continues after the edit stops waiting and is cached", async () => {
+      const store = new CompleteSkeletonStore();
+      const owner = {};
+      const { skeletonLayer, getSkeleton, read } = makeDeferredSkeletonRead();
+      const editFetch = store.fetchSegmentNodes(skeletonLayer, 11n, { owner });
+      const displayFetch = store.fetchSegmentNodes(skeletonLayer, 11n);
+      await flushMicrotasks();
+
+      expect(getSkeleton).toHaveBeenCalledTimes(1);
+      expect(store.releaseDownloadOwner(owner)).toBe(true);
+      expect(read.signal?.aborted).toBe(false);
+      read.resolve?.([
+        { nodeId: 5n, segmentId: 11n, position: new Float32Array([1, 2, 3]) },
+      ]);
+
+      await expect(editFetch).resolves.toHaveLength(1);
+      await expect(displayFetch).resolves.toHaveLength(1);
+      expect(store.getSegmentNodes(11n)).toHaveLength(1);
+    });
+
+    it("a display download that an edit joins survives eviction and serves both", async () => {
+      const store = new CompleteSkeletonStore();
+      const { skeletonLayer, getSkeleton, read } = makeDeferredSkeletonRead();
+
+      const displayFetch = store.fetchSegmentNodes(skeletonLayer, 11n);
+      const editFetch = store.fetchSegmentNodes(skeletonLayer, 11n, {
+        owner: {},
+      });
+      await flushMicrotasks();
+
+      expect(getSkeleton).toHaveBeenCalledTimes(1);
+      expect(store.evictInactive([])).toBe(false);
+      expect(read.signal?.aborted).toBe(false);
+
+      read.resolve?.([
+        { nodeId: 5n, segmentId: 11n, position: new Float32Array([1, 2, 3]) },
+      ]);
+
+      await expect(displayFetch).resolves.toHaveLength(1);
+      await expect(editFetch).resolves.toHaveLength(1);
+      expect(store.getSegmentNodes(11n)?.map((node) => node.nodeId)).toEqual([
+        5n,
+      ]);
+    });
+
+    it("the download of a merged-away skeleton is cancelled even while an edit awaits it", async () => {
+      const store = new CompleteSkeletonStore();
+      const { skeletonLayer, read } = makeDeferredSkeletonRead();
+      store.replaceSegmentNodes([
+        [11n, [{ nodeId: 5n, segmentId: 11n, position: [1, 2, 3] }]],
+      ]);
+      const pending = store
+        .fetchSegmentNodes(skeletonLayer, 17n, { owner: {} })
+        .catch((error) => error);
+      await flushMicrotasks();
+
+      const staged = store.stageChanges(
+        new Map([
+          [11n, store.getSnapshot(11n)],
+          [17n, undefined],
+        ]),
+        new Set([17n]),
+        getCachedSegmentGenerations(store, [11n, 17n]),
+      )!;
+      store.apply(staged);
+      store.finishApply(staged);
+
+      expect(read.signal?.aborted).toBe(true);
+      await expect(pending).resolves.toMatchObject({ name: "AbortError" });
+    });
+
+    it("a download stops being kept once the edit that owned it ends, so eviction can cancel it", async () => {
+      const store = new CompleteSkeletonStore();
+      const { skeletonLayer, read } = makeDeferredSkeletonRead();
+      const owner = {};
+      const displayFetch = store
+        .fetchSegmentNodes(skeletonLayer, 11n)
+        .catch((error) => error);
+      void store
+        .fetchSegmentNodes(skeletonLayer, 11n, { owner })
+        .catch(() => undefined);
+      await flushMicrotasks();
+
+      store.releaseDownloadOwner(owner);
+      store.evictInactive([]);
+
+      expect(read.signal?.aborted).toBe(true);
+      await expect(displayFetch).resolves.toMatchObject({ name: "AbortError" });
+    });
+
+    it("starts queued display reads in order again once an edit stops awaiting one", async () => {
+      const store = new CompleteSkeletonStore();
+      const { skeletonLayer, getSkeleton, resolvers } = makeLimiterTestLayer(1);
+      const downloadOwner = {};
+
+      const first = store.fetchSegmentNodes(skeletonLayer, 11n);
+      void store.fetchSegmentNodes(skeletonLayer, 12n).catch(() => undefined);
+      void store.fetchSegmentNodes(skeletonLayer, 13n).catch(() => undefined);
+      void store
+        .fetchSegmentNodes(skeletonLayer, 13n, { owner: downloadOwner })
+        .catch(() => undefined);
+      store.releaseDownloadOwner(downloadOwner);
+      await flushMicrotasks();
+
+      resolvers[0]([]);
+      await first;
+      expect(getSkeleton).toHaveBeenCalledTimes(2);
+      expect(getSkeleton.mock.calls[1][0]).toBe(12n);
     });
 
     describe("full skeleton read from a manifest", () => {

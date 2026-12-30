@@ -22,14 +22,23 @@ import {
   type CatmaidToken,
 } from "#src/datasource/catmaid/api.js";
 import { CatmaidSpatialSkeletonEditCommands } from "#src/datasource/catmaid/spatial_skeleton_edit/command_factories.js";
+import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import type { SkeletonNode } from "#src/skeleton/api.js";
+import { SkeletonEdgeDirection } from "#src/skeleton/api.js";
+import { createSpatialSkeletonQueueInputPreparation } from "#src/skeleton/edit/queue_input_preparation.js";
 import {
   ensureSpatialSkeletonEditQueue,
   type SpatialSkeletonLayerContext,
   SpatialSkeletonEditSession,
 } from "#src/skeleton/edit/spatial_skeleton_edit_session.js";
 import type { EditableSkeletonSource } from "#src/skeleton/edit_queue/api.js";
+import type { SpatialSkeletonEditCommand } from "#src/skeleton/edit_queue/edit_commands.js";
 import type { SpatialSkeletonResolvedPreviewUiHints } from "#src/skeleton/edit_queue/preview_ui_hints.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
+import { WatchableValue } from "#src/trackable_value.js";
+import { Uint64Set } from "#src/uint64_set.js";
 
 let lastProjectId = 0;
 
@@ -90,6 +99,39 @@ function makeCatmaidFetch(
     return answer instanceof Response ? answer : Response.json(answer);
   });
   return requests;
+}
+
+function makeSkeletonLayer(
+  getSkeleton: (
+    segmentId: bigint,
+    signal: AbortSignal,
+  ) => Promise<SkeletonNode[]>,
+) {
+  return {
+    fragmentSource: {
+      edgeDirection: SkeletonEdgeDirection.CHILD_TO_PARENT,
+      getSkeletonManifest: async () => ({ fragmentKeys: ["skeleton"] }),
+      getSkeletonFragment: async (
+        segmentId: bigint,
+        _fragmentKey: string,
+        signal: AbortSignal,
+      ) => ({ nodes: await getSkeleton(segmentId, signal), edges: [] }),
+    },
+  } as unknown as SpatiallyIndexedSkeletonLayer;
+}
+
+function prepareInputs(
+  session: SpatialSkeletonEditSession,
+  skeletonLayer: SpatiallyIndexedSkeletonLayer,
+  command: SpatialSkeletonEditCommand,
+) {
+  return createSpatialSkeletonQueueInputPreparation(
+    {
+      spatialSkeletonEditSession: session,
+      getSpatiallyIndexedSkeletonLayer: () => skeletonLayer,
+    },
+    command,
+  );
 }
 
 function queueInputOf(
@@ -300,7 +342,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
     makeCatmaidFetch(() => createAnswer.promise);
     const shownHints: SpatialSkeletonResolvedPreviewUiHints[] = [];
     const { session, commands } = makeCatmaidSession({
-      applySpatialSkeletonPreviewUiHints: (hints) => shownHints.push(hints),
+      previewHintTarget: { apply: (hints) => shownHints.push(hints) },
     });
 
     const add = session.executeEdit(
@@ -344,7 +386,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
     );
     const shownHints: SpatialSkeletonResolvedPreviewUiHints[] = [];
     const { session, commands } = makeCatmaidSession({
-      applySpatialSkeletonPreviewUiHints: (hints) => shownHints.push(hints),
+      previewHintTarget: { apply: (hints) => shownHints.push(hints) },
     });
     await session.executeEdit(
       commands.addNodesCommand.createCommand({
@@ -360,6 +402,142 @@ describe("skeleton edit session with the CATMAID planner", () => {
 
     expect(session.store.getNode(9n)).toBeUndefined();
     expect(shownHints[0]?.selectedNode).toEqual({ kind: "clear" });
+    session.dispose();
+  });
+
+  it("a merge with a hidden skeleton keeps that skeleton's download until the merge is previewed", async () => {
+    makeCatmaidFetch(() => ({
+      result_skeleton_id: 11,
+      deleted_skeleton_id: 17,
+    }));
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      [11n, [{ nodeId: 101n, segmentId: 11n, position: [1, 1, 1] }]],
+    ]);
+    const download = Promise.withResolvers<SkeletonNode[]>();
+    let downloadSignal: AbortSignal | undefined;
+    const skeletonLayer = makeSkeletonLayer((_segmentId, signal) => {
+      downloadSignal = signal;
+      return download.promise;
+    });
+    const command = commands.mergeSkeletonsCommand.createCommand({
+      firstNode: { nodeId: 101n, segmentId: 11n },
+      secondNode: { nodeId: 201n, segmentId: 17n },
+    });
+    const merge = session.executeEdit(
+      command,
+      prepareInputs(session, skeletonLayer, command),
+    );
+    await vi.waitFor(() => expect(downloadSignal).toBeDefined());
+
+    session.store.evictInactive([11n]);
+    expect(downloadSignal?.aborted).toBe(false);
+
+    download.resolve([{ nodeId: 201n, segmentId: 17n, position: [2, 2, 2] }]);
+    await merge;
+    expect(session.store.getNode(201n)).toMatchObject({
+      segmentId: session.store.getNode(101n)?.segmentId,
+      parentNodeId: 101n,
+    });
+    await merge.outcome;
+    session.dispose();
+  });
+
+  it("does not download the skeleton again after a merge saves", async () => {
+    makeCatmaidFetch(() => ({
+      result_skeleton_id: 11,
+      deleted_skeleton_id: 17,
+    }));
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      [11n, [{ nodeId: 101n, segmentId: 11n, position: [1, 1, 1] }]],
+      [17n, [{ nodeId: 201n, segmentId: 17n, position: [2, 2, 2] }]],
+    ]);
+    const getSkeleton = vi.fn(async () => [] as SkeletonNode[]);
+    const skeletonLayer = makeSkeletonLayer(getSkeleton);
+    const visibleSegments = new Uint64Set();
+    visibleSegments.add(11n);
+    const overlaySegments = new SkeletonOverlaySegments({
+      segmentationGroupState: new WatchableValue({
+        visibleSegments,
+        temporaryVisibleSegments: new Uint64Set(),
+        useTemporaryVisibleSegments: new WatchableValue(false),
+      } as unknown as VisibleSegmentsState),
+      skeletonStore: session.store,
+      editDisplay: session.display,
+    });
+    const command = commands.mergeSkeletonsCommand.createCommand({
+      firstNode: { nodeId: 101n, segmentId: 11n },
+      secondNode: { nodeId: 201n, segmentId: 17n },
+    });
+    await session.executeEdit(
+      command,
+      prepareInputs(session, skeletonLayer, command),
+    ).outcome;
+
+    overlaySegments.updateGeometries(skeletonLayer, 1);
+
+    expect(getSkeleton).not.toHaveBeenCalled();
+    expect(session.store.getNode(201n)?.segmentId).toBe(11n);
+    session.dispose();
+  });
+
+  it("undoing two merges quickly restores two separate skeletons while the first Undo is still saving", async () => {
+    const splitAnswers = [
+      Promise.withResolvers<unknown>(),
+      Promise.withResolvers<unknown>(),
+    ];
+    let splits = 0;
+    makeCatmaidFetch(({ endpoint, form }) => {
+      if (endpoint === "skeleton/split") return splitAnswers[splits++].promise;
+      return {
+        result_skeleton_id: 11,
+        deleted_skeleton_id: form.get("to_id") === "201" ? 17 : 23,
+      };
+    });
+    const { session, commands } = makeCatmaidSession();
+    session.store.replaceSegmentNodes([
+      [11n, [{ nodeId: 101n, segmentId: 11n, position: [1, 1, 1] }]],
+      [17n, [{ nodeId: 201n, segmentId: 17n, position: [2, 2, 2] }]],
+      [23n, [{ nodeId: 301n, segmentId: 23n, position: [3, 3, 3] }]],
+    ]);
+    await session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 101n, segmentId: 11n },
+        secondNode: { nodeId: 201n, segmentId: 17n },
+      }),
+      queueInputOf(session, [11n, 17n]),
+    ).outcome;
+    await session.executeEdit(
+      commands.mergeSkeletonsCommand.createCommand({
+        firstNode: { nodeId: 101n, segmentId: 11n },
+        secondNode: { nodeId: 301n, segmentId: 23n },
+      }),
+      queueInputOf(session, [11n, 23n]),
+    ).outcome;
+
+    const firstUndo = session.undoLatestEdit();
+    const secondUndo = session.undoLatestEdit();
+    await firstUndo;
+    await secondUndo;
+    await vi.waitFor(() => expect(splits).toBe(1));
+
+    const secondNode = session.store.getNode(201n)!;
+    const thirdNode = session.store.getNode(301n)!;
+    expect(secondNode.parentNodeId).toBeUndefined();
+    expect(thirdNode.parentNodeId).toBeUndefined();
+    expect(new Set([11n, secondNode.segmentId, thirdNode.segmentId]).size).toBe(
+      3,
+    );
+
+    splitAnswers[0].resolve({ existing_skeleton_id: 11, new_skeleton_id: 29 });
+    await vi.waitFor(() => expect(splits).toBe(2));
+    splitAnswers[1].resolve({ existing_skeleton_id: 11, new_skeleton_id: 19 });
+    await firstUndo.outcome;
+    await secondUndo.outcome;
+
+    expect(session.store.getNode(301n)?.segmentId).toBe(29n);
+    expect(session.store.getNode(201n)?.segmentId).toBe(19n);
     session.dispose();
   });
 });

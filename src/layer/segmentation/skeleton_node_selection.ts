@@ -29,6 +29,8 @@ import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/in
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import type { SpatialSkeletonPreviewSelectionPin } from "#src/skeleton/edit_queue/api.js";
+import type { SpatialSkeletonResolvedPreviewUiHints } from "#src/skeleton/edit_queue/preview_ui_hints.js";
 import {
   type SkeletonNavigation,
   SkeletonNavigator,
@@ -202,7 +204,10 @@ export class SkeletonNodeSelection extends RefCounted {
     const { layer, skeletonStore } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
     this.hovered.bindTo(layer.manager.layerSelectedValues, layer);
-    const updateSelected = () => this.updateSelected();
+    const updateSelected = () => {
+      this.reconcileSegmentOwnership();
+      this.updateSelected();
+    };
     this.registerDisposer(
       layer.manager.root.selectionState.changed.add(updateSelected),
     );
@@ -283,6 +288,51 @@ export class SkeletonNodeSelection extends RefCounted {
     return globalPosition;
   }
 
+  applyPreviewUiHints(
+    hints: Pick<
+      SpatialSkeletonResolvedPreviewUiHints,
+      | "nodeIdRemappings"
+      | "segmentIdRemappings"
+      | "selectedNode"
+      | "segmentVisibility"
+    >,
+  ): void {
+    this.remapSelectionEntry(hints.nodeIdRemappings, hints.segmentIdRemappings);
+    const { selectionState } = this.options.layer.manager.root;
+    for (const visibility of hints.segmentVisibility) {
+      if (visibility.select === undefined) continue;
+      this.selectSegment(
+        visibility.segmentId,
+        resolveHintPin(visibility.select, selectionState.pin.value),
+      );
+    }
+    const { selectedNode } = hints;
+    if (selectedNode === undefined) return;
+    if (selectedNode.kind === "clear") {
+      this.clear(selectionState.pin.value);
+      return;
+    }
+    if (
+      selectedNode.kind === "refresh-if-selected" &&
+      this.selected.value?.nodeId !== selectedNode.nodeId
+    ) {
+      return;
+    }
+    const cachedNode = this.options.skeletonStore.getNode(selectedNode.nodeId);
+    const position = selectedNode.position ?? cachedNode?.position;
+    this.select(
+      selectedNode.nodeId,
+      resolveHintPin(selectedNode.pin, selectionState.pin.value),
+      {
+        segmentId: selectedNode.segmentId ?? cachedNode?.segmentId,
+        position,
+      },
+    );
+    if (selectedNode.moveView && position !== undefined) {
+      this.moveViewTo(position);
+    }
+  }
+
   initializeSelectionState(state: SkeletonNodeSelectionState): void {
     state.nodeId = undefined;
   }
@@ -346,6 +396,17 @@ export class SkeletonNodeSelection extends RefCounted {
     this.select(node.nodeId, pin, node);
     this.moveViewTo(node.position);
     return true;
+  }
+
+  private selectSegment(segmentId: bigint, pin: SkeletonSelectionPin) {
+    this.options.layer.manager.root.selectionState.captureSingleLayerState(
+      this.options.layer,
+      (state) => {
+        state.value = segmentId;
+        return true;
+      },
+      pin,
+    );
   }
 
   private captureState(
@@ -435,6 +496,63 @@ export class SkeletonNodeSelection extends RefCounted {
     }
     this.selectedValue.value = { nodeId, segmentId, position };
   }
+
+  // Merge, split and rollback can change a node's skeleton without an id remap.
+  private reconcileSegmentOwnership() {
+    const entry = this.getLayerEntry();
+    const nodeId = getNodeIdFromLayerSelectionState(entry?.state);
+    if (entry === undefined || nodeId === undefined) return;
+    const node =
+      this.options.spatiallyIndexedSkeletonLayer.value === undefined
+        ? undefined
+        : this.findNode(nodeId);
+    if (
+      node === undefined ||
+      node.segmentId === getSegmentIdFromLayerSelectionValue(entry.state)
+    ) {
+      return;
+    }
+    this.replaceLayerEntryState({ value: node.segmentId });
+  }
+
+  private remapSelectionEntry(
+    nodeIdRemappings: ReadonlyMap<bigint, bigint>,
+    segmentIdRemappings: ReadonlyMap<bigint, bigint>,
+  ) {
+    const entryState = this.getLayerEntryState();
+    const nodeId = getNodeIdFromLayerSelectionState(entryState);
+    const segmentId = getSegmentIdFromLayerSelectionValue(entryState);
+    const nextNodeId =
+      nodeId === undefined ? undefined : nodeIdRemappings.get(nodeId);
+    const nextSegmentId =
+      segmentId === undefined ? undefined : segmentIdRemappings.get(segmentId);
+    if (nextNodeId === undefined && nextSegmentId === undefined) return;
+    if (nextNodeId !== undefined) {
+      const position = this.getKnownPosition(nodeId!);
+      if (position !== undefined) {
+        this.knownPosition = { nodeId: nextNodeId, position };
+      }
+    }
+    this.replaceLayerEntryState({
+      ...(nextNodeId === undefined ? {} : { nodeId: nextNodeId }),
+      ...(nextSegmentId === undefined ? {} : { value: nextSegmentId }),
+    });
+  }
+
+  private replaceLayerEntryState(changes: Partial<SkeletonNodeSelectionState>) {
+    const { layer } = this.options;
+    const { selectionState } = layer.manager.root;
+    const selection = selectionState.value;
+    if (selection === undefined) return;
+    selectionState.value = {
+      ...selection,
+      layers: selection.layers.map((entry) =>
+        entry.layer === layer
+          ? { ...entry, state: { ...entry.state, ...changes } }
+          : entry,
+      ),
+    };
+  }
 }
 
 function toFloat32Position(position: ArrayLike<number> | undefined) {
@@ -446,6 +564,13 @@ function toFloat32Position(position: ArrayLike<number> | undefined) {
 
 function undefinedIfZero(value: bigint | undefined) {
   return value === 0n ? undefined : value;
+}
+
+function resolveHintPin(
+  pin: SpatialSkeletonPreviewSelectionPin,
+  currentPin: boolean,
+): SkeletonSelectionPin {
+  return pin === "pin" ? true : pin === "unpin" ? "force-unpin" : currentPin;
 }
 
 function transformModelPosition(

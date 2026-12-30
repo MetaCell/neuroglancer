@@ -69,6 +69,7 @@ class TestChunkSource extends SpatiallyIndexedSkeletonSource {}
 
 class TestMultiscaleSource extends MultiscaleSpatiallyIndexedSkeletonSource {
   readonly fragmentSource = {} as any;
+  readonly editableSource = undefined;
 
   getSources() {
     return [

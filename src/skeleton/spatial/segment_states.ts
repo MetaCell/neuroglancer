@@ -18,20 +18,40 @@ import { HashMapUint64 } from "#src/gpu_hash/hash_table.js";
 import { SkeletonSegmentState } from "#src/skeleton/frontend.js";
 import type { Uint64Set } from "#src/uint64_set.js";
 
+// One hash map, so that the shader reads one texture for both sets.
 export class SpatialSkeletonSegmentStates {
   readonly hashMap = new HashMapUint64();
   private excludedGeneration = Number.NaN;
+  private provisionalGeneration = Number.NaN;
 
-  constructor(private readonly excludedFromChunks: Uint64Set) {}
+  constructor(
+    private readonly excludedFromChunks: Uint64Set,
+    private readonly provisional: Uint64Set,
+  ) {}
 
   update() {
     const excludedGeneration = this.excludedFromChunks.hashTable.generation;
-    if (excludedGeneration === this.excludedGeneration) return;
+    const provisionalGeneration = this.provisional.hashTable.generation;
+    if (
+      excludedGeneration === this.excludedGeneration &&
+      provisionalGeneration === this.provisionalGeneration
+    ) {
+      return;
+    }
     this.excludedGeneration = excludedGeneration;
-    const { hashMap } = this;
+    this.provisionalGeneration = provisionalGeneration;
+    const { hashMap, excludedFromChunks, provisional } = this;
     hashMap.clear();
-    for (const segmentId of this.excludedFromChunks) {
-      hashMap.set(segmentId, BigInt(SkeletonSegmentState.EXCLUDED_FROM_CHUNKS));
+    for (const segmentId of excludedFromChunks) {
+      const state = provisional.has(segmentId)
+        ? SkeletonSegmentState.EXCLUDED_FROM_CHUNKS |
+          SkeletonSegmentState.PROVISIONAL
+        : SkeletonSegmentState.EXCLUDED_FROM_CHUNKS;
+      hashMap.set(segmentId, BigInt(state));
+    }
+    for (const segmentId of provisional) {
+      if (excludedFromChunks.has(segmentId)) continue;
+      hashMap.set(segmentId, BigInt(SkeletonSegmentState.PROVISIONAL));
     }
   }
 }

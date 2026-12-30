@@ -48,10 +48,7 @@ import type {
   SpatialSkeletonStagedPreview,
 } from "#src/skeleton/edit_queue/preview.js";
 import { SpatialSkeletonEditPreview } from "#src/skeleton/edit_queue/preview.js";
-import type {
-  SegmentVisibilityState,
-  SpatialSkeletonResolvedPreviewUiHints,
-} from "#src/skeleton/edit_queue/preview_ui_hints.js";
+import type { SpatialSkeletonPreviewUiHintHook } from "#src/skeleton/edit_queue/preview_ui_hints.js";
 import type {
   SpatialSkeletonQueueInput,
   SpatialSkeletonQueueInputPreparation,
@@ -92,12 +89,7 @@ function getSpatialSkeletonEditPlannerProvider(
 /** The layer that owns a session, and its optional selection and visibility. */
 export interface SpatialSkeletonLayerContext {
   readonly spatialSkeletonEditSession: SpatialSkeletonEditSession;
-  applySpatialSkeletonPreviewUiHints?(
-    hints: SpatialSkeletonResolvedPreviewUiHints,
-  ): void;
-  readSpatialSkeletonSegmentVisibilityState?(
-    segmentId: bigint,
-  ): SegmentVisibilityState;
+  readonly previewHintTarget?: SpatialSkeletonPreviewUiHintHook;
 }
 
 export function ensureSpatialSkeletonEditQueue(
@@ -316,15 +308,7 @@ export class SpatialSkeletonEditSession
     const preview = new SpatialSkeletonEditPreview<SessionEditTypes>(
       this.previewTarget,
       {
-        uiHints:
-          layer.applySpatialSkeletonPreviewUiHints === undefined
-            ? undefined
-            : {
-                apply: (hints) =>
-                  layer.applySpatialSkeletonPreviewUiHints!(hints),
-                readSegmentVisibilityState:
-                  layer.readSpatialSkeletonSegmentVisibilityState?.bind(layer),
-              },
+        uiHints: layer.previewHintTarget,
         onAuxiliaryError: (error) => console.error(error),
       },
     );
@@ -438,6 +422,17 @@ export class SpatialSkeletonEditSession
       value: submitted.outcome,
     });
     return execution as SpatialSkeletonEditExecution<void>;
+  }
+
+  /** Resolves logical and physical ids. */
+  getEditingIdentityService() {
+    const identities = this.editPreview;
+    if (identities === undefined) {
+      throw new SpatialSkeletonDatasourceContractError(
+        "Editable spatial skeleton datasource has no installed queue identity service.",
+      );
+    }
+    return identities;
   }
 
   private notifyEditQueueChanged() {
