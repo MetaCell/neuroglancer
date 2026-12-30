@@ -15,7 +15,8 @@
  */
 
 /**
- * @file Draws node rings as HTML elements over a panel, at the projected position of each node.
+ * @file Draws node rings, queued-edit markers and the cut edge of a split as
+ * HTML elements over a panel, at the projected position of each node.
  */
 
 import "#src/skeleton/spatial/skeleton_panel_overlay.css";
@@ -62,10 +63,19 @@ export interface SkeletonPendingEditConnector {
   readonly width: number;
 }
 
+/** The edge that a split at the hovered node removes. */
+export interface SkeletonCutEdge {
+  readonly kind: "cutEdge";
+  readonly from: Float32Array;
+  readonly to: Float32Array;
+  readonly ring: SkeletonNodeRing;
+}
+
 export type SkeletonPanelOverlayPrimitive =
   | SkeletonNodeHighlightMarker
   | SkeletonPendingEditMarker
-  | SkeletonPendingEditConnector;
+  | SkeletonPendingEditConnector
+  | SkeletonCutEdge;
 
 // Distance in front of the camera, from the depth row of `mat4.perspective` or `mat4.ortho`.
 function getEyeDepth(projectionMat: mat4, normalizedDeviceZ: number) {
@@ -231,6 +241,20 @@ export class SkeletonPanelOverlay extends RefCounted implements PanelOverlay {
   ): boolean {
     const { style } = element;
     element.dataset.kind = primitive.kind;
+    if (primitive.kind === "cutEdge") {
+      const from = project(primitive.from);
+      const to = project(primitive.to);
+      if (from === undefined || to === undefined) return false;
+      const { diameter, borderWidth } = primitive.ring;
+      const angle = Math.atan2(to.y - from.y, to.x - from.x);
+      style.setProperty("--cut-length", `${diameter}px`);
+      style.setProperty("--cut-width", `${borderWidth}px`);
+      style.opacity = `${Math.min(from.opacity, to.opacity)}`;
+      // A short bar across the edge midpoint.
+      style.transform = `translate(${(from.x + to.x) / 2}px, ${(from.y + to.y) / 2}px) rotate(${angle}rad) translate(${-borderWidth / 2}px, ${-diameter / 2}px)`;
+      element.textContent = "";
+      return true;
+    }
     if (primitive.kind === "pendingEditConnector") {
       const from = project(primitive.from);
       const to = project(primitive.to);

@@ -15,34 +15,32 @@
  */
 
 /**
- * @file Defines the Playwright project that runs the skeleton end-to-end
- * suites.
+ * @file Defines the Playwright projects that run the skeleton edit
+ * browser-integration suites and the end-to-end suites.
  */
 
-import { defineConfig } from "@playwright/test";
+import { defineConfig, type Project } from "@playwright/test";
 
 export default defineConfig({
-  projects: [
-    {
-      name: "skeleton-e2e",
-      testDir: "tests/skeleton_edit",
-      testMatch: "*.e2e.ts",
-      fullyParallel: false,
-      retries: 0,
-      timeout: 45_000,
-      expect: { timeout: 10_000 },
-      outputDir: "test-results/skeleton-e2e",
-      use: {
-        browserName: "chromium",
-        viewport: { width: 1280, height: 1000 },
-        headless: true,
-        trace: "retain-on-failure",
-        screenshot: "only-on-failure",
-        serviceWorkers: "block",
-        launchOptions: {
-          args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-        },
+  projects: ["browser-integration", "e2e"].map((kind): Project => ({
+    name: `skeleton-${kind}`,
+    testDir: "tests/skeleton_edit",
+    testMatch: kind === "e2e" ? "*.e2e.ts" : "*.browser_integration.ts",
+    fullyParallel: false,
+    retries: 0,
+    timeout: 45_000,
+    expect: { timeout: 10_000 },
+    outputDir: `test-results/skeleton-${kind}`,
+    use: {
+      browserName: "chromium",
+      viewport: { width: 1280, height: 1000 },
+      headless: true,
+      trace: "retain-on-failure",
+      screenshot: "only-on-failure",
+      serviceWorkers: "block",
+      launchOptions: {
+        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
       },
     },
-  ],
+  })),
 });

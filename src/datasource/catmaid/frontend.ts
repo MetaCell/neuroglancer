@@ -32,7 +32,10 @@ import type {
   CatmaidClient,
   CatmaidToken,
 } from "#src/datasource/catmaid/api.js";
-import { credentialsKey } from "#src/datasource/catmaid/api.js";
+import {
+  CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES,
+  credentialsKey,
+} from "#src/datasource/catmaid/api.js";
 import {
   CatmaidSkeletonSourceParameters,
   CatmaidDataSourceParameters,
@@ -73,6 +76,7 @@ class CatmaidSkeletonSource
 {
   readonly edgeDirection = SkeletonEdgeDirection.CHILD_TO_PARENT;
   readonly recordsTrueEndsAndDescriptions = true;
+  readonly confidenceValues = CATMAID_SPATIAL_SKELETON_CONFIDENCE_VALUES;
 
   constructor(private readonly catmaidClient: CatmaidClient) {
     super({ getClient: () => catmaidClient });

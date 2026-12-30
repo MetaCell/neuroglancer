@@ -132,3 +132,27 @@ describe("Skeleton tab for a source without true ends and descriptions", () => {
     );
   });
 });
+
+describe("Skeleton tab for a read-only source", () => {
+  it("offers no Undo, Redo or Edit button and no Queue tab", async () => {
+    const { layer, tab } = await openSkeletonTabWithSavedTrueEndFilter();
+
+    document.body.appendChild(tab.element);
+    resources.registerDisposer(() => tab.element.remove());
+    const shownControlLabels = Array.from(
+      tab.element.querySelectorAll<HTMLElement>(
+        "button, .neuroglancer-tool-button",
+      ),
+    )
+      .filter((control) => control.checkVisibility())
+      .map(
+        (control) =>
+          control.getAttribute("aria-label") ?? control.textContent ?? "",
+      );
+    expect(shownControlLabels).toContain("Go to root");
+    expect(
+      shownControlLabels.filter((label) => /\b(Undo|Redo|Edit)\b/.test(label)),
+    ).toEqual([]);
+    expect(layer.tabs.options.get("skeletonQueue")!.hidden!.value).toBe(true);
+  });
+});

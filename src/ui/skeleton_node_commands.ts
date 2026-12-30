@@ -14,9 +14,28 @@
  * limitations under the License.
  */
 
+/**
+ * @file Registers the viewer commands that navigate from or edit the selected
+ * skeleton node.
+ */
+
 import type { UserLayer } from "#src/layer/index.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
+import type { SkeletonNode } from "#src/skeleton/api.js";
+import {
+  executeSpatialSkeletonNodeTrueEndUpdate,
+  executeSpatialSkeletonReroot,
+  requireInspectedSpatialSkeletonNode,
+  runSpatialSkeletonHistoryCommand,
+  showSpatialSkeletonActionError,
+} from "#src/skeleton/edit/submit_edits.js";
+import type { SpatialSkeletonAction } from "#src/skeleton/edit_queue/edit_commands.js";
+import {
+  DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS,
+  SpatialSkeletonActions,
+} from "#src/skeleton/edit_queue/edit_commands.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
+import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
 import { StatusMessage } from "#src/status.js";
 import { ActionCommand } from "#src/ui/command.js";
 import { RefCounted } from "#src/util/disposable.js";
@@ -35,7 +54,9 @@ type SkeletonNodeViewer = Pick<
 
 type SkeletonNodeCommandLayer = Pick<
   SegmentationUserLayer,
-  "skeletonNodeSelection" | "skeletonSourceConnection"
+  | "skeletonNodeSelection"
+  | "skeletonSourceConnection"
+  | "spatialSkeletonEditSession"
 >;
 
 function isSkeletonNodeCommandLayer(
@@ -51,10 +72,26 @@ function isSkeletonNodeCommandLayer(
 interface SkeletonNodeCommandDefinition {
   readonly id: string;
   readonly label: string;
+  readonly requiredActions: readonly SpatialSkeletonAction[];
   readonly run: (
     layer: SkeletonNodeCommandLayer,
     viewer: SkeletonNodeViewer,
   ) => void | Promise<unknown>;
+}
+
+function requireSelectedInspectedNode(
+  layer: SkeletonNodeCommandLayer,
+): SkeletonNode | undefined {
+  const selected = layer.skeletonNodeSelection.selected.value;
+  if (selected === undefined) {
+    StatusMessage.showTemporaryMessage("No skeleton node is selected.");
+    return undefined;
+  }
+  return requireInspectedSpatialSkeletonNode(
+    layer.spatialSkeletonEditSession.store,
+    selected.nodeId,
+    selected.segmentId,
+  );
 }
 
 function defineNavigation(
@@ -65,6 +102,7 @@ function defineNavigation(
   return {
     id,
     label,
+    requiredActions: [],
     run: (layer) => layer.skeletonNodeSelection.navigate(navigation),
   };
 }
@@ -105,6 +143,60 @@ const COMMAND_DEFINITIONS: readonly SkeletonNodeCommandDefinition[] = [
     "Skeleton: Go to Nearest Unfinished End Node",
     SkeletonNavigation.NEAREST_OPEN_LEAF,
   ),
+  {
+    id: "skeleton-undo",
+    label: "Skeleton: Undo Edit",
+    requiredActions: DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS,
+    run: (layer) =>
+      runSpatialSkeletonHistoryCommand(layer.skeletonSourceConnection, "undo"),
+  },
+  {
+    id: "skeleton-redo",
+    label: "Skeleton: Redo Edit",
+    requiredActions: DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS,
+    run: (layer) =>
+      runSpatialSkeletonHistoryCommand(layer.skeletonSourceConnection, "redo"),
+  },
+  {
+    id: "skeleton-reroot",
+    label: "Skeleton: Set Selected Node as Root",
+    requiredActions: [SpatialSkeletonActions.reroot],
+    run: async (layer) => {
+      const node = requireSelectedInspectedNode(layer);
+      if (node === undefined) return;
+      try {
+        await executeSpatialSkeletonReroot(
+          layer.skeletonSourceConnection,
+          node,
+        );
+      } catch (error) {
+        showSpatialSkeletonActionError(SpatialSkeletonActions.reroot, error);
+      }
+    },
+  },
+  {
+    id: "skeleton-toggle-true-end",
+    label: "Skeleton: Toggle True End on Selected Node",
+    requiredActions: [SpatialSkeletonActions.editNodeTrueEnd],
+    run: async (layer) => {
+      const node = requireSelectedInspectedNode(layer);
+      if (node === undefined) return;
+      try {
+        await executeSpatialSkeletonNodeTrueEndUpdate(
+          layer.skeletonSourceConnection,
+          {
+            node,
+            nextIsTrueEnd: !isSkeletonNodeTrueEnd(node),
+          },
+        );
+      } catch (error) {
+        showSpatialSkeletonActionError(
+          SpatialSkeletonActions.editNodeTrueEnd,
+          error,
+        );
+      }
+    },
+  },
 ];
 
 /**
@@ -131,47 +223,72 @@ class SkeletonNodeCommands extends RefCounted {
         ),
       );
       this.enabledUpdaters.push(() => {
-        command.enabled = this.layersSupporting().length > 0;
+        command.enabled =
+          this.layersSupporting(definition.requiredActions).length > 0;
       });
     }
     const updateEnabled = () => {
       for (const update of this.enabledUpdaters) update();
     };
-    updateEnabled();
-    this.registerDisposer(viewer.layerManager.layersChanged.add(updateEnabled));
+    let unbindLayers: (() => void)[] = [];
+    const bindLayers = () => {
+      for (const unbind of unbindLayers) unbind();
+      unbindLayers = this.visibleLayers().map((layer) =>
+        layer.skeletonSourceConnection.actionsDisabledReasonChanged.add(
+          updateEnabled,
+        ),
+      );
+      updateEnabled();
+    };
+    bindLayers();
+    this.registerDisposer(() => {
+      for (const unbind of unbindLayers) unbind();
+    });
+    this.registerDisposer(viewer.layerManager.layersChanged.add(bindLayers));
     this.registerDisposer(
-      viewer.layerManager.readyStateChanged.add(updateEnabled),
+      viewer.layerManager.readyStateChanged.add(bindLayers),
     );
   }
 
-  private layersSupporting(): (UserLayer & SkeletonNodeCommandLayer)[] {
+  private visibleLayers(): (UserLayer & SkeletonNodeCommandLayer)[] {
     const layers: (UserLayer & SkeletonNodeCommandLayer)[] = [];
     for (const managedLayer of this.viewer.layerManager.managedLayers) {
       const { layer } = managedLayer;
-      if (
-        managedLayer.visible &&
-        isSkeletonNodeCommandLayer(layer) &&
-        layer.skeletonSourceConnection.getInspectionDisabledReason() ===
-          undefined
-      ) {
+      if (managedLayer.visible && isSkeletonNodeCommandLayer(layer)) {
         layers.push(layer);
       }
     }
     return layers;
   }
 
-  private targetLayer(): SkeletonNodeCommandLayer | undefined {
-    const supportingLayers = this.layersSupporting();
-    if (supportingLayers.length === 1) return supportingLayers[0];
+  private layersSupporting(
+    requiredActions: readonly SpatialSkeletonAction[],
+  ): (UserLayer & SkeletonNodeCommandLayer)[] {
+    return this.visibleLayers().filter(
+      (layer) =>
+        layer.skeletonSourceConnection.getActionsDisabledReason(
+          requiredActions,
+        ) === undefined,
+    );
+  }
+
+  private chooseLayer(
+    layers: readonly (UserLayer & SkeletonNodeCommandLayer)[],
+  ): (UserLayer & SkeletonNodeCommandLayer) | undefined {
+    if (layers.length === 1) return layers[0];
     const selected = this.viewer.selectedLayer.layer?.layer;
-    return supportingLayers.find((layer) => layer === selected);
+    return layers.find((layer) => layer === selected);
   }
 
   private async run(definition: SkeletonNodeCommandDefinition): Promise<void> {
-    const layer = this.targetLayer();
+    const { requiredActions } = definition;
+    const layer = this.chooseLayer(this.layersSupporting(requiredActions));
     if (layer === undefined) {
       StatusMessage.showTemporaryMessage(
-        "Select a visible skeleton layer that supports this command.",
+        this.chooseLayer(
+          this.visibleLayers(),
+        )?.skeletonSourceConnection.getActionsDisabledReason(requiredActions) ??
+          "Select a visible skeleton layer that supports this command.",
       );
       return;
     }

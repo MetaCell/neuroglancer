@@ -519,6 +519,25 @@ describe("skeleton edit session", () => {
       }
     });
 
+    it("Reload required leaves the edit tool's mode, merge anchor and drag", () => {
+      const session = makeSession();
+      const { editTool } = session;
+      editTool.mode.value = "merge";
+      editTool.setMergeAnchor(11n);
+      editTool.selectedNodeHighlightHidden.value = true;
+      editTool.setDraggedPosition(12n, [1, 2, 3]);
+
+      session.markReloadRequired(
+        { reason: "authority-indeterminate", intentId: 5 },
+        { origin: undefined },
+      );
+
+      expect(editTool.mode.value).toBe("edit");
+      expect(editTool.mergeAnchorNodeId.value).toBeUndefined();
+      expect(editTool.selectedNodeHighlightHidden.value).toBe(false);
+      expect(editTool.draggedNode.value).toBeUndefined();
+    });
+
     it("Reload required survives a source reset", () => {
       const session = makeSession();
       session.markReloadRequired(

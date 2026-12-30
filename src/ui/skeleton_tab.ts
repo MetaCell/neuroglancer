@@ -25,8 +25,11 @@ import svg_chevron_right from "ikonate/icons/chevron-right.svg?raw";
 import svg_chevrons_left from "ikonate/icons/chevrons-left.svg?raw";
 import svg_chevrons_right from "ikonate/icons/chevrons-right.svg?raw";
 import svg_origin from "ikonate/icons/origin.svg?raw";
+import svg_redo from "ikonate/icons/redo.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
+import svg_undo from "ikonate/icons/undo.svg?raw";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
+import { SKELETON_EDIT_TOOL_ID } from "#src/layer/segmentation/json_keys.js";
 import { getSegmentIdFromLayerSelectionValue } from "#src/layer/segmentation/skeleton_node_selection.js";
 import {
   getSegmentEquivalences,
@@ -34,6 +37,8 @@ import {
 } from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import { runSpatialSkeletonHistoryCommand } from "#src/skeleton/edit/submit_edits.js";
+import { DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS } from "#src/skeleton/edit_queue/edit_commands.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
 import {
   getSkeletonNodeFilterLabel,
@@ -42,12 +47,16 @@ import {
   isSkeletonNodeTrueEnd,
   SkeletonNodeFilterType,
 } from "#src/skeleton/node_attributes.js";
+import { PROVISIONAL_SEGMENT_COLOR } from "#src/skeleton/provisional_segment_color.js";
 import { StatusMessage } from "#src/status.js";
 import {
   registerNested,
   registerNestedSync,
   makeCachedDerivedWatchableValue,
+  observeWatchable,
 } from "#src/trackable_value.js";
+import { registerSpatialSkeletonEditQueueTab } from "#src/ui/skeleton_edit_queue_tab.js";
+import { SPATIAL_SKELETON_EDIT_TOOL_NAME } from "#src/ui/skeleton_edit_tool_shortcuts.js";
 import { getSkeletonNodeTypeIcon } from "#src/ui/skeleton_node_icons.js";
 import {
   buildSkeletonSegmentRows,
@@ -57,7 +66,9 @@ import {
   type SkeletonListItem,
   type SkeletonNodeRow,
 } from "#src/ui/skeleton_tab_rows.js";
+import { makeToolButton } from "#src/ui/tool.js";
 import type { ArraySpliceOp } from "#src/util/array.js";
+import { serializeColor } from "#src/util/color.js";
 import * as matrix from "#src/util/matrix.js";
 import { formatScaleWithUnitAsString } from "#src/util/si_units.js";
 import { Signal } from "#src/util/signal.js";
@@ -89,6 +100,34 @@ export class SkeletonTab extends Tab {
       parent.appendChild(button);
       return button;
     };
+    const editSession = layer.spatialSkeletonEditSession;
+    const historyActions = document.createElement("div");
+    historyActions.className = "neuroglancer-skeleton-toolbar-actions";
+    const undoButton = makeIconButton(
+      historyActions,
+      svg_undo,
+      "Undo",
+      () =>
+        void runSpatialSkeletonHistoryCommand(
+          layer.skeletonSourceConnection,
+          "undo",
+        ),
+    );
+    const redoButton = makeIconButton(
+      historyActions,
+      svg_redo,
+      "Redo",
+      () =>
+        void runSpatialSkeletonHistoryCommand(
+          layer.skeletonSourceConnection,
+          "redo",
+        ),
+    );
+    const editModeButton = makeToolButton(this, layer.toolBinder, {
+      toolJson: SKELETON_EDIT_TOOL_ID,
+      label: "Edit",
+      title: `Toggle ${SPATIAL_SKELETON_EDIT_TOOL_NAME}`,
+    });
     const navTools = document.createElement("div");
     navTools.className = "neuroglancer-skeleton-nav-tools";
 
@@ -147,6 +186,7 @@ export class SkeletonTab extends Tab {
     nodeFilterTypeLabel.textContent = "Filter";
     nodeFilterTypeRow.appendChild(nodeFilterTypeLabel);
     nodeFilterTypeRow.appendChild(nodeFilterTypeWidget.element);
+    nodeFilterTypeRow.appendChild(editModeButton);
     const nodesNavigationBar = document.createElement("div");
     nodesNavigationBar.className = "neuroglancer-skeleton-navigation-bar";
     const nodesSummaryBar = document.createElement("div");
@@ -176,6 +216,7 @@ export class SkeletonTab extends Tab {
     nodesSection.appendChild(filterInput);
     nodesSection.appendChild(nodeFilterTypeRow);
     nodesNavigationBar.appendChild(navTools);
+    nodesNavigationBar.appendChild(historyActions);
     nodesSection.appendChild(nodesNavigationBar);
     nodesSummaryBar.appendChild(nodesSummary);
     nodesSummaryBar.appendChild(disconnectedBadge);
@@ -650,11 +691,24 @@ export class SkeletonTab extends Tab {
       segmentIdCell.className = "neuroglancer-skeleton-node-id";
       const segmentChip = document.createElement("span");
       segmentChip.className = "neuroglancer-skeleton-node-segment-chip";
-      const segmentChipColors = getSegmentChipColors(segmentState.segmentId);
-      segmentChip.textContent = String(segmentState.segmentId);
+      const provisional =
+        layer.spatialSkeletonEditSession.display.provisionalSegmentIds.has(
+          segmentState.segmentId,
+        );
+      const segmentChipColors = provisional
+        ? {
+            background: serializeColor(PROVISIONAL_SEGMENT_COLOR),
+            foreground: "#ffffff",
+          }
+        : getSegmentChipColors(segmentState.segmentId);
+      segmentChip.textContent = provisional
+        ? "Preview"
+        : String(segmentState.segmentId);
       segmentChip.style.backgroundColor = segmentChipColors.background;
       segmentChip.style.color = segmentChipColors.foreground;
-      segmentChip.title = getSegmentSelectionTitle(segmentState.segmentId);
+      segmentChip.title = provisional
+        ? "Preview skeleton. Red means the skeleton source has not yet confirmed its permanent skeleton ID."
+        : getSegmentSelectionTitle(segmentState.segmentId);
       bindSegmentSelectionControls(segmentChip, segmentState.segmentId);
       segmentIdCell.appendChild(segmentChip);
       const segmentMeta = document.createElement("div");
@@ -1010,6 +1064,55 @@ export class SkeletonTab extends Tab {
       }
     };
 
+    const updateHistoryButtons = () => {
+      const { commandHistory } = editSession;
+      const disabledReason =
+        layer.skeletonSourceConnection.getActionsDisabledReason(
+          DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS,
+        );
+      const canUndo = disabledReason === undefined && editSession.canUndoEdit();
+      const canRedo = disabledReason === undefined && editSession.canRedoEdit();
+      const undoLabel = commandHistory.undoLabel.value;
+      const redoLabel = commandHistory.redoLabel.value;
+      undoButton.disabled = !canUndo;
+      redoButton.disabled = !canRedo;
+      undoButton.title =
+        disabledReason ??
+        (!canUndo
+          ? "Nothing to undo."
+          : undoLabel === undefined
+            ? "Undo latest edit."
+            : `Undo ${undoLabel}`);
+      redoButton.title =
+        disabledReason ??
+        (!canRedo
+          ? "Nothing to redo."
+          : redoLabel === undefined
+            ? "Redo latest edit."
+            : `Redo ${redoLabel}`);
+      undoButton.setAttribute("aria-label", undoButton.title);
+      redoButton.setAttribute("aria-label", redoButton.title);
+    };
+    this.registerDisposer(
+      observeWatchable((editableSource) => {
+        const readOnly = editableSource === undefined;
+        undoButton.hidden = readOnly;
+        redoButton.hidden = readOnly;
+        editModeButton.hidden = readOnly;
+      }, layer.editableSkeletonSource),
+    );
+    for (const changed of [
+      editSession.commandHistory.canUndo.changed,
+      editSession.commandHistory.canRedo.changed,
+      editSession.commandHistory.undoLabel.changed,
+      editSession.commandHistory.redoLabel.changed,
+      editSession.editQueueVersion.changed,
+      layer.skeletonSourceConnection.actionsDisabledReasonChanged,
+    ]) {
+      this.registerDisposer(changed.add(updateHistoryButtons));
+    }
+    updateHistoryButtons();
+
     filterInput.addEventListener("input", () => {
       nodeQuery.value = filterInput.value;
     });
@@ -1138,4 +1241,13 @@ export function registerSkeletonTabs(layer: SegmentationUserLayer) {
       ),
     ),
   });
+  registerSpatialSkeletonEditQueueTab(
+    layer,
+    layer.registerDisposer(
+      makeCachedDerivedWatchableValue(
+        (editableSource) => editableSource === undefined,
+        [layer.editableSkeletonSource],
+      ),
+    ),
+  );
 }

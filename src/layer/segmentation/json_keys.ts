@@ -32,6 +32,7 @@ export const SEGMENT_DEFAULT_COLOR_JSON_KEY = "segmentDefaultColor";
 export const ANCHOR_SEGMENT_JSON_KEY = "anchorSegment";
 export const SKELETON_RENDERING_SHADER_CONTROL_TOOL_ID =
   "skeletonShaderControl";
+export const SKELETON_EDIT_TOOL_ID = "skeletonEditMode";
 export const SHADER_CONTROLS_JSON_KEY = "shaderControls";
 export const VISIBILITY_SECTION_JSON_KEY = "visibilityExpanded";
 export const APPEARANCE_SECTION_JSON_KEY = "appearanceExpanded";

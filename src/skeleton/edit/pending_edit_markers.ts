@@ -31,11 +31,14 @@ export type PendingEditGlyph =
   | {
       readonly type: "marker";
       readonly label: string;
+      readonly nodeId: bigint;
       readonly position: Float32Array;
     }
   | {
       readonly type: "connector";
+      readonly fromNodeId: bigint;
       readonly from: Float32Array;
+      readonly toNodeId: bigint;
       readonly to: Float32Array;
     };
 
@@ -90,14 +93,14 @@ export function buildPendingEditGlyphs(
       const position = resolve(nodeId);
       if (position === undefined) return;
       markedNodeIds.add(nodeId);
-      glyphs.push({ type: "marker", label, position });
+      glyphs.push({ type: "marker", label, nodeId, position });
     };
     const addConnector = (fromNodeId: bigint, toNodeId: bigint) => {
       if (fromNodeId === toNodeId) return;
       const from = resolve(fromNodeId);
       const to = resolve(toNodeId);
       if (from === undefined || to === undefined) return;
-      glyphs.push({ type: "connector", from, to });
+      glyphs.push({ type: "connector", fromNodeId, from, toNodeId, to });
     };
 
     switch (descriptor.operation) {
@@ -132,6 +135,7 @@ export function getPendingEditGlyphPrimitives(
   ring: SkeletonNodeRing,
   toGlobalPosition: (
     modelPosition: ArrayLike<number>,
+    nodeId: bigint,
   ) => Float32Array | undefined,
 ): (SkeletonPendingEditMarker | SkeletonPendingEditConnector)[] {
   // Outside the selection ring of the same node.
@@ -145,7 +149,7 @@ export function getPendingEditGlyphPrimitives(
   )[] = [];
   for (const glyph of glyphs) {
     if (glyph.type === "marker") {
-      const position = toGlobalPosition(glyph.position);
+      const position = toGlobalPosition(glyph.position, glyph.nodeId);
       if (position === undefined) continue;
       primitives.push({
         kind: "pendingEditMarker",
@@ -154,8 +158,8 @@ export function getPendingEditGlyphPrimitives(
         ring: markerRing,
       });
     } else {
-      const from = toGlobalPosition(glyph.from);
-      const to = toGlobalPosition(glyph.to);
+      const from = toGlobalPosition(glyph.from, glyph.fromNodeId);
+      const to = toGlobalPosition(glyph.to, glyph.toNodeId);
       if (from === undefined || to === undefined) continue;
       primitives.push({
         kind: "pendingEditConnector",

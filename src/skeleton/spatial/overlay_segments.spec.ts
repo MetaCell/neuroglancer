@@ -93,6 +93,7 @@ function makeOverlaySegments(
     } as unknown as VisibleSegmentsState),
     skeletonStore: state,
     editDisplay: session.display,
+    draggedNode: session.editTool.draggedNode,
   });
   const skeletonLayer =
     options.skeletonLayer ?? ({} as SpatiallyIndexedSkeletonLayer);
@@ -242,6 +243,26 @@ describe("SkeletonOverlaySegments", () => {
     expect(after.get(11n)).toBe(before.get(11n));
     expect(after.get(17n)).not.toBe(before.get(17n));
     expect([...after.get(17n)!.nodeIds]).toEqual([3n]);
+  });
+
+  it("draws a dragged node where it is dragged, and only its skeleton is redrawn", () => {
+    const { session, state, drawFrame } = makeOverlaySegments({
+      visible: [11n, 17n],
+    });
+    state.replaceSegmentNodes([
+      [11n, [makeNode(1n, 11n)]],
+      [17n, [makeNode(2n, 17n)]],
+    ]);
+    const before = new Map(drawFrame());
+
+    session.editTool.setDraggedPosition(2n, [5, 6, 7]);
+    const during = new Map(drawFrame());
+    session.editTool.clearDraggedNode();
+    const after = drawFrame();
+
+    expect(during.get(11n)).toBe(before.get(11n));
+    expect([...during.get(17n)!.positions]).toEqual([5, 6, 7]);
+    expect(after.get(17n)).toBe(before.get(17n));
   });
 
   it("keeps a skeleton's last geometry while its refreshed nodes load", () => {

@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import { SpatialSkeletonEditToolState } from "#src/skeleton/edit/edit_tool_state.js";
 import { SpatialSkeletonEditDisplay } from "#src/skeleton/edit/spatial_skeleton_edit_display.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { HighlightedSkeletonNode } from "#src/skeleton/spatial/skeleton_overlay_primitives.js";
@@ -44,6 +45,7 @@ function makeOverlayPrimitives(
 ) {
   const state = new CompleteSkeletonStore();
   const editDisplay = new SpatialSkeletonEditDisplay(() => {});
+  const editTool = new SpatialSkeletonEditToolState();
   const visibleSegments = new Uint64Set();
   visibleSegments.add([...(options.visible ?? [])]);
   const selected = new WatchableValue<HighlightedSkeletonNode | undefined>(
@@ -75,10 +77,11 @@ function makeOverlayPrimitives(
     },
     skeletonStore: state,
     editDisplay,
+    editTool,
     getBaseSegmentColor: (segmentId) =>
       options.segmentColors?.get(segmentId) ?? vec3.fromValues(0.2, 0.6, 0.9),
   });
-  return { overlayPrimitives, state, editDisplay, selected, hovered };
+  return { overlayPrimitives, state, editDisplay, editTool, selected, hovered };
 }
 
 function makeNode(nodeId: bigint, segmentId: bigint, x = Number(nodeId)) {
@@ -126,6 +129,48 @@ describe("SkeletonOverlayPrimitives", () => {
       [1, 0, 0],
       [2, 0, 0],
     ]);
+  });
+
+  it("draws no ring on the selected node while its highlight is hidden", () => {
+    const { overlayPrimitives, editTool, selected } = makeOverlayPrimitives({
+      visible: [7n],
+    });
+    selected.value = makeNode(1n, 7n);
+
+    editTool.selectedNodeHighlightHidden.value = true;
+
+    expect(getMarkers(overlayPrimitives)).toEqual([]);
+  });
+
+  it("rings a dragged node where it is dragged", () => {
+    const { overlayPrimitives, state, editTool, hovered } =
+      makeOverlayPrimitives({ visible: [7n] });
+    state.replaceSegmentNodes([[7n, [makeNode(1n, 7n)]]]);
+    hovered.value = makeNode(1n, 7n);
+
+    editTool.setDraggedPosition(1n, [4, 5, 6]);
+
+    expect(
+      getMarkers(overlayPrimitives).map((marker) => [...marker.position]),
+    ).toEqual([[4, 5, 6]]);
+  });
+
+  it("in split mode, marks the edge between the hovered node and its parent", () => {
+    const { overlayPrimitives, state, editTool, hovered } =
+      makeOverlayPrimitives({ visible: [7n] });
+    state.replaceSegmentNodes([
+      [7n, [makeNode(1n, 7n), { ...makeNode(2n, 7n), parentNodeId: 1n }]],
+    ]);
+    hovered.value = makeNode(2n, 7n);
+    const getCutEdges = () =>
+      overlayPrimitives
+        .computePrimitives(ring)
+        .filter((primitive) => primitive.kind === "cutEdge")
+        .map(({ from, to }) => [from[0], to[0]]);
+
+    expect(getCutEdges()).toEqual([]);
+    editTool.mode.value = "split";
+    expect(getCutEdges()).toEqual([[1, 2]]);
   });
 
   it("shows one ring when the hovered node is also the selected node", () => {

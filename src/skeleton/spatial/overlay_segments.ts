@@ -21,6 +21,7 @@
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
+import type { SpatialSkeletonDraggedNode } from "#src/skeleton/edit/edit_tool_state.js";
 import type {
   SpatialSkeletonDisplaySnapshot,
   SpatialSkeletonEditDisplay,
@@ -120,6 +121,7 @@ function mergeSpatiallyIndexedSkeletonOverlaySegmentIds(
 export type SkeletonOverlaySegmentsStore = Pick<
   CompleteSkeletonStore,
   | "changed"
+  | "getNode"
   | "getSegmentNodes"
   | "evictInactive"
   | "fetchSegmentNodes"
@@ -130,10 +132,26 @@ export interface SkeletonOverlaySegmentsOptions {
   readonly segmentationGroupState: WatchableValueInterface<VisibleSegmentsState>;
   readonly skeletonStore: SkeletonOverlaySegmentsStore;
   readonly editDisplay: Pick<SpatialSkeletonEditDisplay, "snapshot">;
+  readonly draggedNode: WatchableValueInterface<
+    SpatialSkeletonDraggedNode | undefined
+  >;
 }
 
 interface OverlaySegmentEntry {
   readonly nodes: readonly SkeletonNode[];
+  readonly geometry: SpatiallyIndexedSkeletonOverlayGeometry;
+  readonly draggedNode: SpatialSkeletonDraggedNode | undefined;
+}
+
+function withDraggedNode(
+  geometry: SpatiallyIndexedSkeletonOverlayGeometry,
+  { nodeId, position }: SpatialSkeletonDraggedNode,
+): SpatiallyIndexedSkeletonOverlayGeometry {
+  const vertexIndex = geometry.nodeIds.indexOf(nodeId);
+  if (vertexIndex === -1) return geometry;
+  const positions = geometry.positions.slice();
+  positions.set(position, vertexIndex * 3);
+  return { ...geometry, positions };
 }
 
 export class SkeletonOverlaySegments extends RefCounted {
@@ -248,7 +266,7 @@ export class SkeletonOverlaySegments extends RefCounted {
 
   /**
    * Rebuilds at most once per frame, and loads missing nodes through `skeletonLayer`.
-   * Each geometry keeps its identity until its segment's nodes change.
+   * Each geometry keeps its identity until its segment's nodes or dragged node change.
    */
   updateGeometries(
     skeletonLayer: SpatiallyIndexedSkeletonLayer,
@@ -257,6 +275,11 @@ export class SkeletonOverlaySegments extends RefCounted {
     if (frameNumber === this.geometriesFrameNumber) return this.geometries;
     this.geometriesFrameNumber = frameNumber;
     const { skeletonStore } = this.options;
+    const draggedNode = this.options.draggedNode.value;
+    const draggedSegmentId =
+      draggedNode === undefined
+        ? undefined
+        : skeletonStore.getNode(draggedNode.nodeId)?.segmentId;
     const segmentIds = this.getRenderSegmentIds();
     if (segmentIds.length !== 0) {
       skeletonStore.evictInactive(segmentIds);
@@ -283,14 +306,30 @@ export class SkeletonOverlaySegments extends RefCounted {
         continue;
       }
       const entry = this.entries.get(segmentId);
-      if (entry !== undefined && entry.nodes === nodes) {
+      const segmentDraggedNode =
+        segmentId === draggedSegmentId ? draggedNode : undefined;
+      if (
+        entry !== undefined &&
+        entry.nodes === nodes &&
+        entry.draggedNode === segmentDraggedNode
+      ) {
         continue;
       }
       if (entry === undefined) ++this.membershipGeneration;
-      this.entries.set(segmentId, { nodes });
+      const geometry =
+        entry?.nodes === nodes
+          ? entry.geometry
+          : buildSpatiallyIndexedSkeletonOverlayGeometry([nodes]);
+      this.entries.set(segmentId, {
+        nodes,
+        geometry,
+        draggedNode: segmentDraggedNode,
+      });
       this.geometries.set(
         segmentId,
-        buildSpatiallyIndexedSkeletonOverlayGeometry([nodes]),
+        segmentDraggedNode === undefined
+          ? geometry
+          : withDraggedNode(geometry, segmentDraggedNode),
       );
     }
     return this.geometries;
