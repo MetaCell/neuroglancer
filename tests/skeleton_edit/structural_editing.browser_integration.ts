@@ -606,6 +606,50 @@ test("after a rejected Merge Undo, Undo can be retried and shows only the kept s
   });
 });
 
+test("after a rejected Merge Redo, Redo can be retried and saves the Merge once", async ({
+  page,
+  catmaidServer,
+}) => {
+  const nodeIds = [101n, 102n, 103n, 201n, 202n, 203n];
+  const ui = new SkeletonEditPage(page);
+  await ui.open(catmaidServer.sourceUrl);
+  await ui.merge(103n, 203n);
+  await ui.waitSaved();
+  await ui.undo();
+  await ui.waitSaved();
+  const { received, release } = await holdRejectedMutation(
+    page,
+    "skeleton/join",
+    { error: "CATMAID rejected Merge Redo" },
+  );
+  await ui.redo();
+  await received;
+  release();
+  await expect.poll(async () => (await readQueue(page)).pending).toBe(false);
+
+  await ui.redo();
+  await ui.waitSaved();
+  expect(savedParents(catmaidServer)).toEqual([
+    [101n, null],
+    [102n, 101n],
+    [103n, 102n],
+    [201n, 202n],
+    [202n, 203n],
+    [203n, 103n],
+  ]);
+  expect(catmaidServer.mutations.map(({ path }) => path)).toEqual([
+    "skeleton/join",
+    "skeleton/split",
+    "skeleton/reroot",
+    "skeleton/join",
+  ]);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(savedTopology(catmaidServer));
+});
+
 test("merge through a non-root node restores the original root after repeated Undo and reload", async ({
   page,
   catmaidServer,
@@ -1070,6 +1114,150 @@ test("when CATMAID swaps the direction of a Merge, a queued Undo of that Merge s
     (await readQueue(page)).recent.every(({ status }) => status === "saved"),
   ).toBe(true);
 });
+
+test("when CATMAID swaps the direction of a Merge, Undo, Redo and Undo keep the viewer and CATMAID in agreement, also after reload", async ({
+  page,
+  catmaidServer,
+}) => {
+  const nodeIds = [101n, 102n, 103n, 201n, 202n, 203n];
+  const initialParents = [
+    [101n, null],
+    [102n, 101n],
+    [103n, 102n],
+    [201n, null],
+    [202n, 201n],
+    [203n, 202n],
+  ];
+  const ui = new SkeletonEditPage(page);
+  await ui.open(catmaidServer.sourceUrl);
+  await reverseNextMerge(page);
+  await ui.merge(103n, 203n);
+  await ui.waitSaved();
+  expect(savedParents(catmaidServer)).toEqual([
+    [101n, 102n],
+    [102n, 103n],
+    [103n, 203n],
+    [201n, null],
+    [202n, 201n],
+    [203n, 202n],
+  ]);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(savedTopology(catmaidServer));
+
+  await ui.undo();
+  await ui.waitSaved();
+  expect(savedParents(catmaidServer)).toEqual(initialParents);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(savedTopology(catmaidServer));
+
+  await ui.redo();
+  await ui.waitSaved();
+  expect(
+    new Set(catmaidServer.snapshot().map(({ skeletonId }) => skeletonId)).size,
+  ).toBe(1);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(savedTopology(catmaidServer));
+
+  await ui.undo();
+  await ui.waitSaved();
+  expect(savedParents(catmaidServer)).toEqual(initialParents);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(savedTopology(catmaidServer));
+  expect(
+    (await readQueue(page)).recent.every(({ status }) => status === "saved"),
+  ).toBe(true);
+
+  const persisted = savedTopology(catmaidServer);
+  const { visible } = await readSegVisibilityState(page);
+  const savedSkeletonIds = [
+    ...new Set(persisted.map(({ skeletonId }) => skeletonId)),
+  ];
+  const [splitOffId] = savedSkeletonIds.filter(
+    (id) => !visible.includes(String(id)),
+  );
+  await ui.reload(savedSkeletonIds.filter((id) => id !== splitOffId));
+  await ui.toggleSegmentVisibility(splitOffId);
+  await ui.inspect(splitOffId);
+  await expect
+    .poll(async () =>
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    )
+    .toEqual(persisted);
+});
+
+for (const action of ["Delete", "Split"] as const) {
+  test(`when CATMAID swaps the direction of a Merge, Undo of a ${action} queued behind it restores the node's parent, confidence and radius`, async ({
+    page,
+    catmaidServer,
+  }) => {
+    const initial = catmaidServer.snapshot();
+    initial.find(({ id }) => id === 202)!.confidence = 2;
+    initial.find(({ id }) => id === 203)!.confidence = 4;
+    catmaidServer.reset(initial);
+    const ui = new SkeletonEditPage(page);
+    await ui.open(catmaidServer.sourceUrl);
+    await reverseNextMerge(page);
+    const held = catmaidServer.holdNextMutation("skeleton/join");
+    await ui.merge(103n, 203n);
+    await held.received;
+    expect((await readGraph(page, [202n]))[0]).toMatchObject({
+      parentId: 203n,
+      confidence: 75,
+    });
+    if (action === "Split") {
+      await ui.split(202n);
+    } else {
+      await ui.selectNode(202n);
+      await ui.runEdit(() =>
+        page
+          .locator(
+            '.neuroglancer-selection-details-skeleton-action[title="Delete node"]',
+          )
+          .click(),
+      );
+    }
+    held.release();
+    await ui.waitSaved();
+
+    await ui.undo();
+    await ui.waitSaved();
+    const saved = catmaidServer.snapshot();
+    const restored = saved.find(({ x, y }) => x === 2000 && y === 3000)!;
+    expect(restored).toMatchObject({
+      parentId: 201,
+      confidence: 2,
+      radius: 40,
+    });
+    expect(saved.find(({ id }) => id === 203)?.parentId).toBe(restored.id);
+    await expect
+      .poll(async () =>
+        topology(
+          await readGraph(
+            page,
+            saved.map(({ id }) => BigInt(id)),
+            { completeComponents: true },
+          ),
+        ),
+      )
+      .toEqual(savedTopology(catmaidServer));
+    expect((await readGraph(page, [BigInt(restored.id)]))[0]).toMatchObject({
+      confidence: 25,
+      radius: 40,
+    });
+  });
+}
 
 test("reroot reverses the full path and preserves values through Undo and Redo", async ({
   page,
