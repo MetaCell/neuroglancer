@@ -1383,14 +1383,14 @@ export class SpatialSkeletonEditPreview<
         .map(({ intentId }) => intentId),
     );
     for (const overlay of idMap.backup().overlays) {
-      if (desired.has(overlay.sequence)) continue;
+      if (desired.has(overlay.intentId)) continue;
       idMap.rollback({
-        sequence: overlay.sequence,
+        intentId: overlay.intentId,
         generation: overlay.generation,
       });
     }
     const existingSnapshots = new Map(
-      idMap.backup().overlays.map((overlay) => [overlay.sequence, overlay]),
+      idMap.backup().overlays.map((overlay) => [overlay.intentId, overlay]),
     );
     for (const { intentId, preview } of [...active.values()].sort(
       (first, second) => first.intentId - second.intentId,

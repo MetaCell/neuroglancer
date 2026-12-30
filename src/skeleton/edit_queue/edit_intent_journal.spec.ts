@@ -20,7 +20,7 @@ import type { SpatialSkeletonAction } from "#src/skeleton/edit_queue/edit_comman
 import type {
   SpatialSkeletonIntentAdmission,
   SpatialSkeletonIntentRecord,
-  SpatialSkeletonIntentSequenceReservation,
+  SpatialSkeletonIntentIdReservation,
 } from "#src/skeleton/edit_queue/edit_intent_journal.js";
 import { SpatialSkeletonIntentJournal } from "#src/skeleton/edit_queue/edit_intent_journal.js";
 import type { SpatialSkeletonLogicalResourceHandle } from "#src/skeleton/edit_queue/logical_id_map.js";
@@ -79,33 +79,33 @@ function makeAdmission(
 function admitPreviewed(
   journal: Journal,
   admission: SpatialSkeletonIntentAdmission<Types>,
-  reservation?: SpatialSkeletonIntentSequenceReservation,
+  reservation?: SpatialSkeletonIntentIdReservation,
 ) {
   const record = journal.admit(admission, reservation);
-  journal.setPreviewState(record.sequence, "exact");
-  return journal.get(record.sequence)!;
+  journal.setPreviewState(record.intentId, "exact");
+  return journal.get(record.intentId)!;
 }
 
-function dependsOn(journal: Journal, sequence: number, dependency: number) {
+function dependsOn(journal: Journal, intentId: number, dependency: number) {
   return journal.hasUnresolvedDependency(
-    sequence,
-    (record) => record.sequence === dependency,
+    intentId,
+    (record) => record.intentId === dependency,
   );
 }
 
-function commitIntent(journal: Journal, sequence: number) {
-  journal.claimAuthorityPlan(sequence);
-  journal.markAuthorityCommitStarted(sequence);
-  journal.recordCommittedEditRequestAttempt(sequence, {
+function commitIntent(journal: Journal, intentId: number) {
+  journal.claimAuthorityPlan(intentId);
+  journal.markAuthorityCommitStarted(intentId);
+  journal.recordCommittedEditRequestAttempt(intentId, {
     editRequest: undefined,
     result: undefined,
   });
-  journal.markAuthorityCommitted(sequence);
-  journal.resolveCommitted(sequence, "committed");
+  journal.markAuthorityCommitted(intentId);
+  journal.resolveCommitted(intentId, "committed");
 }
 
-function reject(journal: Journal, sequence: number, rootError: unknown) {
-  journal.rejectActiveSuffix(sequence, {
+function reject(journal: Journal, intentId: number, rootError: unknown) {
+  journal.rejectActiveSuffix(intentId, {
     rootReason: "rejected",
     rootError,
     laterError: new Error("Canceled because an earlier edit was not saved."),
@@ -133,35 +133,35 @@ describe("pending edits", () => {
     );
     const historyOrdered = admitPreviewed(journal, {
       ...makeAdmission("history", segmentB),
-      semanticDependencyIntentIds: [edit.sequence],
+      semanticDependencyIntentIds: [edit.intentId],
     });
 
-    expect(dependsOn(journal, edit.sequence, merge.sequence)).toBe(true);
-    expect(journal.hasUnresolvedDependency(independent.sequence)).toBe(false);
+    expect(dependsOn(journal, edit.intentId, merge.intentId)).toBe(true);
+    expect(journal.hasUnresolvedDependency(independent.intentId)).toBe(false);
     expect(
-      dependsOn(journal, historyOrdered.sequence, independent.sequence),
+      dependsOn(journal, historyOrdered.intentId, independent.intentId),
     ).toBe(true);
-    expect(dependsOn(journal, historyOrdered.sequence, edit.sequence)).toBe(
+    expect(dependsOn(journal, historyOrdered.intentId, edit.intentId)).toBe(
       true,
     );
   });
 
   it("numbers edits in the order they were made, and a canceled number goes to the next edit", () => {
     const journal = makeJournal();
-    const reserved = journal.reserveSequence();
+    const reserved = journal.reserveIntentId();
     const first = admitPreviewed(
       journal,
       makeAdmission("first", spatialSkeletonLogicalSegment(1)),
       reserved,
     );
-    expect(first.sequence).toBe(1);
+    expect(first.intentId).toBe(1);
 
-    journal.cancelSequenceReservation(journal.reserveSequence());
+    journal.cancelIntentIdReservation(journal.reserveIntentId());
     const second = admitPreviewed(
       journal,
       makeAdmission("second", spatialSkeletonLogicalSegment(2)),
     );
-    expect(second.sequence).toBe(2);
+    expect(second.intentId).toBe(2);
   });
 
   it("a rejected edit cancels every later pending edit", () => {
@@ -175,26 +175,26 @@ describe("pending edits", () => {
         "third",
         spatialSkeletonLogicalNode("created-by-second"),
       ),
-      semanticDependencyIntentIds: [second.sequence],
+      semanticDependencyIntentIds: [second.intentId],
     });
     const independent = admitPreviewed(
       journal,
       makeAdmission("independent", segmentB),
     );
 
-    reject(journal, first.sequence, "CATMAID rejected merge");
-    expect(journal.get(first.sequence)).toMatchObject({
+    reject(journal, first.intentId, "CATMAID rejected merge");
+    expect(journal.get(first.intentId)).toMatchObject({
       terminal: true,
       state: { authority: "unchanged", unchangedReason: "rejected" },
       rejectionReason: "CATMAID rejected merge",
       canceledLaterIntentCount: 3,
     });
-    for (const sequence of [
-      second.sequence,
-      third.sequence,
-      independent.sequence,
+    for (const intentId of [
+      second.intentId,
+      third.intentId,
+      independent.intentId,
     ]) {
-      expect(journal.get(sequence)).toMatchObject({
+      expect(journal.get(intentId)).toMatchObject({
         terminal: true,
         state: { authority: "unchanged", unchangedReason: "not-started" },
       });
@@ -210,17 +210,17 @@ describe("pending edits", () => {
     const second = admitPreviewed(journal, makeAdmission("second", segmentB));
 
     expect(journal.canAdmit()).toBe(false);
-    expect(journal.canCancel(second.sequence)).toBe(true);
+    expect(journal.canCancel(second.intentId)).toBe(true);
     admitPreviewed(
       journal,
       makeAdmission("undo second", segmentB, {
         undoes: second,
-        cancelsIntentId: second.sequence,
+        cancelsIntentId: second.intentId,
       }),
     );
     expect(journal.canAdmit()).toBe(false);
 
-    commitIntent(journal, first.sequence);
+    commitIntent(journal, first.intentId);
     expect(journal.canAdmit()).toBe(true);
   });
 
@@ -228,14 +228,14 @@ describe("pending edits", () => {
     const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
     const first = admitPreviewed(journal, makeAdmission("first", segment));
-    commitIntent(journal, first.sequence);
+    commitIntent(journal, first.intentId);
     const second = admitPreviewed(journal, makeAdmission("second", segment));
-    commitIntent(journal, second.sequence);
+    commitIntent(journal, second.intentId);
     const active = admitPreviewed(journal, makeAdmission("active", segment));
 
-    expect(journal.hasUnresolvedDependency(active.sequence)).toBe(false);
+    expect(journal.hasUnresolvedDependency(active.intentId)).toBe(false);
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
-    expect(journal.get(second.sequence)).toBeUndefined();
+    expect(journal.get(second.intentId)).toBeUndefined();
   });
 
   it("keeps an edit and the Undo that cancels it until both finish", () => {
@@ -249,15 +249,15 @@ describe("pending edits", () => {
       journal,
       makeAdmission("undo original", segment, {
         undoes: original,
-        cancelsIntentId: original.sequence,
+        cancelsIntentId: original.intentId,
       }),
     );
-    commitIntent(journal, original.sequence);
+    commitIntent(journal, original.intentId);
 
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(0);
-    expect(journal.get(original.sequence)).toBeDefined();
+    expect(journal.get(original.intentId)).toBeDefined();
 
-    commitIntent(journal, undo.sequence);
+    commitIntent(journal, undo.intentId);
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
     expect([...journal.values()]).toEqual([]);
   });
@@ -271,13 +271,13 @@ describe("pending edits", () => {
       journal,
       makeAdmission("undo execute", segment, {
         undoes: execute,
-        cancelsIntentId: execute.sequence,
+        cancelsIntentId: execute.intentId,
       }),
     );
 
-    journal.resolveQueuedCancellationPair(execute.sequence, undo.sequence);
-    for (const sequence of [execute.sequence, undo.sequence]) {
-      expect(journal.get(sequence)).toMatchObject({
+    journal.resolveQueuedCancellationPair(execute.intentId, undo.intentId);
+    for (const intentId of [execute.intentId, undo.intentId]) {
+      expect(journal.get(intentId)).toMatchObject({
         terminal: true,
         state: { authority: "unchanged", unchangedReason: "no-op" },
       });
@@ -286,7 +286,7 @@ describe("pending edits", () => {
       journal,
       makeAdmission("follower", segment),
     );
-    expect(dependsOn(journal, follower.sequence, blocker.sequence)).toBe(true);
+    expect(dependsOn(journal, follower.intentId, blocker.intentId)).toBe(true);
   });
 
   it("Undo does not cancel an unsent edit that a later edit depends on", () => {
@@ -295,14 +295,14 @@ describe("pending edits", () => {
     const execute = admitPreviewed(journal, makeAdmission("execute", segment));
     admitPreviewed(journal, {
       ...makeAdmission("observer", spatialSkeletonLogicalSegment("B")),
-      semanticDependencyIntentIds: [execute.sequence],
+      semanticDependencyIntentIds: [execute.intentId],
     });
     expect(() =>
       admitPreviewed(
         journal,
         makeAdmission("undo execute", segment, {
           undoes: execute,
-          cancelsIntentId: execute.sequence,
+          cancelsIntentId: execute.intentId,
         }),
       ),
     ).toThrow(/active intent .* observed/);
@@ -314,11 +314,11 @@ describe("pending edits", () => {
       journal,
       makeAdmission("first", spatialSkeletonLogicalSegment("A")),
     );
-    reject(journal, first.sequence, new Error("rejected"));
+    reject(journal, first.intentId, new Error("rejected"));
     expect(() =>
       admitPreviewed(journal, {
         ...makeAdmission("after rejection", spatialSkeletonLogicalSegment("B")),
-        semanticDependencyIntentIds: [first.sequence],
+        semanticDependencyIntentIds: [first.intentId],
       }),
     ).toThrow(/rejected intent/);
   });
