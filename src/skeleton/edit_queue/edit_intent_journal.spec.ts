@@ -16,10 +16,11 @@
 
 import { describe, expect, it } from "vitest";
 
+import type { SpatialSkeletonAction } from "#src/skeleton/edit_queue/edit_commands.js";
 import type {
   SpatialSkeletonIntentAdmission,
   SpatialSkeletonIntentRecord,
-  SpatialSkeletonIntentSequenceReservation,
+  SpatialSkeletonIntentIdReservation,
 } from "#src/skeleton/edit_queue/edit_intent_journal.js";
 import { SpatialSkeletonIntentJournal } from "#src/skeleton/edit_queue/edit_intent_journal.js";
 import type { SpatialSkeletonLogicalResourceHandle } from "#src/skeleton/edit_queue/logical_id_map.js";
@@ -29,7 +30,10 @@ import {
 } from "#src/skeleton/edit_queue/logical_id_map.js";
 
 interface Types {
-  readonly input: { readonly label: string };
+  readonly input: {
+    readonly label: string;
+    readonly action: SpatialSkeletonAction;
+  };
   readonly plan: undefined;
   readonly preview: string;
   readonly inversePreview: string;
@@ -64,45 +68,44 @@ function makeAdmission(
       kind: undoes === undefined ? "execute" : "undo",
       semanticDependencyStepIds: [],
     },
-    input: { label },
-    operation: "test",
+    input: { label, action: "moveNodes" },
     resources: [{ handle, access: "write" }],
-    semanticDependencySequences: [],
+    semanticDependencyIntentIds: [],
     preview: `after:${label}`,
     ...rest,
   };
 }
 
-function admitExact(
+function admitPreviewed(
   journal: Journal,
   admission: SpatialSkeletonIntentAdmission<Types>,
-  reservation?: SpatialSkeletonIntentSequenceReservation,
+  reservation?: SpatialSkeletonIntentIdReservation,
 ) {
   const record = journal.admit(admission, reservation);
-  journal.setPreviewState(record.sequence, "exact");
-  return journal.get(record.sequence)!;
+  journal.setPreviewState(record.intentId, "exact");
+  return journal.get(record.intentId)!;
 }
 
-function dependsOn(journal: Journal, sequence: number, dependency: number) {
+function dependsOn(journal: Journal, intentId: number, dependency: number) {
   return journal.hasUnresolvedDependency(
-    sequence,
-    (record) => record.sequence === dependency,
+    intentId,
+    (record) => record.intentId === dependency,
   );
 }
 
-function settle(journal: Journal, sequence: number) {
-  journal.claimAuthorityPlan(sequence);
-  journal.markAuthorityCommitStarted(sequence);
-  journal.recordCommittedEditRequestAttempt(sequence, {
+function commitIntent(journal: Journal, intentId: number) {
+  journal.claimAuthorityPlan(intentId);
+  journal.markAuthorityCommitStarted(intentId);
+  journal.recordCommittedEditRequestAttempt(intentId, {
     editRequest: undefined,
     result: undefined,
   });
-  journal.markAuthorityCommitted(sequence);
-  journal.resolveCommitted(sequence, "committed");
+  journal.markAuthorityCommitted(intentId);
+  journal.resolveCommitted(intentId, "committed");
 }
 
-function reject(journal: Journal, sequence: number, rootError: unknown) {
-  journal.rejectActiveSuffix(sequence, {
+function reject(journal: Journal, intentId: number, rootError: unknown) {
+  journal.rejectActiveSuffix(intentId, {
     rootReason: "rejected",
     rootError,
     laterError: new Error("Canceled because an earlier edit was not saved."),
@@ -116,82 +119,82 @@ describe("pending edits", () => {
     const segmentB = spatialSkeletonLogicalSegment("B");
     const nodeA = spatialSkeletonLogicalNode("A:node");
 
-    const merge = admitExact(journal, makeAdmission("merge", segmentA));
-    const edit = admitExact(journal, {
+    const merge = admitPreviewed(journal, makeAdmission("merge", segmentA));
+    const edit = admitPreviewed(journal, {
       ...makeAdmission("edit", nodeA),
       resources: [
         { handle: segmentA, access: "read" },
         { handle: nodeA, access: "write" },
       ],
     });
-    const independent = admitExact(
+    const independent = admitPreviewed(
       journal,
       makeAdmission("independent", segmentB),
     );
-    const historyOrdered = admitExact(journal, {
+    const historyOrdered = admitPreviewed(journal, {
       ...makeAdmission("history", segmentB),
-      semanticDependencySequences: [edit.sequence],
+      semanticDependencyIntentIds: [edit.intentId],
     });
 
-    expect(dependsOn(journal, edit.sequence, merge.sequence)).toBe(true);
-    expect(journal.hasUnresolvedDependency(independent.sequence)).toBe(false);
+    expect(dependsOn(journal, edit.intentId, merge.intentId)).toBe(true);
+    expect(journal.hasUnresolvedDependency(independent.intentId)).toBe(false);
     expect(
-      dependsOn(journal, historyOrdered.sequence, independent.sequence),
+      dependsOn(journal, historyOrdered.intentId, independent.intentId),
     ).toBe(true);
-    expect(dependsOn(journal, historyOrdered.sequence, edit.sequence)).toBe(
+    expect(dependsOn(journal, historyOrdered.intentId, edit.intentId)).toBe(
       true,
     );
   });
 
   it("numbers edits in the order they were made, and a canceled number goes to the next edit", () => {
     const journal = makeJournal();
-    const reserved = journal.reserveSequence();
-    const first = admitExact(
+    const reserved = journal.reserveIntentId();
+    const first = admitPreviewed(
       journal,
       makeAdmission("first", spatialSkeletonLogicalSegment(1)),
       reserved,
     );
-    expect(first.sequence).toBe(1);
+    expect(first.intentId).toBe(1);
 
-    journal.cancelSequenceReservation(journal.reserveSequence());
-    const second = admitExact(
+    journal.cancelIntentIdReservation(journal.reserveIntentId());
+    const second = admitPreviewed(
       journal,
       makeAdmission("second", spatialSkeletonLogicalSegment(2)),
     );
-    expect(second.sequence).toBe(2);
+    expect(second.intentId).toBe(2);
   });
 
   it("a rejected edit cancels every later pending edit", () => {
     const journal = makeJournal();
     const segmentA = spatialSkeletonLogicalSegment("A");
     const segmentB = spatialSkeletonLogicalSegment("B");
-    const first = admitExact(journal, makeAdmission("first", segmentA));
-    const second = admitExact(journal, makeAdmission("second", segmentA));
-    const third = admitExact(journal, {
+    const first = admitPreviewed(journal, makeAdmission("first", segmentA));
+    const second = admitPreviewed(journal, makeAdmission("second", segmentA));
+    const third = admitPreviewed(journal, {
       ...makeAdmission(
         "third",
         spatialSkeletonLogicalNode("created-by-second"),
       ),
-      semanticDependencySequences: [second.sequence],
+      semanticDependencyIntentIds: [second.intentId],
     });
-    const independent = admitExact(
+    const independent = admitPreviewed(
       journal,
       makeAdmission("independent", segmentB),
     );
 
-    reject(journal, first.sequence, "CATMAID rejected merge");
-    expect(journal.get(first.sequence)).toMatchObject({
+    reject(journal, first.intentId, "CATMAID rejected merge");
+    expect(journal.get(first.intentId)).toMatchObject({
       terminal: true,
       state: { authority: "unchanged", unchangedReason: "rejected" },
       rejectionReason: "CATMAID rejected merge",
       canceledLaterIntentCount: 3,
     });
-    for (const sequence of [
-      second.sequence,
-      third.sequence,
-      independent.sequence,
+    for (const intentId of [
+      second.intentId,
+      third.intentId,
+      independent.intentId,
     ]) {
-      expect(journal.get(sequence)).toMatchObject({
+      expect(journal.get(intentId)).toMatchObject({
         terminal: true,
         state: { authority: "unchanged", unchangedReason: "not-started" },
       });
@@ -203,55 +206,58 @@ describe("pending edits", () => {
     const journal = makeJournal(2);
     const segmentA = spatialSkeletonLogicalSegment("A");
     const segmentB = spatialSkeletonLogicalSegment("B");
-    const first = admitExact(journal, makeAdmission("first", segmentA));
-    const second = admitExact(journal, makeAdmission("second", segmentB));
+    const first = admitPreviewed(journal, makeAdmission("first", segmentA));
+    const second = admitPreviewed(journal, makeAdmission("second", segmentB));
 
     expect(journal.canAdmit()).toBe(false);
-    expect(journal.canAdmit(second.sequence)).toBe(true);
-    admitExact(
+    expect(journal.canCancel(second.intentId)).toBe(true);
+    admitPreviewed(
       journal,
       makeAdmission("undo second", segmentB, {
         undoes: second,
-        coalescesSequence: second.sequence,
+        cancelsIntentId: second.intentId,
       }),
     );
     expect(journal.canAdmit()).toBe(false);
 
-    settle(journal, first.sequence);
+    commitIntent(journal, first.intentId);
     expect(journal.canAdmit()).toBe(true);
   });
 
   it("a finished edit no longer holds back later edits", () => {
     const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const first = admitExact(journal, makeAdmission("first", segment));
-    settle(journal, first.sequence);
-    const second = admitExact(journal, makeAdmission("second", segment));
-    settle(journal, second.sequence);
-    const active = admitExact(journal, makeAdmission("active", segment));
+    const first = admitPreviewed(journal, makeAdmission("first", segment));
+    commitIntent(journal, first.intentId);
+    const second = admitPreviewed(journal, makeAdmission("second", segment));
+    commitIntent(journal, second.intentId);
+    const active = admitPreviewed(journal, makeAdmission("active", segment));
 
-    expect(journal.hasUnresolvedDependency(active.sequence)).toBe(false);
+    expect(journal.hasUnresolvedDependency(active.intentId)).toBe(false);
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
-    expect(journal.get(second.sequence)).toBeUndefined();
+    expect(journal.get(second.intentId)).toBeUndefined();
   });
 
   it("keeps an edit and the Undo that cancels it until both finish", () => {
     const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const original = admitExact(journal, makeAdmission("original", segment));
-    const undo = admitExact(
+    const original = admitPreviewed(
+      journal,
+      makeAdmission("original", segment),
+    );
+    const undo = admitPreviewed(
       journal,
       makeAdmission("undo original", segment, {
         undoes: original,
-        coalescesSequence: original.sequence,
+        cancelsIntentId: original.intentId,
       }),
     );
-    settle(journal, original.sequence);
+    commitIntent(journal, original.intentId);
 
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(0);
-    expect(journal.get(original.sequence)).toBeDefined();
+    expect(journal.get(original.intentId)).toBeDefined();
 
-    settle(journal, undo.sequence);
+    commitIntent(journal, undo.intentId);
     expect(journal.compactTerminalRecords(new Set())).toHaveLength(2);
     expect([...journal.values()]).toEqual([]);
   });
@@ -259,41 +265,44 @@ describe("pending edits", () => {
   it("Undo of an unsent edit cancels both and later edits still wait for the edit before them", () => {
     const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const blocker = admitExact(journal, makeAdmission("blocker", segment));
-    const execute = admitExact(journal, makeAdmission("execute", segment));
-    const undo = admitExact(
+    const blocker = admitPreviewed(journal, makeAdmission("blocker", segment));
+    const execute = admitPreviewed(journal, makeAdmission("execute", segment));
+    const undo = admitPreviewed(
       journal,
       makeAdmission("undo execute", segment, {
         undoes: execute,
-        coalescesSequence: execute.sequence,
+        cancelsIntentId: execute.intentId,
       }),
     );
 
-    journal.resolveQueuedCancellationPair(execute.sequence, undo.sequence);
-    for (const sequence of [execute.sequence, undo.sequence]) {
-      expect(journal.get(sequence)).toMatchObject({
+    journal.resolveQueuedCancellationPair(execute.intentId, undo.intentId);
+    for (const intentId of [execute.intentId, undo.intentId]) {
+      expect(journal.get(intentId)).toMatchObject({
         terminal: true,
         state: { authority: "unchanged", unchangedReason: "no-op" },
       });
     }
-    const follower = admitExact(journal, makeAdmission("follower", segment));
-    expect(dependsOn(journal, follower.sequence, blocker.sequence)).toBe(true);
+    const follower = admitPreviewed(
+      journal,
+      makeAdmission("follower", segment),
+    );
+    expect(dependsOn(journal, follower.intentId, blocker.intentId)).toBe(true);
   });
 
   it("Undo does not cancel an unsent edit that a later edit depends on", () => {
     const journal = makeJournal();
     const segment = spatialSkeletonLogicalSegment("A");
-    const execute = admitExact(journal, makeAdmission("execute", segment));
-    admitExact(journal, {
+    const execute = admitPreviewed(journal, makeAdmission("execute", segment));
+    admitPreviewed(journal, {
       ...makeAdmission("observer", spatialSkeletonLogicalSegment("B")),
-      semanticDependencySequences: [execute.sequence],
+      semanticDependencyIntentIds: [execute.intentId],
     });
     expect(() =>
-      admitExact(
+      admitPreviewed(
         journal,
         makeAdmission("undo execute", segment, {
           undoes: execute,
-          coalescesSequence: execute.sequence,
+          cancelsIntentId: execute.intentId,
         }),
       ),
     ).toThrow(/active intent .* observed/);
@@ -301,15 +310,15 @@ describe("pending edits", () => {
 
   it("refuses an edit that depends on a rejected edit", () => {
     const journal = makeJournal();
-    const first = admitExact(
+    const first = admitPreviewed(
       journal,
       makeAdmission("first", spatialSkeletonLogicalSegment("A")),
     );
-    reject(journal, first.sequence, new Error("rejected"));
+    reject(journal, first.intentId, new Error("rejected"));
     expect(() =>
-      admitExact(journal, {
+      admitPreviewed(journal, {
         ...makeAdmission("after rejection", spatialSkeletonLogicalSegment("B")),
-        semanticDependencySequences: [first.sequence],
+        semanticDependencyIntentIds: [first.intentId],
       }),
     ).toThrow(/rejected intent/);
   });

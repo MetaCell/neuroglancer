@@ -75,7 +75,7 @@ export interface SpatialSkeletonLogicalIdMapBackup<NodeId, SegmentId> {
 }
 
 export interface SpatialSkeletonLogicalIdOverlayBackup<NodeId, SegmentId> {
-  readonly sequence: number;
+  readonly intentId: number;
   readonly generation: number;
   readonly nodes: readonly (readonly [string, NodeId])[];
   readonly segments: readonly (readonly [string, SegmentId])[];
@@ -93,7 +93,7 @@ export interface SpatialSkeletonLogicalIdMapUpdate<NodeId, SegmentId> {
 }
 
 export interface SpatialSkeletonLogicalIdOverlayToken {
-  readonly sequence: number;
+  readonly intentId: number;
   readonly generation: number;
 }
 
@@ -103,7 +103,7 @@ export type SpatialSkeletonLogicalIdResolution<PhysicalId> =
   | {
       readonly state: "provisional";
       readonly physicalId: PhysicalId;
-      readonly ownerSequence: number;
+      readonly ownerIntentId: number;
     };
 
 interface LogicalIdOverlay<NodeId, SegmentId> {
@@ -129,8 +129,8 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     return this.currentGeneration;
   }
 
-  getOverlayToken(sequence: number) {
-    return this.overlays.get(sequence)?.token;
+  getOverlayToken(intentId: number) {
+    return this.overlays.get(intentId)?.token;
   }
 
   resolveNode(handle: SpatialSkeletonLogicalNodeHandle) {
@@ -235,24 +235,24 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     return true;
   }
 
-  /** An overlay with a later sequence overrides an earlier one. */
+  /** An overlay with a later intentId overrides an earlier one. */
   stage(
-    sequence: number,
+    intentId: number,
     update: SpatialSkeletonLogicalIdMapUpdate<NodeId, SegmentId>,
   ): SpatialSkeletonLogicalIdOverlayToken {
-    if (!Number.isSafeInteger(sequence) || sequence <= 0) {
-      throw new Error("A logical id overlay requires a positive sequence.");
+    if (!Number.isSafeInteger(intentId) || intentId <= 0) {
+      throw new Error("A logical id overlay requires a positive intent id.");
     }
-    if (this.overlays.has(sequence)) {
+    if (this.overlays.has(intentId)) {
       throw new Error(
-        `Logical id overlay ${sequence} has already been staged.`,
+        `Logical id overlay ${intentId} has already been staged.`,
       );
     }
     const token = Object.freeze({
-      sequence,
+      intentId,
       generation: this.nextOverlayGeneration++,
     });
-    this.overlays.set(sequence, {
+    this.overlays.set(intentId, {
       token,
       nodeIds: new Map(
         (update.nodes ?? []).map(([handle, physicalId]) => [
@@ -295,14 +295,14 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     for (const [handle, physicalId] of segmentUpdates) {
       this.baselineSegmentIds.set(handle.logicalId, physicalId);
     }
-    this.overlays.delete(token.sequence);
+    this.overlays.delete(token.intentId);
     this.rebuildEffectiveIds();
     return true;
   }
 
   rollback(token: SpatialSkeletonLogicalIdOverlayToken) {
     if (this.getOwnedOverlay(token) === undefined) return false;
-    this.overlays.delete(token.sequence);
+    this.overlays.delete(token.intentId);
     this.rebuildEffectiveIds();
     return true;
   }
@@ -341,13 +341,13 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     return result;
   }
 
-  clone(throughSequence = Infinity) {
+  clone(throughIntentId = Infinity) {
     const result = new SpatialSkeletonLogicalIdMap<NodeId, SegmentId>();
     const backup = this.backup();
     result.restore({
       ...backup,
       overlays: backup.overlays.filter(
-        ({ sequence }) => sequence <= throughSequence,
+        ({ intentId }) => intentId <= throughIntentId,
       ),
     });
     return result;
@@ -358,7 +358,7 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
       baselineNodes: [...this.baselineNodeIds],
       baselineSegments: [...this.baselineSegmentIds],
       overlays: [...this.overlays.values()].map((overlay) => ({
-        sequence: overlay.token.sequence,
+        intentId: overlay.token.intentId,
         generation: overlay.token.generation,
         nodes: [...overlay.nodeIds],
         segments: [...overlay.segmentIds],
@@ -371,10 +371,10 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     const nextBaselineSegmentIds = new Map(backup.baselineSegments);
     const nextOverlays = new Map(
       backup.overlays.map((overlay) => [
-        overlay.sequence,
+        overlay.intentId,
         {
           token: Object.freeze({
-            sequence: overlay.sequence,
+            intentId: overlay.intentId,
             generation: overlay.generation,
           }),
           nodeIds: new Map(overlay.nodes),
@@ -410,11 +410,11 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     ) => ReadonlyMap<string, PhysicalId>,
   ): SpatialSkeletonLogicalIdResolution<PhysicalId> {
     let provisionalOwner: number | undefined;
-    for (const [sequence, overlay] of [...this.overlays].sort(
+    for (const [intentId, overlay] of [...this.overlays].sort(
       ([first], [second]) => second - first,
     )) {
       if (getOverlayValues(overlay).has(logicalId)) {
-        provisionalOwner = sequence;
+        provisionalOwner = intentId;
         break;
       }
     }
@@ -422,11 +422,11 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     const physicalId = values.get(logicalId)!;
     return provisionalOwner === undefined
       ? { state: "authoritative", physicalId }
-      : { state: "provisional", physicalId, ownerSequence: provisionalOwner };
+      : { state: "provisional", physicalId, ownerIntentId: provisionalOwner };
   }
 
   private getOwnedOverlay(token: SpatialSkeletonLogicalIdOverlayToken) {
-    const overlay = this.overlays.get(token.sequence);
+    const overlay = this.overlays.get(token.intentId);
     return overlay?.token.generation === token.generation ? overlay : undefined;
   }
 
@@ -475,8 +475,8 @@ export class SpatialSkeletonLogicalIdMap<NodeId, SegmentId> {
     other: Map<number, LogicalIdOverlay<NodeId, SegmentId>>,
   ) {
     if (this.overlays.size !== other.size) return false;
-    for (const [sequence, overlay] of this.overlays) {
-      const candidate = other.get(sequence);
+    for (const [intentId, overlay] of this.overlays) {
+      const candidate = other.get(intentId);
       if (
         candidate === undefined ||
         candidate.token.generation !== overlay.token.generation ||

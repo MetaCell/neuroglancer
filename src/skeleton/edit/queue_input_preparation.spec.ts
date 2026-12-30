@@ -93,9 +93,7 @@ function makeQueueInputLayer(
     ]),
   );
   const client = makeClient();
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => client,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands(client);
   const skeletonSource = {
     ...makeWholeSkeletonReads(getSkeleton),
     editPlannerProvider: commands.editPlannerProvider,

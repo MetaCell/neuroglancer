@@ -13,7 +13,7 @@ supplies only a planner and an edit request adapter (`api.ts`).
 - **Preview**: the local result of the queued edits, shown in place of the
   authoritative skeleton.
 - **Intent**: one queue entry. Its **kind** is execute, undo or redo. Its
-  **operation** is the command type, for example `addNode`.
+  command's **action** names the edit, for example `addNodes`.
 - **Plan**: the datasource's list of edit requests for one intent. The
   **planner** builds it. An **attempt** is one request of the plan.
 - **Recipe**: the plan, preview and inverse preview that the queue keeps for one

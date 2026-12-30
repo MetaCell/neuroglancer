@@ -28,9 +28,7 @@ import type {
 } from "#src/skeleton/edit_queue/api.js";
 
 function makeCommands() {
-  return new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => ({}) as CatmaidClient,
-  });
+  return new CatmaidSpatialSkeletonEditCommands({} as CatmaidClient);
 }
 
 function makeClient(baseUrl: string) {
@@ -98,9 +96,9 @@ describe("CATMAID queue input requirements", () => {
 describe("CATMAID edit request lanes", () => {
   it("two layers on the same CATMAID project share one request lane", () => {
     const getEditRequestScope = (baseUrl: string) =>
-      new CatmaidSpatialSkeletonEditCommands({
-        getClient: () => makeClient(baseUrl),
-      }).editPlannerProvider.createPlanner(
+      new CatmaidSpatialSkeletonEditCommands(
+        makeClient(baseUrl),
+      ).editPlannerProvider.createPlanner(
         {} as SpatialSkeletonEditPlannerSetupContext,
       ).editRequestAdapter.editRequestScope;
 

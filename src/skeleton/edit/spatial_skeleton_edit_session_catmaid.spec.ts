@@ -66,9 +66,7 @@ function makeCatmaidSession(
 ) {
   const session = new SpatialSkeletonEditSession(new CompleteSkeletonStore());
   const client = makeClient(++lastProjectId);
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => client,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands(client);
   const source = {
     readonly: false,
     editPlannerProvider: commands.editPlannerProvider,
@@ -220,7 +218,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
     ]);
 
     const reroot = session.executeEdit(
-      commands.rerootCommand.createCommand({
+      commands.rerootSkeletonsCommand.createCommand({
         nodeId: 6n,
         segmentId: 23n,
         parentNodeId: 5n,
@@ -622,7 +620,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
 
     expect(session.store.getNode(64n)?.position).toEqual([64, 1, 0]);
     expect(() => move(nodes[64])).toThrow(
-      "Optimistic edit queue has reached its 64-edit safety limit. Wait for the skeleton source to confirm some edits.",
+      "The edit queue has reached its 64-edit safety limit. Wait for the skeleton source to confirm some edits.",
     );
     expect(session.store.getNode(65n)?.position).toEqual([64, 0, 0]);
     session.dispose();
@@ -981,7 +979,7 @@ describe("skeleton edit session with the CATMAID planner", () => {
     await merge;
     const previewNode = session.store.getNode(102n)!;
     const dependent = session.executeEdit(
-      commands.rerootCommand.createCommand(previewNode),
+      commands.rerootSkeletonsCommand.createCommand(previewNode),
       queueInputOf(session, [previewNode.segmentId]),
     );
     await dependent;

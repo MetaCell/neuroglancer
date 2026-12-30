@@ -55,9 +55,7 @@ function makeEditableSkeletonSource() {
     ++lastProjectId,
     credentialsProvider,
   );
-  const commands = new CatmaidSpatialSkeletonEditCommands({
-    getClient: () => client,
-  });
+  const commands = new CatmaidSpatialSkeletonEditCommands(client);
   return {
     editPlannerProvider: commands.editPlannerProvider,
     addNodesCommand: commands.addNodesCommand,

@@ -92,13 +92,13 @@ describe("undo and redo history", () => {
 
   it("Undo goes back at most the history limit", () => {
     const history = new SpatialSkeletonUndoHistory({ capacity: 3 });
-    const tickets = Array.from({ length: 5 }, (_, index) =>
+    const steps = Array.from({ length: 5 }, (_, index) =>
       history.pushExecute(`Command ${index + 1}`),
     );
-    for (const ticket of tickets) history.confirm(ticket);
+    for (const step of steps) history.confirm(step);
 
     expect(history.getRetainedEntryIds()).toEqual(
-      tickets.slice(-3).map(({ entryId }) => entryId),
+      steps.slice(-3).map(({ entryId }) => entryId),
     );
     expect([
       history.pushUndo(),

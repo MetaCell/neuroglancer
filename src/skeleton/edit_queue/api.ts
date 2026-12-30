@@ -28,6 +28,7 @@ import type {
   CompleteSkeletonSetEntry,
 } from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
 import type {
+  SpatialSkeletonAction,
   SpatialSkeletonAddNodesCommandFactory,
   SpatialSkeletonDeleteNodesCommandFactory,
   SpatialSkeletonEditCommand,
@@ -85,7 +86,10 @@ export {
 
 /** Datasource-defined types that the queue passes between planner and adapter. */
 export interface SpatialSkeletonEditTypes {
-  readonly input: { readonly label: string };
+  readonly input: {
+    readonly label: string;
+    readonly action: SpatialSkeletonAction;
+  };
   readonly plan: unknown;
   readonly preview: unknown;
   readonly inversePreview: unknown;
@@ -243,7 +247,6 @@ export interface SpatialSkeletonAuthorityLabels {
 
 /** Known before complete inputs are loaded. */
 export interface SpatialSkeletonIntentDescription {
-  readonly operation: string;
   readonly authorityLabels?: SpatialSkeletonAuthorityLabels;
   readonly pendingEdit?: SpatialSkeletonPendingEditDescriptor;
 }
@@ -269,7 +272,7 @@ export interface SpatialSkeletonPreviewHistoryRecipe<
 > {
   readonly plan: T["plan"];
   readonly preview: T["preview"];
-  /** Absent only for a coalesced execute and undo before the preview is reduced. */
+  /** Absent only for an execute canceled by its Undo before the preview is reduced. */
   readonly inversePreview?: T["inversePreview"];
 }
 
@@ -405,7 +408,7 @@ export interface EditableSkeletonSource extends SkeletonFragmentSource {
   readonly splitSkeletonsCommand: SpatialSkeletonSplitSkeletonsCommandFactory;
   readonly mergeSkeletonsCommand: SpatialSkeletonMergeSkeletonsCommandFactory;
   readonly insertNodesCommand?: SpatialSkeletonInsertNodesCommandFactory;
-  readonly rerootCommand?: SpatialSkeletonRerootCommandFactory;
+  readonly rerootSkeletonsCommand?: SpatialSkeletonRerootCommandFactory;
   readonly editNodeDescriptionCommand?: SpatialSkeletonEditNodeDescriptionCommandFactory;
   readonly editNodeTrueEndCommand?: SpatialSkeletonEditNodeTrueEndCommandFactory;
   readonly editNodeRadiusCommand?: SpatialSkeletonEditNodeRadiusCommandFactory;

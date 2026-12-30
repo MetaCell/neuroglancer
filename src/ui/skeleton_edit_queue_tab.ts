@@ -74,7 +74,7 @@ function getAuthorityFailureMessage(entry: SpatialSkeletonEditQueueEntry) {
 }
 
 function getEntryKey(entry: SpatialSkeletonEditQueueEntry) {
-  return `${entry.queueInstanceId ?? 0}:${entry.operationId}`;
+  return `${entry.queueInstanceId ?? 0}:${entry.intentId}`;
 }
 
 /** Warns about stalled saves and reports each rejected edit once. */
@@ -100,7 +100,7 @@ export class SpatialSkeletonAuthorityNotificationController extends RefCounted {
     for (const entry of entries) {
       const warning = entry.authorityLabels?.stalledWarning;
       if (
-        entry.operationId === undefined ||
+        entry.intentId === undefined ||
         entry.status !== "saving" ||
         warning === undefined ||
         !Number.isFinite(warning.delayMs) ||
@@ -136,7 +136,7 @@ export class SpatialSkeletonAuthorityNotificationController extends RefCounted {
     // The queue rows, unlike the bounded Recent activity, keep every rejected root.
     for (const entry of entries) {
       if (
-        entry.operationId === undefined ||
+        entry.intentId === undefined ||
         entry.status !== "not-saved" ||
         entry.canceledLaterIntentCount === undefined
       ) {
