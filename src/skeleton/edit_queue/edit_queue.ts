@@ -1250,30 +1250,40 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       );
       this.options.onListenerError?.(applyError);
     }
-    for (const suffixIntentId of suffixIds) {
-      this.removePendingEdit(suffixIntentId);
-      this.options.preview.discardPrepared(suffixIntentId);
-    }
-    this.journal.rejectActiveSuffix(intentId, {
-      rootReason: reason,
-      rootError: error,
-      laterError,
-    });
-    if (this.getReloadRequired() === undefined) {
-      try {
-        this.options.history.rollbackFrom(
-          this.requireJournalEntry(intentId).historyStep,
-        );
-      } catch (historyError) {
-        this.markLocalPreviewResetFailure(
-          intentId,
-          historyError,
-          "rejecting-suffix",
-        );
-        this.options.onListenerError?.(historyError);
+    try {
+      for (const suffixIntentId of suffixIds) {
+        this.removePendingEdit(suffixIntentId);
+        this.options.preview.discardPrepared(suffixIntentId);
       }
+      this.journal.rejectActiveSuffix(intentId, {
+        rootReason: reason,
+        rootError: error,
+        laterError,
+      });
+      if (this.getReloadRequired() === undefined) {
+        try {
+          this.options.history.rollbackFrom(
+            this.requireJournalEntry(intentId).historyStep,
+          );
+        } catch (historyError) {
+          this.markLocalPreviewResetFailure(
+            intentId,
+            historyError,
+            "rejecting-suffix",
+          );
+          this.options.onListenerError?.(historyError);
+        }
+      }
+      this.syncRetainedHistoryPreviews();
+    } catch (cleanupError) {
+      // Settle the intents and release the lock even when cleanup fails.
+      this.markLocalPreviewResetFailure(
+        intentId,
+        cleanupError,
+        "rejecting-suffix",
+      );
+      this.options.onListenerError?.(cleanupError);
     }
-    this.syncRetainedHistoryPreviews();
     for (const suffixIntentId of suffixIds) {
       const suffixRuntime = this.runtimes.get(suffixIntentId);
       if (suffixRuntime === undefined) continue;

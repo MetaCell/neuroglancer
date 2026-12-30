@@ -866,6 +866,38 @@ describe("SpatialSkeletonEditQueue", () => {
     expect(commits).toHaveLength(1);
   });
 
+  it("a rejected edit and the later edits it cancels still finish when the Undo history cannot be updated", async () => {
+    const { engine, commits, preview, getReloadRequired } = makeHarness();
+    const failed = engine.submitExecute(
+      { action: "moveNodes", label: "failed", segment: 1 },
+      queueInput,
+    );
+    const later = engine.submitExecute(
+      { action: "moveNodes", label: "later", segment: 2 },
+      queueInput,
+    );
+    await Promise.all([failed, later]);
+    await flush();
+    const updateRetainedHistory = preview.setRetainedHistoryPreviews;
+    preview.setRetainedHistoryPreviews = () => {
+      preview.setRetainedHistoryPreviews = updateRetainedHistory;
+      throw new Error("history update failed");
+    };
+    commits[0]!.reject(makeRejection());
+
+    await expect(failed.outcome).resolves.toMatchObject({
+      status: "unchanged",
+      reason: "rejected",
+    });
+    await expect(later.outcome).resolves.toMatchObject({
+      status: "unchanged",
+      reason: "not-started",
+    });
+    expect(getReloadRequired()).toMatchObject({
+      reason: "local-preview-reset-failed",
+    });
+  });
+
   it("asks for a reload when a rejected edit cannot be removed from the screen", async () => {
     const { engine, commits, getReloadRequired } = makeHarness({
       failRollback: true,
