@@ -89,15 +89,17 @@ export function remapCompleteSkeletonSet(
   segmentIds: ReadonlyMap<bigint, bigint>,
 ) {
   if (nodeIds.size === 0 && segmentIds.size === 0) return workspace;
-  return new CompleteSkeletonSet(
-    workspace.segments.map(({ segment, skeleton }) => ({
-      segment,
-      skeleton: remapCompleteSkeleton(skeleton, {
-        nodeIds,
-        segmentIds,
-      }),
-    })),
-  );
+  let changed = false;
+  const segments = workspace.segments.map((entry) => {
+    const skeleton = remapCompleteSkeleton(entry.skeleton, {
+      nodeIds,
+      segmentIds,
+    });
+    if (skeleton === entry.skeleton) return entry;
+    changed = true;
+    return { segment: entry.segment, skeleton };
+  });
+  return changed ? new CompleteSkeletonSet(segments) : workspace;
 }
 
 export interface SpatialSkeletonEditNodeAttributes {
