@@ -387,6 +387,7 @@ export class SpatialSkeletonEditPreview<
     number,
     {
       readonly preview: SpatialSkeletonPreviewIntentDelta;
+      readonly inspectionSeed: SpatialSkeletonPreviewInspectionSeed | undefined;
       readonly reduced: ReducedPreviewState;
       /** Store generations of the segments that `reduced` shows, when it was prepared. */
       readonly segmentGenerations: ReadonlyMap<bigint, number>;
@@ -616,8 +617,15 @@ export class SpatialSkeletonEditPreview<
         `Preview intent ${intentId} has already been prepared or staged.`,
       );
     }
-    const normalized = normalizePreview(preview);
-    const reduced = this.reduceWithPreview(intentId, normalized);
+    // Only preparation and staging read the seed, so the stored preview leaves it out.
+    const { inspectionSeed, ...storedPreview } = normalizePreview(preview);
+    const normalized: SpatialSkeletonPreviewIntentDelta =
+      Object.freeze(storedPreview);
+    const reduced = this.reduceWithPreview(
+      intentId,
+      normalized,
+      inspectionSeed,
+    );
     const segmentGenerations = new Map<bigint, number>();
     for (const physical of [
       reduced.candidateBaselinePhysical,
@@ -633,6 +641,7 @@ export class SpatialSkeletonEditPreview<
     }
     this.preparedPreviews.set(intentId, {
       preview: normalized,
+      inspectionSeed,
       reduced,
       segmentGenerations,
     });
@@ -645,8 +654,9 @@ export class SpatialSkeletonEditPreview<
   private reduceWithPreview(
     intentId: number,
     preview: SpatialSkeletonPreviewIntentDelta,
+    inspectionSeed: SpatialSkeletonPreviewInspectionSeed | undefined,
   ) {
-    const seeded = this.prepareInspectionSeed(preview.inspectionSeed);
+    const seeded = this.prepareInspectionSeed(inspectionSeed);
     const active = new Map<number, IntentPreviewInput>(this.activeIntents);
     active.set(intentId, { intentId, preview });
     return this.reduceState({
@@ -683,13 +693,13 @@ export class SpatialSkeletonEditPreview<
         `Preview intent ${intentId} was staged before it was prepared.`,
       );
     }
-    const { preview } = pending;
+    const { preview, inspectionSeed } = pending;
     let reduced = pending.reduced;
     if (
       reduced.generation !== this.generationValue ||
       reduced.expectedMappingGeneration !== this.idMapValue.generation
     ) {
-      reduced = this.reduceWithPreview(intentId, preview);
+      reduced = this.reduceWithPreview(intentId, preview, inspectionSeed);
     } else {
       for (const [segmentId, generation] of pending.segmentGenerations) {
         if (this.target.getSegmentGeneration(segmentId) !== generation) {
@@ -700,7 +710,7 @@ export class SpatialSkeletonEditPreview<
       }
     }
     const state = this.stageReduced(reduced, {
-      acceptedGenerations: preview.inspectionSeed?.expectedCacheGenerations,
+      acceptedGenerations: inspectionSeed?.expectedCacheGenerations,
       removedPendingEditIntentId: intentId,
     });
     const rollbackSegmentVisibilityState =

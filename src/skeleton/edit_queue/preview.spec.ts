@@ -365,6 +365,26 @@ describe("SpatialSkeletonEditPreview", () => {
     });
   });
 
+  it("the preview kept for Undo does not hold the skeletons the edit was prepared from, and the edit still shows", () => {
+    const session = makeSession();
+    const { preview, prepared } = makeTwoSkeletonMerge(session);
+    const reported: unknown[] = [];
+    preview.subscribeIntentPreviews((intentPreviews) => {
+      reported.push(...intentPreviews.map(({ preview }) => preview));
+    });
+
+    preview.stagePreview(1);
+
+    expect(reported).not.toHaveLength(0);
+    for (const kept of [prepared.preview, ...reported]) {
+      expect(kept).not.toHaveProperty("inspectionSeed");
+    }
+    expect(session.store.getNode(201n)).toMatchObject({
+      segmentId: 11n,
+      parentNodeId: 102n,
+    });
+  });
+
   it("a second edit on a skeleton not yet saved shows both nodes", () => {
     const session = makeSession();
     const preview = new SpatialSkeletonEditPreview(previewTargetOf(session));
