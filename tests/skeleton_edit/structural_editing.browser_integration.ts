@@ -67,7 +67,7 @@ test("split previews the complete branch before CATMAID confirms it and keeps th
   await held.received;
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual([
       [101n, null],
@@ -92,7 +92,7 @@ test("split previews the complete branch before CATMAID confirms it and keeps th
   expect(await readSelectedNodeId(page)).toBe(101n);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
   expect(savedParents(catmaidServer)).toEqual([
@@ -130,7 +130,7 @@ test("Undo of a split rejoins the skeleton, and Redo splits it again under a new
   ]);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
 
@@ -149,7 +149,7 @@ test("Undo of a split rejoins the skeleton, and Redo splits it again under a new
   ).not.toBe(firstSplitId);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
   expect(catmaidServer.mutations.map((r) => r.path)).toEqual([
@@ -195,13 +195,7 @@ test("a cold merge appears in Queue immediately and can be undone before its tar
   });
   const ui = new SkeletonEditPage(page);
   try {
-    await ui.open(
-      catmaidServer.sourceUrl,
-      [10n, 20n],
-      false,
-      [2000, 2000, 1000],
-      [10n],
-    );
+    await ui.open(catmaidServer.sourceUrl, { inspectIds: [10n] });
     await mergeIntoBrowseTarget(ui);
     const pending = await readQueue(page);
     expect(pending.entries).toMatchObject([
@@ -227,7 +221,7 @@ test("a cold merge appears in Queue immediately and can be undone before its tar
     ]);
     await expect
       .poll(async () =>
-        parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+        parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
       )
       .toEqual([
         [101n, null],
@@ -294,7 +288,7 @@ test("a rejected merge removes its preview from the Seg list", async ({
   await ui.open(catmaidServer.sourceUrl);
   const initialSegments = await readSegVisibilityState(page);
   const initialGraph = topology(
-    await readGraph(page, nodeIds, "Skeletons", true),
+    await readGraph(page, nodeIds, { completeComponents: true }),
   );
 
   const { received, release } = await holdRejectedMutation(
@@ -319,9 +313,9 @@ test("a rejected merge removes its preview from the Seg list", async ({
   }
 
   await expect.poll(async () => (await readQueue(page)).pending).toBe(false);
-  expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    initialGraph,
-  );
+  expect(
+    topology(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(initialGraph);
   const queue = await readQueue(page);
   expect(queue).toMatchObject({ canUndo: false, canRedo: false });
   expect(queue.recent[0]).toMatchObject({
@@ -345,13 +339,7 @@ test("a rejected Merge keeps a hidden browse target hidden", async ({
 }) => {
   const nodeIds = [101n, 102n, 103n, 201n, 202n, 203n];
   const ui = new SkeletonEditPage(page);
-  await ui.open(
-    catmaidServer.sourceUrl,
-    [10n, 20n],
-    false,
-    [2000, 2000, 1000],
-    [10n],
-  );
+  await ui.open(catmaidServer.sourceUrl, { inspectIds: [10n] });
   await ui.toggleSegmentVisibility(20n);
   const before = await readSegVisibilityState(page);
   expect(before).toEqual({ visible: ["10"], selected: ["10", "20"] });
@@ -381,9 +369,9 @@ test("a rejected Merge keeps a hidden browse target hidden", async ({
     status: "not-saved",
     unchangedReason: "rejected",
   });
-  expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    saved,
-  );
+  expect(
+    topology(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(saved);
   expect(await readSegVisibilityState(page)).toEqual(before);
 
   await ui.toggleSegmentVisibility(20n);
@@ -401,7 +389,7 @@ test("a rejected Merge clears its previews after queued Undo and Redo", async ({
   await ui.open(catmaidServer.sourceUrl);
   const before = await readSegVisibilityState(page);
   const beforeGraph = topology(
-    await readGraph(page, nodeIds, "Skeletons", true),
+    await readGraph(page, nodeIds, { completeComponents: true }),
   );
   const { received, release } = await holdRejectedMutation(
     page,
@@ -450,9 +438,9 @@ test("a rejected Merge clears its previews after queued Undo and Redo", async ({
       expect.objectContaining({ kind: "redo", status: "not-saved" }),
     ]),
   );
-  expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    beforeGraph,
-  );
+  expect(
+    topology(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(beforeGraph);
 
   expect(after).toEqual(before);
 });
@@ -493,9 +481,9 @@ test("a rejected Merge Undo restores the saved Seg entries", async ({
 
   await expect.poll(async () => (await readQueue(page)).pending).toBe(false);
   expect(await readSegVisibilityState(page)).toEqual(before);
-  expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    saved,
-  );
+  expect(
+    topology(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(saved);
   expect(savedTopology(catmaidServer)).toEqual(saved);
   const queue = await readQueue(page);
   expect(queue).toMatchObject({ canUndo: true, canRedo: false });
@@ -571,9 +559,9 @@ test("a rejected Merge Redo restores the saved Seg entries", async ({
 
   await expect.poll(async () => (await readQueue(page)).pending).toBe(false);
   expect(await readSegVisibilityState(page)).toEqual(before);
-  expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    saved,
-  );
+  expect(
+    topology(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(saved);
   expect(savedTopology(catmaidServer)).toEqual(saved);
   const queue = await readQueue(page);
   expect(queue).toMatchObject({ canUndo: false, canRedo: true });
@@ -646,7 +634,7 @@ test("merge through a non-root node restores the original root after repeated Un
   ];
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(mergedParents);
   expect(
@@ -666,7 +654,7 @@ test("merge through a non-root node restores the original root after repeated Un
   await heldSplit.received;
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(initialParents);
   expect(
@@ -687,7 +675,7 @@ test("merge through a non-root node restores the original root after repeated Un
   await ui.waitSaved();
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
   expect(savedParents(catmaidServer)).toEqual(initialParents);
@@ -700,7 +688,7 @@ test("merge through a non-root node restores the original root after repeated Un
   expect(savedParents(catmaidServer)).toEqual(mergedParents);
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(mergedParents);
   await ui.undo();
@@ -708,7 +696,7 @@ test("merge through a non-root node restores the original root after repeated Un
   expect(savedParents(catmaidServer)).toEqual(initialParents);
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(initialParents);
   expect(
@@ -742,12 +730,12 @@ test("merge through a non-root node restores the original root after repeated Un
   await ui.inspect(splitOffId);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(persisted);
-  expect(parentMap(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    initialParents,
-  );
+  expect(
+    parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(initialParents);
 });
 
 test("Undo during a saving Split shows the restored skeleton at once and saves the inverse after the Split", async ({
@@ -769,9 +757,9 @@ test("Undo during a saving Split shows the restored skeleton at once and saves t
   await ui.split(102n);
   await held.received;
   await ui.undo();
-  expect(parentMap(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-    initialParents,
-  );
+  expect(
+    parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
+  ).toEqual(initialParents);
   expect(catmaidServer.mutations.map((r) => r.path)).toEqual([
     "skeleton/split",
   ]);
@@ -787,7 +775,7 @@ test("Undo during a saving Split shows the restored skeleton at once and saves t
   ]);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
 });
@@ -859,7 +847,9 @@ test("Undo and Redo during root creation preserve the preview and save in order"
   ).toEqual(["treenode/create", "treenode/delete", "treenode/create"]);
   const ids = [...nodeIds, 1002n];
   await expect
-    .poll(async () => topology(await readGraph(page, ids, "Skeletons", true)))
+    .poll(async () =>
+      topology(await readGraph(page, ids, { completeComponents: true })),
+    )
     .toEqual(savedTopology(catmaidServer));
   expect(await readGraph(page, [previewNodeId, 1001n])).toEqual([]);
   expect((await readQueue(page)).recent.map(({ status }) => status)).toEqual([
@@ -901,12 +891,9 @@ test("Undo and Redo of a new root are saved and survive reload", async ({
   ]);
   expect(
     topology(
-      await readGraph(
-        page,
-        [101n, 102n, 103n, 201n, 202n, 203n, 1002n],
-        "Skeletons",
-        true,
-      ),
+      await readGraph(page, [101n, 102n, 103n, 201n, 202n, 203n, 1002n], {
+        completeComponents: true,
+      }),
     ),
   ).toEqual(savedTopology(catmaidServer));
 });
@@ -1007,7 +994,9 @@ for (const {
     await expect
       .poll(async () => (await readGraph(page, [savedNodeId]))[0]?.skeletonId)
       .toBe(previewId);
-    const merged = await readGraph(page, [savedNodeId], "Skeletons", true);
+    const merged = await readGraph(page, [savedNodeId], {
+      completeComponents: true,
+    });
     expect(merged.map(({ id }) => id)).toEqual(mergedNodeIds);
     expect(merged.every(({ skeletonId }) => skeletonId === previewId)).toBe(
       true,
@@ -1035,7 +1024,7 @@ for (const {
     await ui.waitSaved();
     await expect
       .poll(async () =>
-        topology(await readGraph(page, nodeIds, "Skeletons", true)),
+        topology(await readGraph(page, nodeIds, { completeComponents: true })),
       )
       .toEqual(savedTopology(catmaidServer));
     await expect(previewChip).toHaveCount(0);
@@ -1044,9 +1033,9 @@ for (const {
         catmaidServer.snapshot().map(({ skeletonId }) => BigInt(skeletonId)),
       ),
     ]);
-    expect(topology(await readGraph(page, nodeIds, "Skeletons", true))).toEqual(
-      savedTopology(catmaidServer),
-    );
+    expect(
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
+    ).toEqual(savedTopology(catmaidServer));
   });
 }
 
@@ -1074,7 +1063,7 @@ test("when CATMAID swaps the direction of a Merge, a queued Undo of that Merge s
   ]);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
   expect(
@@ -1105,14 +1094,14 @@ test("reroot reverses the full path and preserves values through Undo and Redo",
   ];
   const ui = new SkeletonEditPage(page);
   await ui.open(catmaidServer.sourceUrl);
-  const initial = await readGraph(page, nodeIds, "Skeletons", true);
+  const initial = await readGraph(page, nodeIds, { completeComponents: true });
   const initialSaved = catmaidServer.snapshot();
   await ui.reroot(103n);
   await ui.waitSaved();
   expect(savedParents(catmaidServer)).toEqual(rerootParents);
   await expect
     .poll(async () =>
-      parentMap(await readGraph(page, nodeIds, "Skeletons", true)),
+      parentMap(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual([
       [101n, 102n],
@@ -1126,7 +1115,7 @@ test("reroot reverses the full path and preserves values through Undo and Redo",
   await ui.waitSaved();
   expect(savedParents(catmaidServer)).toEqual(initialParents);
   await expect
-    .poll(() => readGraph(page, nodeIds, "Skeletons", true))
+    .poll(() => readGraph(page, nodeIds, { completeComponents: true }))
     .toEqual(initial);
   expect(catmaidServer.snapshot()).toEqual(initialSaved);
   await ui.redo();
@@ -1134,7 +1123,7 @@ test("reroot reverses the full path and preserves values through Undo and Redo",
   expect(savedParents(catmaidServer)).toEqual(rerootParents);
   await expect
     .poll(async () =>
-      topology(await readGraph(page, nodeIds, "Skeletons", true)),
+      topology(await readGraph(page, nodeIds, { completeComponents: true })),
     )
     .toEqual(savedTopology(catmaidServer));
   expect(catmaidServer.mutations.map((r) => r.body.treenode_id)).toEqual([

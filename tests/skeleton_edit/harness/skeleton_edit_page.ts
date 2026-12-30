@@ -27,7 +27,7 @@ import type { Viewer } from "#src/viewer.js";
 const SEGMENT_INPUT =
   "enter→toggle-listed, shift+enter→hide-listed, control+enter→hide-all, escape→cancel";
 
-interface GraphNode {
+export interface GraphNode {
   id: number;
   parentId: number | null;
   skeletonId: number;
@@ -48,8 +48,10 @@ export type ViewerNode = Omit<GraphNode, "id" | "parentId" | "skeletonId"> & {
 export async function readGraph(
   page: Page,
   ids: bigint[],
-  layerName = "Skeletons",
-  completeComponents = false,
+  {
+    layerName = "Skeletons",
+    completeComponents = false,
+  }: { layerName?: string; completeComponents?: boolean } = {},
 ): Promise<ViewerNode[]> {
   return page.evaluate(
     ({ ids, layerName, completeComponents }) => {
@@ -163,10 +165,17 @@ export class SkeletonEditPage {
 
   async open(
     sourceUrl: string,
-    segmentIds = [10n, 20n],
-    secondLayer = false,
-    position = [2000, 2000, 1000],
-    inspectIds = segmentIds,
+    {
+      segmentIds = [10n, 20n],
+      secondLayer = false,
+      position = [2000, 2000, 1000],
+      inspectIds = segmentIds,
+    }: {
+      segmentIds?: bigint[];
+      secondLayer?: boolean;
+      position?: number[];
+      inspectIds?: bigint[];
+    } = {},
   ) {
     const layer = (name: string, segments: bigint[], key: string) => ({
       type: "segmentation",
@@ -273,7 +282,9 @@ export class SkeletonEditPage {
   }
 
   async selectNode(id: bigint) {
-    const [node] = await readGraph(this.page, [id], this.layerName);
+    const [node] = await readGraph(this.page, [id], {
+      layerName: this.layerName,
+    });
     if (!node)
       throw new Error(
         `Node ${id} is not in the inspected ${this.layerName} layer`,
@@ -327,11 +338,9 @@ export class SkeletonEditPage {
   async merge(sourceId: bigint, targetId: bigint) {
     // Selecting the source centres the camera, so the target's pixel follows from its inspected position.
     await this.selectNode(sourceId);
-    const nodes = await readGraph(
-      this.page,
-      [sourceId, targetId],
-      this.layerName,
-    );
+    const nodes = await readGraph(this.page, [sourceId, targetId], {
+      layerName: this.layerName,
+    });
     const source = nodes.find((node) => node.id === sourceId)!;
     const target = nodes.find((node) => node.id === targetId)!;
     const center = await this.panelCenter();

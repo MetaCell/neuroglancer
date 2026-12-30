@@ -16,7 +16,8 @@
 
 /**
  * @file Extends the Playwright test with a worker fixture that serves the
- * viewer and a fixture that starts a fresh mock CATMAID server for each test.
+ * viewer, a fixture that starts a fresh mock CATMAID server for each test, and
+ * a worker fixture that starts a disposable CATMAID server in Docker.
  */
 
 import { spawn } from "node:child_process";
@@ -24,12 +25,14 @@ import path from "node:path";
 import readline from "node:readline";
 import { stripVTControlCharacters } from "node:util";
 import { expect, test as base } from "@playwright/test";
+import type { CatmaidDocker } from "./catmaid_docker.js";
+import { isDockerAvailable, startCatmaidDocker } from "./catmaid_docker.js";
 import type { CatmaidMockServer } from "./catmaid_mock_server.js";
 import { startCatmaidMockServer } from "./catmaid_mock_server.js";
 
 export const test = base.extend<
   { catmaidServer: CatmaidMockServer },
-  { appServer: string }
+  { appServer: string; catmaidDocker: CatmaidDocker | undefined }
 >({
   appServer: [
     // Playwright requires destructured fixture arguments even without dependencies.
@@ -142,4 +145,28 @@ export const test = base.extend<
       }
     }
   },
+  // Listing the suites never starts Docker.
+  catmaidDocker: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      if (!(await isDockerAvailable())) {
+        await use(undefined);
+        return;
+      }
+      const server = await startCatmaidDocker();
+      try {
+        await use(server);
+      } finally {
+        try {
+          expect(
+            await server.remainingProjects(),
+            "Every test project must be removed",
+          ).toEqual([]);
+        } finally {
+          await server.close();
+        }
+      }
+    },
+    { scope: "worker", timeout: 660_000 },
+  ],
 });
