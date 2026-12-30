@@ -564,10 +564,10 @@ export class SpatialSkeletonEditPreview<
     );
   }
 
-  setRetainedHistoryPreviews(
+  private getRetainedHistorySegmentKeys(
     previews: readonly SpatialSkeletonPreviewIntentDelta[],
   ) {
-    const nextKeys = new Set(
+    const keys = new Set(
       previews.flatMap(({ delta }) =>
         getPreviewSegmentHandles(delta).map(({ logicalId }) => logicalId),
       ),
@@ -575,9 +575,28 @@ export class SpatialSkeletonEditPreview<
     // History replay may evict a segment that an unresolved active intent still needs.
     for (const { preview } of this.activeIntents.values()) {
       for (const { logicalId } of getPreviewSegmentHandles(preview.delta)) {
-        nextKeys.add(logicalId);
+        keys.add(logicalId);
       }
     }
+    return keys;
+  }
+
+  countRetainedHistoryNodes(
+    previews: readonly SpatialSkeletonPreviewIntentDelta[],
+  ) {
+    const keys = this.getRetainedHistorySegmentKeys(previews);
+    let nodeCount = 0;
+    for (const { segment, skeleton } of this.retainedHistoryWorkspaceValue
+      .segments) {
+      if (keys.has(segment.logicalId)) nodeCount += skeleton.nodeCount;
+    }
+    return nodeCount;
+  }
+
+  setRetainedHistoryPreviews(
+    previews: readonly SpatialSkeletonPreviewIntentDelta[],
+  ) {
+    const nextKeys = this.getRetainedHistorySegmentKeys(previews);
     if (
       nextKeys.size === this.retainedHistorySegmentKeys.size &&
       [...nextKeys].every((key) => this.retainedHistorySegmentKeys.has(key))

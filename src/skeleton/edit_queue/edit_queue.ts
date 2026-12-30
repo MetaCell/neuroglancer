@@ -66,6 +66,7 @@ import type {
   SpatialSkeletonUnchangedReason,
 } from "#src/skeleton/edit_queue/types.js";
 import {
+  DEFAULT_SPATIAL_SKELETON_HISTORY_NODE_LIMIT,
   SPATIAL_SKELETON_EDIT_ACTIVITY_CAPACITY,
   committedSpatialSkeletonEditOutcome,
   freezeSpatialSkeletonReloadRequiredDetails,
@@ -94,6 +95,7 @@ interface SpatialSkeletonEditQueueOptions<T extends SpatialSkeletonEditTypes> {
   /** The first reason recorded wins. */
   readonly reloadRequired: SpatialSkeletonReloadRequiredHook;
   readonly onListenerError?: (error: unknown) => void;
+  readonly historyNodeLimit?: number;
 }
 
 interface QueueIntentRuntime<TResult> {
@@ -572,37 +574,86 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     });
   }
 
-  private syncRetainedHistoryPreviews(
-    retainedEntryIds: ReadonlySet<number> = new Set(
-      this.options.history.getRetainedEntryIds(),
-    ),
-  ) {
-    const previews: T["preview"][] = [];
+  /** Oldest entry first. */
+  private getRetainedHistoryPreviews(retainedEntryIds: ReadonlySet<number>) {
+    const previews: { entryId: number; preview: T["preview"] }[] = [];
     for (const entry of this.journal.values()) {
       if (
         entry.kind === "execute" &&
         entry.preview !== undefined &&
         retainedEntryIds.has(entry.historyStep.entryId)
       ) {
-        previews.push(entry.preview);
+        previews.push({
+          entryId: entry.historyStep.entryId,
+          preview: entry.preview,
+        });
       }
     }
+    return previews.sort((a, b) => a.entryId - b.entryId);
+  }
+
+  /**
+   * The number of droppable entries to drop: the fewest that bring the kept
+   * nodes under the limit, or else the fewest that keep the least. The newest
+   * entry always stays.
+   */
+  private countHistoryEntriesOverNodeLimit(
+    previews: readonly { entryId: number; preview: T["preview"] }[],
+  ) {
+    const limit =
+      this.options.historyNodeLimit ??
+      DEFAULT_SPATIAL_SKELETON_HISTORY_NODE_LIMIT;
+    const { preview } = this.options;
+    const keptPreviews = (droppedEntryIds: ReadonlySet<number>) =>
+      previews
+        .filter(({ entryId }) => !droppedEntryIds.has(entryId))
+        .map((entry) => entry.preview);
+    let leastNodeCount = preview.countRetainedHistoryNodes(
+      keptPreviews(new Set()),
+    );
+    if (leastNodeCount <= limit) return 0;
+    const droppableEntryIds = this.options.history.getDroppableEntryIds();
+    const maxDropCount = Math.min(
+      droppableEntryIds.length,
+      previews.length - 1,
+    );
+    let dropCount = 0;
+    for (let count = 1; count <= maxDropCount; ++count) {
+      const nodeCount = preview.countRetainedHistoryNodes(
+        keptPreviews(new Set(droppableEntryIds.slice(0, count))),
+      );
+      if (nodeCount <= limit) return count;
+      if (nodeCount < leastNodeCount) {
+        leastNodeCount = nodeCount;
+        dropCount = count;
+      }
+    }
+    return dropCount;
+  }
+
+  private syncRetainedHistoryPreviews() {
+    const { history } = this.options;
+    let retainedEntryIds = new Set(history.getRetainedEntryIds());
+    let retained = this.getRetainedHistoryPreviews(retainedEntryIds);
+    const dropCount = this.countHistoryEntriesOverNodeLimit(retained);
+    if (dropCount !== 0 && history.dropOldestEntries(dropCount) !== 0) {
+      retainedEntryIds = new Set(history.getRetainedEntryIds());
+      retained = this.getRetainedHistoryPreviews(retainedEntryIds);
+    }
+    const previews = retained.map(({ preview }) => preview);
     const previous = this.retainedHistoryPreviews;
     if (
-      previews.length === previous.length &&
-      previews.every((preview, index) => preview === previous[index])
+      previews.length !== previous.length ||
+      previews.some((preview, index) => preview !== previous[index])
     ) {
-      return;
+      this.options.preview.setRetainedHistoryPreviews(previews);
+      this.retainedHistoryPreviews = previews;
     }
-    this.options.preview.setRetainedHistoryPreviews(previews);
-    this.retainedHistoryPreviews = previews;
+    return retainedEntryIds;
   }
 
   private compactTerminalState() {
-    const retainedEntryIds = new Set(
-      this.options.history.getRetainedEntryIds(),
-    );
-    this.syncRetainedHistoryPreviews(retainedEntryIds);
+    const retainedEntryIds = this.syncRetainedHistoryPreviews();
     const compacted = this.journal.compactTerminalRecords(retainedEntryIds);
     for (const intentId of this.runtimes.keys()) {
       // Dispose still rolls back the preview of an edit that requires a reload.

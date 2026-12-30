@@ -196,6 +196,9 @@ export type SpatialSkeletonEditQueueEntry = {
 
 export const DEFAULT_SPATIAL_SKELETON_EDIT_QUEUE_CAPACITY = 64;
 
+/** Above this many nodes in the skeletons kept for Undo, the oldest entries are dropped. */
+export const DEFAULT_SPATIAL_SKELETON_HISTORY_NODE_LIMIT = 1_000_000;
+
 export const SPATIAL_SKELETON_EDIT_ACTIVITY_CAPACITY = 64;
 
 export type SpatialSkeletonEditActivityStatus =

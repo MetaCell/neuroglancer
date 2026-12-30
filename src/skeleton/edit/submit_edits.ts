@@ -331,6 +331,9 @@ export function executeSpatialSkeletonMerge(
   );
 }
 
+export const SPATIAL_SKELETON_UNDO_HISTORY_FULL_MESSAGE =
+  "Older edits cannot be undone: the Undo history is full.";
+
 export async function runSpatialSkeletonHistoryCommand(
   layer: SpatialSkeletonLayerContext,
   kind: "undo" | "redo",
@@ -339,7 +342,14 @@ export async function runSpatialSkeletonHistoryCommand(
   const available =
     kind === "undo" ? session.canUndoEdit() : session.canRedoEdit();
   if (!available) {
-    StatusMessage.showTemporaryMessage(`Nothing to ${kind}.`);
+    const { commandHistory } = session;
+    StatusMessage.showTemporaryMessage(
+      kind === "undo" &&
+        !commandHistory.canUndo.value &&
+        commandHistory.olderEditsDropped.value
+        ? SPATIAL_SKELETON_UNDO_HISTORY_FULL_MESSAGE
+        : `Nothing to ${kind}.`,
+    );
     return;
   }
   try {
