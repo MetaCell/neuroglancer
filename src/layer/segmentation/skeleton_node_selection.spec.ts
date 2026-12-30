@@ -19,12 +19,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyInvalidCoordinateSpace } from "#src/coordinate_transform.js";
 import type {
   LayerSelectedValues,
+  MouseSelectionState,
   UserLayer,
   UserLayerSelectionState,
 } from "#src/layer/index.js";
 import { TrackableDataSelectionState } from "#src/layer/index.js";
+import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import {
   getSegmentIdFromLayerSelectionValue,
+  SkeletonHoverState,
   SkeletonNodeSelection,
 } from "#src/layer/segmentation/skeleton_node_selection.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
@@ -40,6 +43,43 @@ import { StatusMessage } from "#src/status.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { NullarySignal } from "#src/util/signal.js";
 
+interface HoverMouseState {
+  active: boolean;
+  pickedRenderLayer: unknown;
+  pickedSpatialSkeleton?: { nodeId?: bigint; segmentId?: bigint };
+}
+
+function makeHoverHarness() {
+  const renderLayer = {};
+  const otherRenderLayer = {};
+  const listeners: Array<() => void> = [];
+  let mouseState: HoverMouseState = {
+    active: false,
+    pickedRenderLayer: null,
+  };
+  const layerSelectedValues = {
+    changed: {
+      add: (listener: () => void) => {
+        listeners.push(listener);
+        return () => true as boolean;
+      },
+    },
+    get mouseState() {
+      return mouseState;
+    },
+  };
+  const hoverState = new SkeletonHoverState();
+  hoverState.bindTo(
+    layerSelectedValues as LayerSelectedValues,
+    { renderLayers: [renderLayer] } as unknown as SegmentationUserLayer,
+  );
+  const moveMouse = (nextMouseState: HoverMouseState) => {
+    mouseState = nextMouseState;
+    for (const listener of listeners) listener();
+  };
+  return { hoverState, renderLayer, otherRenderLayer, moveMouse };
+}
+
 describe("segment selection", () => {
   it("looks up the skeleton of the clicked segment, not its merged representative", () => {
     expect(
@@ -47,6 +87,51 @@ describe("segment selection", () => {
         value: new Uint64MapEntry(7n, 3n),
       }),
     ).toBe(7n);
+  });
+
+  it("reports a hovered node only once both its node id and segment id are known", () => {
+    const { hoverState, renderLayer, moveMouse } = makeHoverHarness();
+
+    moveMouse({
+      active: true,
+      pickedRenderLayer: renderLayer,
+      pickedSpatialSkeleton: { nodeId: 31n },
+    });
+    expect(hoverState.value).toBeUndefined();
+
+    moveMouse({
+      active: true,
+      pickedRenderLayer: renderLayer,
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 7n },
+    });
+    expect(hoverState.value).toEqual({ nodeId: 31n, segmentId: 7n });
+    hoverState.dispose();
+  });
+
+  it("ignores a node of another layer's skeleton", () => {
+    const { hoverState, otherRenderLayer, moveMouse } = makeHoverHarness();
+
+    moveMouse({
+      active: true,
+      pickedRenderLayer: otherRenderLayer,
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 7n },
+    });
+
+    expect(hoverState.value).toBeUndefined();
+    hoverState.dispose();
+  });
+
+  it("ignores a node under a mouse that is not over a panel", () => {
+    const { hoverState, renderLayer, moveMouse } = makeHoverHarness();
+
+    moveMouse({
+      active: false,
+      pickedRenderLayer: renderLayer,
+      pickedSpatialSkeleton: { nodeId: 31n, segmentId: 7n },
+    });
+
+    expect(hoverState.value).toBeUndefined();
+    hoverState.dispose();
   });
 });
 
@@ -241,5 +326,17 @@ describe("SkeletonNodeSelection", () => {
     selection.restoreSelectionState(restoredState, { nodeId: "not-a-node" });
 
     expect(restoredState.nodeId).toBeUndefined();
+  });
+
+  it("picking a node in another layer leaves this layer's selection alone", () => {
+    const { selection } = makeSelectionHarness();
+    const state = { nodeId: undefined, value: undefined };
+
+    selection.captureSelectionState(state, {
+      pickedRenderLayer: {},
+      pickedSpatialSkeleton: { nodeId: 5n, segmentId: 1n },
+    } as unknown as MouseSelectionState);
+
+    expect(state).toEqual({ nodeId: undefined, value: undefined });
   });
 });

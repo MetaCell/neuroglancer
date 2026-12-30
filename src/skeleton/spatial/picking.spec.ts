@@ -16,7 +16,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { resolveSpatiallyIndexedSkeletonSegmentPick } from "#src/skeleton/spatial/picking.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import {
+  resolveSpatiallyIndexedSkeletonNodePick,
+  resolveSpatiallyIndexedSkeletonSegmentPick,
+} from "#src/skeleton/spatial/picking.js";
 
 function makePickGeometry(
   nodes: readonly {
@@ -34,6 +38,43 @@ function makePickGeometry(
     nodePositions: Float32Array.from(nodes.flatMap((node) => node.position)),
   };
 }
+
+describe("resolveSpatiallyIndexedSkeletonNodePick", () => {
+  it("a click selects the skeleton and node under the mouse, with IDs above 2^32 intact", () => {
+    const nodeId = 2n ** 40n + 1n;
+    const segmentId = 2n ** 33n + 5n;
+    const geometry = makePickGeometry([
+      { nodeId: 1n, segmentId: 3n, position: [0, 0, 0] },
+      { nodeId, segmentId, position: [4, 5, 6] },
+    ]);
+
+    expect(
+      resolveSpatiallyIndexedSkeletonNodePick(
+        geometry,
+        1,
+        new CompleteSkeletonStore(),
+      ),
+    ).toEqual({ nodeId, segmentId, position: Float32Array.of(4, 5, 6) });
+  });
+
+  it("a click on a stale cell reports the node's current skeleton and position", () => {
+    const state = new CompleteSkeletonStore();
+    state.replaceSegmentNodes([
+      [9n, [{ nodeId: 1n, segmentId: 9n, position: [7, 8, 9] }]],
+    ]);
+    const staleCell = makePickGeometry([
+      { nodeId: 1n, segmentId: 3n, position: [0, 0, 0] },
+    ]);
+
+    expect(
+      resolveSpatiallyIndexedSkeletonNodePick(staleCell, 0, state),
+    ).toEqual({
+      nodeId: 1n,
+      segmentId: 9n,
+      position: Float32Array.of(7, 8, 9),
+    });
+  });
+});
 
 describe("resolveSpatiallyIndexedSkeletonSegmentPick", () => {
   it("a click on an edge selects the skeleton of the end that has one", () => {

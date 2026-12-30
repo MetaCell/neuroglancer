@@ -228,6 +228,16 @@
   background: #242d3c;
 }
 
+.neuroglancer-skeleton-tree-entry[data-viewer-hovered="true"]
+  .neuroglancer-skeleton-tree-row:not([data-node-type="root"]) {
+  background: #18253a;
+}
+
+.neuroglancer-skeleton-tree-entry[data-viewer-hovered="true"]
+  .neuroglancer-skeleton-tree-row[data-node-type="root"] {
+  background: #364257;
+}
+
 .neuroglancer-skeleton-tree-row[data-node-type="root"] {
   background: #2e2e2e;
 }
@@ -235,6 +245,16 @@
 .neuroglancer-skeleton-tree-entry[data-selected="true"]
   .neuroglancer-skeleton-tree-row[data-node-type="root"] {
   background: #394558;
+}
+
+.neuroglancer-skeleton-tree-entry[data-selected="true"][data-viewer-hovered="true"]
+  .neuroglancer-skeleton-tree-row {
+  background: #294067;
+}
+
+.neuroglancer-skeleton-tree-entry[data-selected="true"][data-viewer-hovered="true"]
+  .neuroglancer-skeleton-tree-row[data-node-type="root"] {
+  background: #3f5471;
 }
 
 .neuroglancer-skeleton-segment-row {
