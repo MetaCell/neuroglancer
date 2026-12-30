@@ -564,10 +564,10 @@ export class SpatialSkeletonEditPreview<
     );
   }
 
-  setRetainedHistoryPreviews(
+  private getRetainedHistorySegmentKeys(
     previews: readonly SpatialSkeletonPreviewIntentDelta[],
   ) {
-    const nextKeys = new Set(
+    const keys = new Set(
       previews.flatMap(({ delta }) =>
         getPreviewSegmentHandles(delta).map(({ logicalId }) => logicalId),
       ),
@@ -575,9 +575,28 @@ export class SpatialSkeletonEditPreview<
     // History replay may evict a segment that an unresolved active intent still needs.
     for (const { preview } of this.activeIntents.values()) {
       for (const { logicalId } of getPreviewSegmentHandles(preview.delta)) {
-        nextKeys.add(logicalId);
+        keys.add(logicalId);
       }
     }
+    return keys;
+  }
+
+  countRetainedHistoryNodes(
+    previews: readonly SpatialSkeletonPreviewIntentDelta[],
+  ) {
+    const keys = this.getRetainedHistorySegmentKeys(previews);
+    let nodeCount = 0;
+    for (const { segment, skeleton } of this.retainedHistoryWorkspaceValue
+      .segments) {
+      if (keys.has(segment.logicalId)) nodeCount += skeleton.nodeCount;
+    }
+    return nodeCount;
+  }
+
+  setRetainedHistoryPreviews(
+    previews: readonly SpatialSkeletonPreviewIntentDelta[],
+  ) {
+    const nextKeys = this.getRetainedHistorySegmentKeys(previews);
     if (
       nextKeys.size === this.retainedHistorySegmentKeys.size &&
       [...nextKeys].every((key) => this.retainedHistorySegmentKeys.has(key))
@@ -1245,7 +1264,7 @@ export class SpatialSkeletonEditPreview<
     );
 
     const provisionalNodeIds = new Set<bigint>();
-    for (const overlay of idMap.backup().overlays) {
+    for (const overlay of idMap.getOverlays()) {
       for (const [, nodeId] of overlay.nodes) {
         if (nodeId === 0n) {
           throw new SpatialSkeletonEditValidationError(
@@ -1392,7 +1411,7 @@ export class SpatialSkeletonEditPreview<
         .filter(({ preview }) => hasBindings(preview.provisionalBindings))
         .map(({ intentId }) => intentId),
     );
-    for (const overlay of idMap.backup().overlays) {
+    for (const overlay of idMap.getOverlays()) {
       if (desired.has(overlay.intentId)) continue;
       idMap.rollback({
         intentId: overlay.intentId,
@@ -1400,7 +1419,7 @@ export class SpatialSkeletonEditPreview<
       });
     }
     const existingSnapshots = new Map(
-      idMap.backup().overlays.map((overlay) => [overlay.intentId, overlay]),
+      idMap.getOverlays().map((overlay) => [overlay.intentId, overlay]),
     );
     for (const { intentId, preview } of [...active.values()].sort(
       (first, second) => first.intentId - second.intentId,
@@ -1545,29 +1564,8 @@ export class SpatialSkeletonEditPreview<
     idMap: SpatialSkeletonLogicalIdMap<bigint, bigint>,
     resource: SpatialSkeletonLogicalResourceHandle,
   ) {
-    const snapshot = idMap.backup();
     // A later Undo may already overlay a provisional replacement.
-    const retiredSegmentId =
-      resource.kind === "segment"
-        ? snapshot.baselineSegments.find(
-            ([logicalId]) => logicalId === resource.logicalId,
-          )?.[1]
-        : undefined;
-    idMap.restore({
-      ...snapshot,
-      baselineNodes:
-        resource.kind === "node"
-          ? snapshot.baselineNodes.filter(
-              ([logicalId]) => logicalId !== resource.logicalId,
-            )
-          : snapshot.baselineNodes,
-      baselineSegments:
-        resource.kind === "segment"
-          ? snapshot.baselineSegments.filter(
-              ([logicalId]) => logicalId !== resource.logicalId,
-            )
-          : snapshot.baselineSegments,
-    });
-    return retiredSegmentId;
+    const retired = idMap.unbindAuthoritative(resource);
+    return resource.kind === "segment" ? retired : undefined;
   }
 }

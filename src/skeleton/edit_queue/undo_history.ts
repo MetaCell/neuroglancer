@@ -59,6 +59,7 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
   readonly canRedo = new WatchableValue(false);
   readonly undoLabel = new WatchableValue<string | undefined>(undefined);
   readonly redoLabel = new WatchableValue<string | undefined>(undefined);
+  readonly olderEditsDropped = new WatchableValue(false);
 
   private confirmedUndo: SpatialSkeletonUndoHistoryEntry[] = [];
   private confirmedRedo: SpatialSkeletonUndoHistoryEntry[] = [];
@@ -102,6 +103,9 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
         .slice(0, this.capacity)
         .map(({ entryId }) => entryId),
     );
+    if (stacks.undo.length + stacks.redo.length > retained.size) {
+      this.olderEditsDropped.value = true;
+    }
     stacks.undo.splice(
       0,
       stacks.undo.length,
@@ -287,6 +291,31 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
     ]);
   }
 
+  /** Confirmed Undo entries from the bottom of the stack, up to the first one a staged step uses. */
+  getDroppableEntryIds(): readonly number[] {
+    const stagedEntryIds = new Set(
+      this.pendingSteps.map(({ entryId }) => entryId),
+    );
+    const droppable: number[] = [];
+    for (const { entryId } of this.confirmedUndo) {
+      if (stagedEntryIds.has(entryId)) break;
+      droppable.push(entryId);
+    }
+    return droppable;
+  }
+
+  dropOldestEntries(count: number) {
+    const dropped = new Set(this.getDroppableEntryIds().slice(0, count));
+    if (dropped.size === 0) return 0;
+    const keep = ({ entryId }: SpatialSkeletonUndoHistoryEntry) =>
+      !dropped.has(entryId);
+    this.confirmedUndo = this.confirmedUndo.filter(keep);
+    this.previewedUndo = this.previewedUndo.filter(({ entry }) => keep(entry));
+    this.olderEditsDropped.value = true;
+    this.updateState();
+    return dropped.size;
+  }
+
   reset() {
     const changed =
       this.confirmedUndo.length !== 0 ||
@@ -300,6 +329,7 @@ export class SpatialSkeletonUndoHistory extends RefCounted {
     this.previewedRedo = [];
     this.pendingSteps.length = 0;
     this.confirmedStepIds.clear();
+    this.olderEditsDropped.value = false;
     this.updateState();
     return changed;
   }
@@ -332,5 +362,7 @@ export function createSpatialSkeletonHistoryHook(
         : history.getPreviewedRedoEntry()
       )?.entryId,
     getRetainedEntryIds: () => history.getRetainedEntryIds(),
+    getDroppableEntryIds: () => history.getDroppableEntryIds(),
+    dropOldestEntries: (count) => history.dropOldestEntries(count),
   };
 }

@@ -40,7 +40,10 @@ import {
 } from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import { runSpatialSkeletonHistoryCommand } from "#src/skeleton/edit/submit_edits.js";
+import {
+  runSpatialSkeletonHistoryCommand,
+  SPATIAL_SKELETON_UNDO_HISTORY_FULL_MESSAGE,
+} from "#src/skeleton/edit/submit_edits.js";
 import { DEFAULT_SPATIAL_SKELETON_EDIT_ACTIONS } from "#src/skeleton/edit_queue/edit_commands.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
 import {
@@ -1090,7 +1093,10 @@ export class SkeletonTab extends Tab {
       undoButton.title =
         disabledReason ??
         (!canUndo
-          ? "Nothing to undo."
+          ? !commandHistory.canUndo.value &&
+            commandHistory.olderEditsDropped.value
+            ? SPATIAL_SKELETON_UNDO_HISTORY_FULL_MESSAGE
+            : "Nothing to undo."
           : undoLabel === undefined
             ? "Undo latest edit."
             : `Undo ${undoLabel}`);
@@ -1117,6 +1123,7 @@ export class SkeletonTab extends Tab {
       editSession.commandHistory.canRedo.changed,
       editSession.commandHistory.undoLabel.changed,
       editSession.commandHistory.redoLabel.changed,
+      editSession.commandHistory.olderEditsDropped.changed,
       editSession.editQueueVersion.changed,
       layer.skeletonSourceConnection.actionsDisabledReasonChanged,
     ]) {

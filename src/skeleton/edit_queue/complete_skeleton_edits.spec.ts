@@ -26,6 +26,7 @@ import type { SpatialSkeletonEditForwardDelta } from "#src/skeleton/edit_queue/c
 import {
   applySpatialSkeletonEditDelta,
   CompleteSkeletonSet,
+  remapCompleteSkeletonSet,
 } from "#src/skeleton/edit_queue/complete_skeleton_edits.js";
 import type {
   SpatialSkeletonLogicalNodeHandle,
@@ -379,6 +380,32 @@ describe("complete skeleton edits", () => {
 
     expect(result.edit.getSegment(segmentB)!.skeleton).toBe(skeletonB);
     expect(skeletonB.materializationCount).toBe(0);
+  });
+
+  it("saving new IDs rebuilds only the skeletons that hold them", () => {
+    const state = makeFixture();
+    const skeletonA = state.baseline.getSegment(state.segmentA)!.skeleton;
+    const skeletonB = state.baseline.getSegment(state.segmentB)!.skeleton;
+
+    const nodeSaved = remapCompleteSkeletonSet(
+      state.baseline,
+      new Map([[1n, 901n]]),
+      new Map(),
+    );
+    expect(
+      nodeSaved.getSegment(state.segmentA)!.skeleton.getNode(2n),
+    ).toMatchObject({ parentNodeId: 901n });
+    expect(nodeSaved.getSegment(state.segmentB)!.skeleton).toBe(skeletonB);
+
+    const segmentSaved = remapCompleteSkeletonSet(
+      state.baseline,
+      new Map(),
+      new Map([[20n, 120n]]),
+    );
+    expect(
+      segmentSaved.getSegment(state.segmentB)!.skeleton.getNode(10n),
+    ).toMatchObject({ segmentId: 120n });
+    expect(segmentSaved.getSegment(state.segmentA)!.skeleton).toBe(skeletonA);
   });
 
   it("Undo and Redo of an added node use the ID the server assigned", () => {

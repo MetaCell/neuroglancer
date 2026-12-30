@@ -595,6 +595,21 @@ describe("SpatialSkeletonEditPreview", () => {
     ]);
   });
 
+  it("counts the nodes of each skeleton that Undo history keeps, and only while an edit to it is kept or shown", () => {
+    const { segment, nodes, preview } = makeFixture();
+    const prepared = preview.preparePreview(
+      1,
+      makeMovePreview(segment, nodes.first, [20, 20, 20]),
+    );
+    expect(
+      preview.countRetainedHistoryNodes([prepared.preview, prepared.preview]),
+    ).toBe(3);
+    expect(preview.countRetainedHistoryNodes([])).toBe(0);
+
+    preview.stagePreview(1);
+    expect(preview.countRetainedHistoryNodes([])).toBe(3);
+  });
+
   it("an edit dropped from Undo history still rolls back if CATMAID rejects it", () => {
     const { session, segment, nodes, preview } = makeFixture();
     const prepared = preview.preparePreview(

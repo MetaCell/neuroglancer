@@ -115,6 +115,8 @@ function makeHarness(
     editRequestScope?: object;
     onListenerError?: (error: unknown) => void;
     reloadRequired?: SpatialSkeletonReloadRequiredHook;
+    historyNodeLimit?: number;
+    countRetainedHistoryNodes?: (previews: readonly string[]) => number;
   } = {},
 ) {
   const events: string[] = [];
@@ -201,6 +203,7 @@ function makeHarness(
       return intentPreview;
     },
     setRetainedHistoryPreviews: () => undefined,
+    countRetainedHistoryNodes: options.countRetainedHistoryNodes ?? (() => 0),
     ownsAuthoritativeReadSegment: () => false,
     getProtectedSegmentIds: () => [],
   };
@@ -240,6 +243,7 @@ function makeHarness(
     preview,
     history: createSpatialSkeletonHistoryHook(commandHistory),
     onListenerError: options.onListenerError,
+    historyNodeLimit: options.historyNodeLimit,
     attempts: new SpatialSkeletonRequestScheduler({
       adapter,
       coordinator:
@@ -316,6 +320,15 @@ async function saveEdit(
   await flush();
   harness.commits.at(-1)!.resolve({ value: `${label} saved` });
   await execution.outcome;
+}
+
+async function saveUndo(harness: ReturnType<typeof makeHarness>) {
+  const undo = harness.engine.submitUndo();
+  await undo;
+  await flush();
+  harness.commits.at(-1)!.resolve({ value: "undone" });
+  await undo.outcome;
+  await flush();
 }
 
 describe("SpatialSkeletonEditQueue", () => {
@@ -608,6 +621,88 @@ describe("SpatialSkeletonEditQueue", () => {
       expect(commandHistory.undoLabel.value).toBe("fresh");
     },
   );
+
+  it("after edits on several large skeletons, Undo keeps the newest edits within the node limit and says older edits were dropped", async () => {
+    const nodeCountBySkeleton: Record<string, number> = { A: 600, B: 600 };
+    const harness = makeHarness({
+      historyNodeLimit: 1000,
+      countRetainedHistoryNodes: (previews) =>
+        Object.entries(nodeCountBySkeleton)
+          .filter(([skeleton]) =>
+            previews.some((preview) =>
+              preview.startsWith(`preview:${skeleton}`),
+            ),
+          )
+          .reduce((total, [, nodeCount]) => total + nodeCount, 0),
+    });
+    await saveEdit(harness, "A move");
+    await saveEdit(harness, "B move");
+    await flush();
+
+    expect(harness.commandHistory.undoLabel.value).toBe("B move");
+    await saveUndo(harness);
+    expect(harness.commandHistory.canUndo.value).toBe(false);
+    expect(harness.commandHistory.olderEditsDropped.value).toBe(true);
+  });
+
+  it("the node limit never drops the next Redo", async () => {
+    const nodeCountBySkeleton: Record<string, number> = {
+      A: 400,
+      B: 400,
+      C: 400,
+    };
+    const harness = makeHarness({
+      historyNodeLimit: 1000,
+      countRetainedHistoryNodes: (previews) =>
+        Object.entries(nodeCountBySkeleton)
+          .filter(([skeleton]) =>
+            previews.some((preview) =>
+              preview.startsWith(`preview:${skeleton}`),
+            ),
+          )
+          .reduce((total, [, nodeCount]) => total + nodeCount, 0),
+    });
+    const { engine, commits, commandHistory } = harness;
+    await saveEdit(harness, "A move");
+    await saveEdit(harness, "B move");
+    await saveUndo(harness);
+    const undoA = engine.submitUndo();
+    await undoA;
+    await flush();
+    const executeC = engine.submitExecute(
+      { action: "moveNodes", label: "C move", segment: 1 },
+      queueInput,
+    );
+    await executeC;
+    await flush();
+    commits.at(-1)!.resolve({ value: "undone" });
+    await undoA.outcome;
+    await flush();
+    commits.at(-1)!.reject(makeRejection());
+    await executeC.outcome.catch(() => {});
+    await flush();
+
+    expect(commandHistory.redoLabel.value).toBe("A move");
+  });
+
+  it("many edits on one large skeleton keep their whole Undo history", async () => {
+    const harness = makeHarness({
+      historyNodeLimit: 500,
+      countRetainedHistoryNodes: (previews) =>
+        previews.length === 0 ? 0 : 600,
+    });
+    for (const label of ["A move 1", "A move 2", "A move 3"]) {
+      await saveEdit(harness, label);
+    }
+    await flush();
+
+    for (const label of ["A move 3", "A move 2", "A move 1"]) {
+      expect(harness.commandHistory.undoLabel.value).toBe(label);
+      await saveUndo(harness);
+    }
+    expect(harness.commandHistory.canUndo.value).toBe(false);
+    expect(harness.commandHistory.olderEditsDropped.value).toBe(false);
+  });
 
   it("requires a reload when Undo history cannot be restored after a rejection", async () => {
     const harness = makeHarness();

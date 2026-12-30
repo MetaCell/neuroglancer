@@ -147,7 +147,7 @@ class MaterializedNodeView implements NodeView {
 class PatchNodeView implements NodeView {
   readonly nodeCount: number;
   readonly patchedNodeById = new Map<bigint, SkeletonNode | undefined>();
-  private readonly insertedNodeIds: readonly bigint[];
+  readonly insertedNodeIds: readonly bigint[];
 
   constructor(
     readonly source: NodeView,
@@ -212,19 +212,47 @@ class PatchNodeView implements NodeView {
       : this.source.getNode(nodeId);
   }
 
+  /**
+   * Folds every patch layer down to the first view that is not a patch, so a
+   * chain of `depth` layers costs one pass over its nodes, not `depth` passes.
+   */
   forEachNode(callback: (node: SkeletonNode) => void) {
-    this.source.forEachNode((sourceNode) => {
-      if (!this.patchedNodeById.has(sourceNode.nodeId)) {
-        callback(sourceNode);
+    const layers: PatchNodeView[] = [];
+    let base: NodeView = this;
+    while (base instanceof PatchNodeView) {
+      layers.push(base);
+      base = base.source;
+    }
+    const baseNodeOverrides = new Map<bigint, SkeletonNode | undefined>();
+    // Keeps the order in which nodes absent from `base` were inserted.
+    const insertedNodes = new Map<bigint, SkeletonNode>();
+    for (let index = layers.length - 1; index >= 0; --index) {
+      const { patchedNodeById, insertedNodeIds } = layers[index];
+      const insertedHere = new Set(insertedNodeIds);
+      for (const [nodeId, node] of patchedNodeById) {
+        if (insertedHere.has(nodeId)) continue;
+        if (!insertedNodes.has(nodeId)) {
+          baseNodeOverrides.set(nodeId, node);
+        } else if (node === undefined) {
+          insertedNodes.delete(nodeId);
+        } else {
+          insertedNodes.set(nodeId, node);
+        }
+      }
+      for (const nodeId of insertedNodeIds) {
+        const node = patchedNodeById.get(nodeId);
+        if (node !== undefined) insertedNodes.set(nodeId, node);
+      }
+    }
+    base.forEachNode((baseNode) => {
+      if (!baseNodeOverrides.has(baseNode.nodeId)) {
+        callback(baseNode);
         return;
       }
-      const patchedNode = this.patchedNodeById.get(sourceNode.nodeId);
+      const patchedNode = baseNodeOverrides.get(baseNode.nodeId);
       if (patchedNode !== undefined) callback(patchedNode);
     });
-    for (const nodeId of this.insertedNodeIds) {
-      const node = this.patchedNodeById.get(nodeId);
-      if (node !== undefined) callback(node);
-    }
+    for (const node of insertedNodes.values()) callback(node);
   }
 }
 
@@ -276,17 +304,52 @@ class RemapNodeView implements NodeView {
     this.nodeIdRemappings = new Map(remappings.nodeIds);
     this.segmentIdRemappings = new Map(remappings.segmentIds);
     this.nodeCount = source.nodeCount;
-    source.forEachNode((node) => {
-      const remappedNodeId = this.remapNodeId(node.nodeId);
+    for (const [sourceNodeId, remappedNodeId] of this.nodeIdRemappings) {
+      if (
+        sourceNodeId === remappedNodeId ||
+        source.getNode(sourceNodeId) === undefined
+      ) {
+        continue;
+      }
       const previousSourceNodeId =
-        this.sourceNodeIdByRemappedNodeId.get(remappedNodeId);
+        this.sourceNodeIdByRemappedNodeId.get(remappedNodeId) ??
+        (source.getNode(remappedNodeId) !== undefined &&
+        this.remapNodeId(remappedNodeId) === remappedNodeId
+          ? remappedNodeId
+          : undefined);
       if (previousSourceNodeId !== undefined) {
         throw new Error(
-          `Cannot remap complete skeleton nodes ${previousSourceNodeId} and ${node.nodeId} to duplicate node ${remappedNodeId}.`,
+          `Cannot remap complete skeleton nodes ${sourceNodeId} and ${previousSourceNodeId} to duplicate node ${remappedNodeId}.`,
         );
       }
-      this.sourceNodeIdByRemappedNodeId.set(remappedNodeId, node.nodeId);
-    });
+      this.sourceNodeIdByRemappedNodeId.set(remappedNodeId, sourceNodeId);
+    }
+  }
+
+  /** Whether any node of `source` gets a new node id or segment id. */
+  static changes(
+    source: NodeView,
+    getSegmentIds: () => ReadonlySet<bigint>,
+    remappings: CompleteSkeletonRemapping,
+  ) {
+    for (const [sourceNodeId, remappedNodeId] of remappings.nodeIds ?? []) {
+      if (
+        sourceNodeId !== remappedNodeId &&
+        source.getNode(sourceNodeId) !== undefined
+      ) {
+        return true;
+      }
+    }
+    for (const [sourceSegmentId, remappedSegmentId] of remappings.segmentIds ??
+      []) {
+      if (
+        sourceSegmentId !== remappedSegmentId &&
+        getSegmentIds().has(sourceSegmentId)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private remapNodeId(nodeId: bigint) {
@@ -322,7 +385,9 @@ class RemapNodeView implements NodeView {
   }
 
   getNode(nodeId: bigint) {
-    const sourceNodeId = this.sourceNodeIdByRemappedNodeId.get(nodeId);
+    const sourceNodeId =
+      this.sourceNodeIdByRemappedNodeId.get(nodeId) ??
+      (this.remapNodeId(nodeId) === nodeId ? nodeId : undefined);
     if (sourceNodeId === undefined) return undefined;
     const node = this.source.getNode(sourceNodeId);
     return node === undefined ? undefined : this.resolveNode(node);
@@ -393,6 +458,7 @@ export class CompleteSkeleton {
   private materializedNodes: readonly SkeletonNode[] | undefined;
   private materializationBuildCountValue = 0;
   private nodeViewDepth: number;
+  private segmentIdsValue: ReadonlySet<bigint> | undefined;
 
   private constructor(
     private nodeView: NodeView,
@@ -505,10 +571,20 @@ export class CompleteSkeleton {
     );
   }
 
+  /** Returns `source` itself when no id of it changes. */
   static remap(
     source: CompleteSkeleton,
     remappings: CompleteSkeletonRemapping,
   ) {
+    if (
+      !RemapNodeView.changes(
+        source.nodeView,
+        () => source.getSegmentIds(),
+        remappings,
+      )
+    ) {
+      return source;
+    }
     source.prepareForDerivation();
     return new CompleteSkeleton(
       new RemapNodeView(source.nodeView, remappings),
@@ -518,6 +594,15 @@ export class CompleteSkeleton {
 
   get nodeCount() {
     return this.nodeView.nodeCount;
+  }
+
+  private getSegmentIds() {
+    if (this.segmentIdsValue === undefined) {
+      const segmentIds = new Set<bigint>();
+      this.nodeView.forEachNode(({ segmentId }) => segmentIds.add(segmentId));
+      this.segmentIdsValue = segmentIds;
+    }
+    return this.segmentIdsValue;
   }
 
   /** At most 1. */

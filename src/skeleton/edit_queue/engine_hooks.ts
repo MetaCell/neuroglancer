@@ -99,6 +99,8 @@ export interface SpatialSkeletonPreviewHook<
     update: SpatialSkeletonAuthoritativeUpdate<T>,
   ): SpatialSkeletonIntentPreview<T>;
   setRetainedHistoryPreviews(previews: readonly T["preview"][]): void;
+  /** Nodes in the skeletons that `previews` and the active intents would keep. */
+  countRetainedHistoryNodes(previews: readonly T["preview"][]): number;
   /** True when a read of the segment must be merged with active and history previews. */
   ownsAuthoritativeReadSegment(segmentId: bigint): boolean;
   getProtectedSegmentIds(): readonly bigint[];
@@ -122,4 +124,8 @@ export interface SpatialSkeletonHistoryHook {
   ): number | undefined;
   /** Ids of confirmed, previewed and staged entries. */
   getRetainedEntryIds(): readonly number[];
+  /** Ids that `dropOldestEntries` takes from, in the order it takes them. Never a Redo entry. */
+  getDroppableEntryIds(): readonly number[];
+  /** Returns how many it dropped. */
+  dropOldestEntries(count: number): number;
 }

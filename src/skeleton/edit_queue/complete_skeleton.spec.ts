@@ -256,6 +256,38 @@ describe("complete skeletons", () => {
     expect(base.materializationCount).toBe(1);
   });
 
+  it("after several edits, a node deleted and added again comes last, and an added node keeps its place when it changes", () => {
+    let skeleton = createCompleteSkeleton([
+      makeNode(1n, 10n),
+      makeNode(2n, 10n, 1n),
+      makeNode(3n, 10n, 1n),
+    ]);
+    skeleton = patchCompleteSkeleton(skeleton, [
+      { kind: "insert", node: makeNode(4n, 10n, 1n) },
+      { kind: "delete", nodeId: 2n },
+    ]);
+    skeleton = patchCompleteSkeleton(skeleton, [
+      { kind: "insert", node: makeNode(5n, 10n, 1n) },
+    ]);
+    skeleton = patchCompleteSkeleton(skeleton, [
+      { kind: "insert", node: makeNode(2n, 10n, 5n) },
+      { kind: "update", nodeId: 4n, changes: { attributes: { radius: [9] } } },
+      { kind: "update", nodeId: 3n, changes: { attributes: { radius: [8] } } },
+    ]);
+
+    const nodes = skeleton.materialize();
+    expect(nodes.map(({ nodeId }) => nodeId)).toEqual([1n, 3n, 4n, 5n, 2n]);
+    expect(nodes.map(({ parentNodeId }) => parentNodeId)).toEqual([
+      undefined,
+      1n,
+      1n,
+      1n,
+      5n,
+    ]);
+    expect(skeleton.getNode(4n)).toMatchObject({ attributes: { radius: [9] } });
+    expect(skeleton.getNode(3n)).toMatchObject({ attributes: { radius: [8] } });
+  });
+
   it("after 4,096 chained edits, reads return the latest value and only every 64th edit builds a node list", () => {
     const base = createCompleteSkeleton([
       makeNode(1n, 10n),
