@@ -497,3 +497,30 @@ function mapsEqual<Key, Value>(a: Map<Key, Value>, b: Map<Key, Value>) {
   }
   return true;
 }
+
+/** Planners keep logical handles in recipes and resolve physical ids only when a request is sent. */
+export interface SpatialSkeletonIdentityService {
+  getOrCreateNodeHandle(nodeId: bigint): SpatialSkeletonLogicalNodeHandle;
+  getOrCreateNodeHandles(
+    nodeIds: readonly bigint[],
+  ): ReadonlyMap<bigint, SpatialSkeletonLogicalNodeHandle>;
+  getOrCreateSegmentHandle(
+    segmentId: bigint,
+  ): SpatialSkeletonLogicalSegmentHandle;
+  resolveNode(handle: SpatialSkeletonLogicalNodeHandle): bigint | undefined;
+  resolveSegment(
+    handle: SpatialSkeletonLogicalSegmentHandle,
+  ): bigint | undefined;
+  resolveAuthoritativeNode(
+    handle: SpatialSkeletonLogicalNodeHandle,
+  ): bigint | undefined;
+  resolveAuthoritativeSegment(
+    handle: SpatialSkeletonLogicalSegmentHandle,
+  ): bigint | undefined;
+  resolveNodeTarget(
+    handle: SpatialSkeletonLogicalNodeHandle,
+  ): SpatialSkeletonLogicalIdResolution<bigint>;
+  resolveSegmentTarget(
+    handle: SpatialSkeletonLogicalSegmentHandle,
+  ): SpatialSkeletonLogicalIdResolution<bigint>;
+}
