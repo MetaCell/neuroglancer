@@ -16,8 +16,8 @@
 
 /**
  * @file Applies the hints of a shown edit preview to the segments, the node
- * selection, the overlay skeletons and the dragged node of a segmentation
- * layer.
+ * selection, the Find Path endpoints, the overlay skeletons and the dragged
+ * node of a segmentation layer.
  */
 
 import type { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
@@ -27,6 +27,7 @@ import type {
   SpatialSkeletonPreviewUiHintHook,
   SpatialSkeletonResolvedPreviewUiHints,
 } from "#src/skeleton/edit_queue/preview_ui_hints.js";
+import type { SpatialSkeletonFindPath } from "#src/skeleton/find_path/spatial_skeleton_find_path.js";
 import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
@@ -54,6 +55,7 @@ export interface SkeletonPreviewHintTargetOptions {
   readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
     SpatiallyIndexedSkeletonLayer | undefined
   >;
+  readonly getFindPath: () => SpatialSkeletonFindPath | undefined;
 }
 
 export class SkeletonPreviewHintTarget implements SpatialSkeletonPreviewUiHintHook {
@@ -94,6 +96,7 @@ export class SkeletonPreviewHintTarget implements SpatialSkeletonPreviewUiHintHo
       }
     }
     this.options.selection.applyPreviewUiHints(hints);
+    this.options.getFindPath()?.applyPreviewUiHints(hints);
     const { overlaySegments } = this.options;
     overlaySegments.remap(hints.segmentIdRemappings);
     for (const segmentId of hints.retainSegmentIds) {

@@ -34,6 +34,7 @@ import {
 import type { SpatialSkeletonAction } from "#src/skeleton/edit_queue/edit_commands.js";
 import { describeUnsupportedSpatialSkeletonActions } from "#src/skeleton/edit_queue/edit_commands.js";
 import { SPATIAL_SKELETON_RELOAD_REQUIRED_EDIT_REASON } from "#src/skeleton/edit_queue/types.js";
+import type { SpatialSkeletonFindPath } from "#src/skeleton/find_path/spatial_skeleton_find_path.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
 import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
@@ -66,12 +67,14 @@ export class SkeletonSourceConnection
   readonly previewHintTarget: SkeletonPreviewHintTarget;
   readonly actionsDisabledReasonChanged = new NullarySignal();
   private activeSource: MultiscaleSpatiallyIndexedSkeletonSource | undefined;
+  private findPath: SpatialSkeletonFindPath | undefined;
 
   constructor(private readonly options: SkeletonSourceConnectionOptions) {
     super();
     this.previewHintTarget = new SkeletonPreviewHintTarget({
       ...options,
       editTool: options.spatialSkeletonEditSession.editTool,
+      getFindPath: () => this.findPath,
     });
     const { dispatch } = this.actionsDisabledReasonChanged;
     for (const watchable of [
@@ -153,6 +156,19 @@ export class SkeletonSourceConnection
       this.spatialSkeletonEditSession.clearRuntimeState();
       this.options.overlaySegments.clear();
     }
+  }
+
+  attachFindPath(findPath: SpatialSkeletonFindPath, lifetime: RefCounted) {
+    this.findPath = findPath;
+    lifetime.registerDisposer(() => {
+      if (this.findPath === findPath) {
+        this.findPath = undefined;
+      }
+    });
+  }
+
+  getFindPath() {
+    return this.findPath;
   }
 
   private supportsAction(action: SpatialSkeletonAction) {

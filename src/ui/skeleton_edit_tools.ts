@@ -83,6 +83,7 @@ import {
   bindSpatialSkeletonViewDrag,
   getActionPanel,
   listSpatialSkeletonEditTool,
+  NO_SKELETON_LAYER_MESSAGE,
   SpatialSkeletonToolBase,
 } from "#src/ui/skeleton_tool_base.js";
 import type { ToolActivation } from "#src/ui/tool.js";
@@ -99,9 +100,6 @@ import { vec3 } from "#src/util/geom.js";
 import { startRelativeMouseDrag } from "#src/util/mouse_drag.js";
 
 const DRAG_START_DISTANCE_PX = 2;
-
-const NO_SKELETON_LAYER_MESSAGE =
-  "No spatially indexed skeleton source is currently loaded.";
 
 const ADD_NODE_CURSOR = svgCursor(svg_addNodeCursor, 20, "crosshair");
 const MOVE_CURSOR = svgCursor(svg_dragCursor, 20, "grabbing");

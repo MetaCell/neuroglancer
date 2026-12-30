@@ -29,7 +29,10 @@ import svg_redo from "ikonate/icons/redo.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
 import svg_undo from "ikonate/icons/undo.svg?raw";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
-import { SKELETON_EDIT_TOOL_ID } from "#src/layer/segmentation/json_keys.js";
+import {
+  SKELETON_EDIT_TOOL_ID,
+  SKELETON_FIND_PATH_TOOL_ID,
+} from "#src/layer/segmentation/json_keys.js";
 import { getSegmentIdFromLayerSelectionValue } from "#src/layer/segmentation/skeleton_node_selection.js";
 import {
   getSegmentEquivalences,
@@ -128,6 +131,11 @@ export class SkeletonTab extends Tab {
       label: "Edit",
       title: `Toggle ${SPATIAL_SKELETON_EDIT_TOOL_NAME}`,
     });
+    const findPathButton = makeToolButton(this, layer.toolBinder, {
+      toolJson: SKELETON_FIND_PATH_TOOL_ID,
+      label: "Find Path",
+      title: "Highlight the path between two skeleton nodes",
+    });
     const navTools = document.createElement("div");
     navTools.className = "neuroglancer-skeleton-nav-tools";
 
@@ -187,6 +195,7 @@ export class SkeletonTab extends Tab {
     nodeFilterTypeRow.appendChild(nodeFilterTypeLabel);
     nodeFilterTypeRow.appendChild(nodeFilterTypeWidget.element);
     nodeFilterTypeRow.appendChild(editModeButton);
+    nodeFilterTypeRow.appendChild(findPathButton);
     const nodesNavigationBar = document.createElement("div");
     nodesNavigationBar.className = "neuroglancer-skeleton-navigation-bar";
     const nodesSummaryBar = document.createElement("div");
@@ -1047,6 +1056,8 @@ export class SkeletonTab extends Tab {
     };
 
     const updateGateStatus = () => {
+      findPathButton.hidden =
+        layer.skeletonSourceConnection.getFindPath() === undefined;
       const nextInspectionAllowed =
         layer.skeletonSourceConnection.getInspectionDisabledReason() ===
         undefined;

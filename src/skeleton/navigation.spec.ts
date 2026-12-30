@@ -20,6 +20,7 @@ import type { SkeletonNode } from "#src/skeleton/api.js";
 import {
   buildSkeletonNavigationGraph,
   getFlatListNodeIds,
+  getPathBetweenNodes,
   SkeletonNavigation,
   SkeletonNavigationFailure,
   SkeletonNavigator,
@@ -112,6 +113,80 @@ describe("skeleton list order", () => {
         collapseRegularNodesForOrdering: true,
       }),
     ).toEqual([1n, 2n, 4n, 5n, 3n, 6n, 7n]);
+  });
+});
+
+describe("path between two nodes", () => {
+  const graph = buildSkeletonNavigationGraph([
+    makeNode(1n, undefined),
+    makeNode(2n, 1n),
+    makeNode(3n, 2n),
+    makeNode(4n, 3n),
+    makeNode(5n, 4n),
+    makeNode(6n, 5n),
+    makeNode(7n, 3n),
+  ]);
+  const getNodeIds = (path: ReturnType<typeof getPathBetweenNodes>) =>
+    path?.map(({ nodeId }) => nodeId);
+
+  it("the path includes both nodes and passes through the branch point between them", () => {
+    expect(getNodeIds(getPathBetweenNodes(graph, 6n, 7n))).toEqual([
+      6n,
+      5n,
+      4n,
+      3n,
+      7n,
+    ]);
+  });
+
+  it("the path from the second node to the first is the same path reversed", () => {
+    expect(getNodeIds(getPathBetweenNodes(graph, 7n, 6n))).toEqual([
+      7n,
+      3n,
+      4n,
+      5n,
+      6n,
+    ]);
+  });
+
+  it("finds no path to a node that is not in the skeleton", () => {
+    expect(getPathBetweenNodes(graph, 1n, 99n)).toBeUndefined();
+  });
+
+  it("finds no path across separate trees", () => {
+    const forestGraph = buildSkeletonNavigationGraph([
+      makeNode(1n, undefined),
+      makeNode(2n, 1n),
+      makeNode(3n, undefined),
+      makeNode(4n, 3n),
+    ]);
+
+    expect(getPathBetweenNodes(forestGraph, 2n, 4n)).toBeUndefined();
+  });
+
+  it("finds no path when parent links form a loop", () => {
+    const cycleGraph = buildSkeletonNavigationGraph([
+      makeNode(1n, 4n),
+      makeNode(2n, 1n),
+      makeNode(3n, 2n),
+      makeNode(4n, 3n),
+    ]);
+
+    expect(getPathBetweenNodes(cycleGraph, 1n, 3n)).toBeUndefined();
+  });
+
+  it("finds a path along a chain of 10 000 nodes", () => {
+    const nodeCount = 10_000;
+    const chainGraph = buildSkeletonNavigationGraph(
+      Array.from({ length: nodeCount }, (_, index) =>
+        makeNode(BigInt(index + 1), index === 0 ? undefined : BigInt(index)),
+      ),
+    );
+
+    const path = getPathBetweenNodes(chainGraph, 1n, BigInt(nodeCount));
+    expect(path).toHaveLength(nodeCount);
+    expect(path?.[0].nodeId).toBe(1n);
+    expect(path?.[nodeCount - 1].nodeId).toBe(BigInt(nodeCount));
   });
 });
 
