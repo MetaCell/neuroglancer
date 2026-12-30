@@ -110,7 +110,7 @@ interface ReloadRequiredFault {
   readonly handling: "keep-preview" | "roll-back-preview" | "rejecting-suffix";
 }
 
-function createSpatialSkeletonNoOpExecution<TResult>(value: boolean) {
+export function createSpatialSkeletonNoOpExecution<TResult>(value: boolean) {
   const promise = Promise.resolve(value) as SpatialSkeletonEditExecution<
     boolean,
     TResult
@@ -827,7 +827,8 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
           });
         }
         this.syncRetainedHistoryPreviews();
-        this.removePendingEdit(intentId);
+        // stagePreview removed the marker in the same redraw.
+        this.releasePreparationInputs(intentId);
         this.journal.setPreviewState(intentId, "exact");
         this.notifyChanged();
         this.pumpPreparations();
@@ -1584,7 +1585,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     return entry.plan;
   }
 
-  private removePendingEdit(intentId: number) {
+  private releasePreparationInputs(intentId: number) {
     const runtime = this.runtimes.get(intentId);
     runtime?.inputAbortController?.abort(
       new DOMException("Intent preparation ended.", "AbortError"),
@@ -1594,6 +1595,10 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       runtime.inputAbortController = undefined;
       runtime.releaseAdmissionInputs = undefined;
     }
+  }
+
+  private removePendingEdit(intentId: number) {
+    this.releasePreparationInputs(intentId);
     try {
       this.options.pendingEdit?.remove(intentId);
     } catch (error) {

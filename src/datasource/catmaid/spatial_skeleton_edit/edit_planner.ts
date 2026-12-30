@@ -1564,7 +1564,6 @@ export class CatmaidEditPlanner implements SpatialSkeletonEditPlanner<CatmaidEdi
         rollback: true,
         provisionalSegmentId: provisionalMergeSegmentId,
       }),
-      pendingEditIntentId: intentId,
     });
   }
 
