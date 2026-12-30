@@ -15,22 +15,52 @@
  */
 
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
+import type { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import { RefCounted } from "#src/util/disposable.js";
 
 export interface SkeletonSourceConnectionOptions {
+  readonly skeletonStore: CompleteSkeletonStore;
+  readonly overlaySegments: SkeletonOverlaySegments;
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
+  >;
+  readonly spatiallyIndexedSkeletonLayer: WatchableValueInterface<
+    SpatiallyIndexedSkeletonLayer | undefined
   >;
 }
 
 export class SkeletonSourceConnection extends RefCounted {
+  private activeSource: MultiscaleSpatiallyIndexedSkeletonSource | undefined;
+
   constructor(private readonly options: SkeletonSourceConnectionOptions) {
     super();
+  }
+
+  get skeletonStore() {
+    return this.options.skeletonStore;
+  }
+
+  getSpatiallyIndexedSkeletonLayer() {
+    return this.options.spatiallyIndexedSkeletonLayer.value;
   }
 
   getInspectionDisabledReason(): string | undefined {
     if (this.options.skeletonNodeAccess.value !== undefined) return undefined;
     return "The active skeleton source does not support full skeleton inspection.";
+  }
+
+  sourceChanged(
+    source: MultiscaleSpatiallyIndexedSkeletonSource | undefined,
+  ): void {
+    const previousSource = this.activeSource;
+    this.activeSource = source;
+    if (previousSource !== undefined && previousSource !== source) {
+      this.skeletonStore.clear();
+      this.options.overlaySegments.clear();
+    }
   }
 }
