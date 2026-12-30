@@ -107,6 +107,27 @@ export default tseslint.config(
     },
   },
   {
+    files: ["src/skeleton/edit_queue/**/*.ts"],
+
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["./", "../"],
+              message: "Relative imports are not allowed.",
+            },
+            {
+              regex: "^(?:#src/|src/)datasource(?:/|$)",
+              message: "Skeleton edit modules must not depend on a datasource.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ["build_tools/**/*.cjs"],
     languageOptions: {
       sourceType: "commonjs",
