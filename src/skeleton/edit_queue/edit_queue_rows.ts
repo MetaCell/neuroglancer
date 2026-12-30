@@ -53,7 +53,7 @@ export function formatSpatialSkeletonEditFailureReason(error: unknown) {
 }
 
 export interface SpatialSkeletonEditQueueRow {
-  readonly sequence: number;
+  readonly intentId: number;
   readonly kind: SpatialSkeletonIntentKind;
   readonly state: SpatialSkeletonIntentState;
   readonly terminal: boolean;
@@ -119,7 +119,7 @@ export function buildSpatialSkeletonEditQueueRows(
 ): readonly SpatialSkeletonEditQueueEntry[] {
   return entries.map((entry) => ({
     queueInstanceId,
-    intentId: entry.sequence,
+    intentId: entry.intentId,
     kind: entry.kind,
     commandLabel: entry.commandLabel,
     authorityLabels: entry.authorityLabels,
@@ -133,7 +133,7 @@ export function buildSpatialSkeletonEditRecentActivity(
 ): readonly SpatialSkeletonEditActivityEntry[] {
   return entries
     .filter((entry) => entry.terminal)
-    .sort((first, second) => second.sequence - first.sequence)
+    .sort((first, second) => second.intentId - first.intentId)
     .slice(0, capacity)
     .map((entry) => {
       const { authority, unchangedReason } = entry.state;
@@ -146,7 +146,7 @@ export function buildSpatialSkeletonEditRecentActivity(
       const reason =
         status === "not-saved" ? getRejectedActivityReason(entry) : undefined;
       return {
-        intentId: entry.sequence,
+        intentId: entry.intentId,
         status,
         kind: entry.kind,
         commandLabel: entry.commandLabel,

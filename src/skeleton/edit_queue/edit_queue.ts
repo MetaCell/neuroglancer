@@ -152,7 +152,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     number,
     QueueIntentRuntime<T["result"]>
   >();
-  /** Ascending by sequence. */
+  /** Ascending by intentId. */
   private readonly compactedRows: SpatialSkeletonEditQueueRow[] = [];
   private readonly queueInstanceId = nextSpatialSkeletonEditQueueInstanceId++;
   private readonly changed = new NullarySignal();
@@ -214,7 +214,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         ? queueInput
         : undefined;
     let releaseAdmissionInputs = inputPreparation?.validate("execute");
-    const reservation = this.journal.reserveSequence();
+    const reservation = this.journal.reserveIntentId();
     let historyStep: SpatialSkeletonUndoHistoryStep | undefined;
     try {
       historyStep =
@@ -224,32 +224,32 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
             ? this.options.history.pushUndo()
             : this.options.history.pushRedo();
     } catch (error) {
-      this.journal.cancelSequenceReservation(reservation);
+      this.journal.cancelIntentIdReservation(reservation);
       releaseAdmissionInputs?.();
       throw error;
     }
     if (historyStep === undefined) {
-      this.journal.cancelSequenceReservation(reservation);
+      this.journal.cancelIntentIdReservation(reservation);
       releaseAdmissionInputs?.();
       return createSpatialSkeletonNoOpExecution<T["result"]>(false);
     }
     const historyEntryId = historyStep.entryId;
     let descriptor: SpatialSkeletonIntentDescription &
       Partial<SpatialSkeletonIntentPlan<T["plan"], T["preview"]>>;
-    let historyDependencySequences: number[];
+    let historyDependencyIntentIds: number[];
     let intentInput: T["input"];
     let cancelsIntentId: number | undefined;
     try {
-      historyDependencySequences =
+      historyDependencyIntentIds =
         historyStep.semanticDependencyStepIds.flatMap((stepId) => {
           const dependency = this.journal.getByHistoryStep(stepId);
-          return dependency === undefined ? [] : [dependency.sequence];
+          return dependency === undefined ? [] : [dependency.intentId];
         });
       cancelsIntentId =
         this.getQueuedOppositeTarget(
           kind,
           historyEntryId,
-          historyDependencySequences,
+          historyDependencyIntentIds,
         ) ?? previewedOppositeIntentId;
       const executeInput =
         kind === "execute"
@@ -283,7 +283,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
           inputPreparation !== undefined
             ? this.options.planner.describeIntent(intentInput)
             : this.options.planner.planIntent(intentInput, {
-                intentId: reservation.sequence,
+                intentId: reservation.intentId,
                 kind,
                 queueInput: queueInput as SpatialSkeletonQueueInput,
               });
@@ -304,26 +304,26 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
             throw new Error("History is missing its recipe.");
           }
           descriptor = this.options.planner.planIntent(intentInput, {
-            intentId: reservation.sequence,
+            intentId: reservation.intentId,
             kind,
             recipe,
           });
         }
       }
     } catch (error) {
-      this.journal.cancelSequenceReservation(reservation);
+      this.journal.cancelIntentIdReservation(reservation);
       this.options.history.abandonLatest(historyStep);
       releaseAdmissionInputs?.();
       throw error;
     }
-    const semanticDependencyIntentIds = [...historyDependencySequences];
+    const semanticDependencyIntentIds = [...historyDependencyIntentIds];
     // An intent whose resources are unknown until preparation waits for every earlier intent.
     const isBarrier =
       (kind === "execute" && inputPreparation !== undefined) ||
       descriptor.plan === undefined;
     for (const entry of this.journal.values()) {
       if (!entry.terminal && (isBarrier || entry.plan === undefined)) {
-        semanticDependencyIntentIds.push(entry.sequence);
+        semanticDependencyIntentIds.push(entry.intentId);
       }
     }
     let admitted;
@@ -348,7 +348,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         reservation,
       );
     } catch (error) {
-      this.journal.cancelSequenceReservation(reservation);
+      this.journal.cancelIntentIdReservation(reservation);
       this.options.history.abandonLatest(historyStep);
       releaseAdmissionInputs?.();
       throw error;
@@ -360,12 +360,12 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     };
     void runtime.previewShown.promise.catch(() => undefined);
     void runtime.outcome.promise.catch(() => undefined);
-    this.runtimes.set(admitted.sequence, runtime);
+    this.runtimes.set(admitted.intentId, runtime);
     this.syncRetainedHistoryPreviews();
     if (descriptor.pendingEdit !== undefined) {
       try {
         this.options.pendingEdit?.show(
-          admitted.sequence,
+          admitted.intentId,
           kind,
           descriptor.pendingEdit,
         );
@@ -375,7 +375,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     }
     this.notifyChanged();
     if (cancelsIntentId !== undefined) {
-      this.cancelQueuedPair(admitted.sequence, runtime, cancelsIntentId);
+      this.cancelQueuedPair(admitted.intentId, runtime, cancelsIntentId);
     } else {
       this.pumpPreparations();
     }
@@ -442,18 +442,18 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
 
   private getRows(): readonly SpatialSkeletonEditQueueRow[] {
     return [...this.compactedRows, ...this.journal.values()].sort(
-      (first, second) => first.sequence - second.sequence,
+      (first, second) => first.intentId - second.intentId,
     );
   }
 
   private getQueuedOppositeTarget(
     kind: SpatialSkeletonIntentKind,
     historyEntryId: number,
-    dependencySequences: readonly number[],
+    dependencyIntentIds: readonly number[],
   ) {
     if (kind === "execute") return undefined;
-    for (let index = dependencySequences.length - 1; index >= 0; --index) {
-      const dependency = this.journal.get(dependencySequences[index]);
+    for (let index = dependencyIntentIds.length - 1; index >= 0; --index) {
+      const dependency = this.journal.get(dependencyIntentIds[index]);
       if (
         dependency !== undefined &&
         !dependency.terminal &&
@@ -462,7 +462,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         dependency.kind !== kind &&
         !this.hasUnresolvedSameEntryDependency(dependency)
       ) {
-        return dependency.sequence;
+        return dependency.intentId;
       }
     }
     return undefined;
@@ -480,7 +480,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         entry.state.authority === "queued" &&
         !this.hasUnresolvedSameEntryDependency(entry)
       ) {
-        target = entry.sequence;
+        target = entry.intentId;
       }
     }
     return target;
@@ -490,7 +490,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     entry: SpatialSkeletonIntentRecord<T>,
   ) {
     return this.journal.hasUnresolvedDependency(
-      entry.sequence,
+      entry.intentId,
       (dependency) =>
         dependency.historyStep.entryId === entry.historyStep.entryId,
     );
@@ -503,7 +503,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       return undefined;
     }
     return {
-      intentId: entry.sequence,
+      intentId: entry.intentId,
       preview: entry.preview,
       inversePreview: entry.inversePreview,
     };
@@ -524,7 +524,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
       if (
         entry.terminal ||
         entry.state.preview !== "exact" ||
-        !include(entry.sequence)
+        !include(entry.intentId)
       ) {
         continue;
       }
@@ -565,7 +565,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
         `History entry ${historyEntryId} lost its Execute recipe.`,
       );
     }
-    this.journal.refreshRetainedRecord(executeRecord.sequence, {
+    this.journal.refreshRetainedRecord(executeRecord.intentId, {
       preview: intentPreview.preview,
       inversePreview: intentPreview.inversePreview,
       plan: redoEntry.plan,
@@ -612,7 +612,7 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     }
     for (const intent of compacted) {
       this.compactedRows.push({
-        sequence: intent.sequence,
+        intentId: intent.intentId,
         kind: intent.kind,
         state: intent.state,
         terminal: true,
@@ -899,12 +899,12 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
     ) {
       return;
     }
-    const runtime = this.runtimes.get(entry.sequence);
+    const runtime = this.runtimes.get(entry.intentId);
     if (runtime === undefined) return;
-    if (!this.journal.claimAuthorityPlan(entry.sequence)) return;
+    if (!this.journal.claimAuthorityPlan(entry.intentId)) return;
     ++this.activePlanCount;
     this.notifyChanged();
-    void this.runPlan(entry.sequence, runtime);
+    void this.runPlan(entry.intentId, runtime);
   }
 
   private async runPlan(
@@ -1064,10 +1064,10 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
             preview: finalizedIntentPreview.preview,
             inversePreview: finalizedIntentPreview.inversePreview,
           },
-          ...Array.from(rebasedPlans, ([sequence, plan]) => {
-            const active = this.requireJournalEntry(sequence);
+          ...Array.from(rebasedPlans, ([rebasedIntentId, plan]) => {
+            const active = this.requireJournalEntry(rebasedIntentId);
             return {
-              intentId: sequence,
+              intentId: rebasedIntentId,
               preview: active.preview,
               inversePreview: active.inversePreview,
               plan,
@@ -1227,8 +1227,8 @@ export class SpatialSkeletonEditQueue<T extends SpatialSkeletonEditTypes> {
   ) {
     const suffixIds: number[] = [];
     for (const entry of this.journal.values()) {
-      if (!entry.terminal && entry.sequence >= intentId) {
-        suffixIds.push(entry.sequence);
+      if (!entry.terminal && entry.intentId >= intentId) {
+        suffixIds.push(entry.intentId);
       }
     }
     const laterError = new Error(

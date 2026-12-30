@@ -125,14 +125,14 @@ describe("logical node and skeleton ids", () => {
     expect(idMap.resolveSegmentTarget(segment)).toEqual({
       state: "provisional",
       physicalId: 1002,
-      ownerSequence: 2,
+      ownerIntentId: 2,
     });
 
     expect(idMap.rollback(first)).toBe(true);
     expect(idMap.resolveSegmentTarget(segment)).toEqual({
       state: "provisional",
       physicalId: 1002,
-      ownerSequence: 2,
+      ownerIntentId: 2,
     });
     expect(idMap.rollback(first)).toBe(false);
 
