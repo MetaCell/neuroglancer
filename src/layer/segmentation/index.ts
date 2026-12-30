@@ -23,7 +23,11 @@ import {
   LocalDataSource,
   localEquivalencesUrl,
 } from "#src/datasource/local.js";
-import type { LayerActionContext, ManagedUserLayer } from "#src/layer/index.js";
+import type {
+  LayerActionContext,
+  ManagedUserLayer,
+  UserLayerSelectionState,
+} from "#src/layer/index.js";
 import {
   LinkedLayerGroup,
   registerLayerType,
@@ -35,6 +39,8 @@ import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
 import { layerDataSourceSpecificationFromJson } from "#src/layer/layer_data_source.js";
 import * as json_keys from "#src/layer/segmentation/json_keys.js";
 import { registerLayerControls } from "#src/layer/segmentation/layer_controls.js";
+import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
+import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
 import { registerVoxelEditingLayerControls } from "#src/layer/voxel_editing/controls.js";
 import { UserLayerWithVoxelEditingMixin } from "#src/layer/voxel_editing/index.js";
 import {
@@ -48,6 +54,7 @@ import {
   RenderScaleHistogram,
   trackableRenderScaleTarget,
 } from "#src/render_scale_statistics.js";
+import type { RenderLayer } from "#src/renderlayer.js";
 import {
   DEFAULT_USER_MAIN_SEGMENT_COLOR,
   encodeSegmentPropertyShaderDefinition,
@@ -91,6 +98,8 @@ import {
   SkeletonRenderingOptions,
   SliceViewPanelSkeletonLayer,
 } from "#src/skeleton/frontend.js";
+import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import { SkeletonBrowseState } from "#src/skeleton/node_attributes.js";
 import { DataType, VolumeType } from "#src/sliceview/volume/base.js";
 import { MultiscaleVolumeChunkSource } from "#src/sliceview/volume/frontend.js";
 import { SegmentationRenderLayer } from "#src/sliceview/volume/segmentation_renderlayer.js";
@@ -118,6 +127,8 @@ import { SegmentDisplayTab } from "#src/ui/segment_list.js";
 import { registerSegmentSelectTools } from "#src/ui/segment_select_tools.js";
 import { registerSegmentSplitMergeTools } from "#src/ui/segment_split_merge_tools.js";
 import { DisplayOptionsTab } from "#src/ui/segmentation_display_options_tab.js";
+import { displaySkeletonNodeSelection } from "#src/ui/skeleton_selection_details.js";
+import { registerSkeletonTabs } from "#src/ui/skeleton_tab.js";
 import { registerVoxelEditingTools } from "#src/ui/voxel_editing.js";
 import { Uint64Map } from "#src/uint64_map.js";
 import { Uint64OrderedSet } from "#src/uint64_ordered_set.js";
@@ -653,6 +664,7 @@ class SegmentationUserLayerDisplayState implements SegmentationDisplayState {
     0,
   );
   objectAlpha = trackableAlphaValue(1.0);
+  skeletonBrowse = new SkeletonBrowseState();
   ignoreNullVisibleSet = new TrackableBoolean(true, true);
   skeletonRenderingOptions: SkeletonRenderingOptions;
   volumeShaderError = makeWatchableShaderError();
@@ -857,6 +869,10 @@ interface SegmentationActionContext extends LayerActionContext {
   segmentationToggleSegmentState?: boolean | undefined;
 }
 
+export interface SegmentationLayerSelectionState extends UserLayerSelectionState {
+  nodeId: bigint | undefined;
+}
+
 class SegmentationPreviewRenderLayer extends VoxelEditingPreviewRenderLayerMixin(
   SegmentationRenderLayer,
 ) {
@@ -866,10 +882,14 @@ const Base = UserLayerWithVoxelEditingMixin(
   UserLayerWithAnnotationsMixin(UserLayer),
 );
 export class SegmentationUserLayer extends Base {
+  declare selectionState: SegmentationLayerSelectionState;
+
   sliceViewRenderScaleHistogram = new RenderScaleHistogram();
   voxelEditingPreviewRenderScaleHistogram = new RenderScaleHistogram();
   sliceViewRenderScaleTarget = trackableRenderScaleTarget(1);
   codeVisible = new TrackableBoolean(true);
+  readonly skeletonNodeSelection: SkeletonNodeSelection;
+  readonly skeletonSourceConnection: SkeletonSourceConnection;
 
   graphConnection = new WatchableValue<
     SegmentationGraphSourceConnection | undefined
@@ -928,6 +948,9 @@ export class SegmentationUserLayer extends Base {
   };
 
   displayState = new SegmentationUserLayerDisplayState(this);
+  readonly skeletonNodeAccess: WatchableValueInterface<
+    SkeletonNodeAccess | undefined
+  >;
 
   anchorSegment = new TrackableValue<bigint | undefined>(undefined, (x) =>
     x === undefined ? undefined : parseUint64(x),
@@ -995,6 +1018,9 @@ export class SegmentationUserLayer extends Base {
     this.displayState.objectAlpha.changed.add(
       this.specificationChanged.dispatch,
     );
+    this.displayState.skeletonBrowse.changed.add(
+      this.specificationChanged.dispatch,
+    );
     this.displayState.hoverHighlight.changed.add(
       this.specificationChanged.dispatch,
     );
@@ -1039,6 +1065,25 @@ export class SegmentationUserLayer extends Base {
       order: -50,
       getter: () => new SegmentDisplayTab(this),
     });
+    this.skeletonNodeAccess = this.registerDisposer(
+      makeCachedLazyDerivedWatchableValue(
+        (_renderLayers: RenderLayer[]): SkeletonNodeAccess | undefined =>
+          this.getSkeletonLayer(),
+        { changed: this.layersChanged, value: this.renderLayers },
+      ),
+    );
+    this.skeletonNodeSelection = this.registerDisposer(
+      new SkeletonNodeSelection({
+        layer: this,
+        skeletonNodeAccess: this.skeletonNodeAccess,
+      }),
+    );
+    this.skeletonSourceConnection = this.registerDisposer(
+      new SkeletonSourceConnection({
+        skeletonNodeAccess: this.skeletonNodeAccess,
+      }),
+    );
+    registerSkeletonTabs(this);
     const hideGraphTab = this.registerDisposer(
       makeCachedDerivedWatchableValue(
         (x) => x === undefined,
@@ -1346,6 +1391,9 @@ export class SegmentationUserLayer extends Base {
     this.displayState.objectAlpha.restoreState(
       specification[json_keys.OBJECT_ALPHA_JSON_KEY],
     );
+    this.displayState.skeletonBrowse.restoreState(
+      specification[json_keys.SKELETON_BROWSE_JSON_KEY],
+    );
     this.displayState.baseSegmentColoring.restoreState(
       specification[json_keys.BASE_SEGMENT_COLORING_JSON_KEY],
     );
@@ -1417,6 +1465,8 @@ export class SegmentationUserLayer extends Base {
       this.displayState.notSelectedAlpha.toJSON();
     x[json_keys.SATURATION_JSON_KEY] = this.displayState.saturation.toJSON();
     x[json_keys.OBJECT_ALPHA_JSON_KEY] = this.displayState.objectAlpha.toJSON();
+    x[json_keys.SKELETON_BROWSE_JSON_KEY] =
+      this.displayState.skeletonBrowse.toJSON();
     x[json_keys.HOVER_HIGHLIGHT_JSON_KEY] =
       this.displayState.hoverHighlight.toJSON();
     x[json_keys.BASE_SEGMENT_COLORING_JSON_KEY] =
@@ -1511,8 +1561,28 @@ export class SegmentationUserLayer extends Base {
       }
     }
   }
+
+  initializeSelectionState(state: this["selectionState"]) {
+    super.initializeSelectionState(state);
+    this.skeletonNodeSelection.initializeSelectionState(state);
+  }
+
+  resetSelectionState(state: this["selectionState"]) {
+    super.resetSelectionState(state);
+    this.skeletonNodeSelection.resetSelectionState(state);
+  }
+
+  copySelectionState(
+    dest: this["selectionState"],
+    source: this["selectionState"],
+  ) {
+    super.copySelectionState(dest, source);
+    this.skeletonNodeSelection.copySelectionState(dest, source);
+  }
+
   selectionStateFromJson(state: this["selectionState"], json: any) {
     super.selectionStateFromJson(state, json);
+    this.skeletonNodeSelection.restoreSelectionState(state, json);
     let { value } = state;
     if (typeof value === "number") value = value.toString();
     try {
@@ -1523,6 +1593,7 @@ export class SegmentationUserLayer extends Base {
   }
   selectionStateToJson(state: this["selectionState"], forPython: boolean): any {
     const json = super.selectionStateToJson(state, forPython);
+    this.skeletonNodeSelection.writeSelectionState(state, json);
     const { value } = state;
     if (value instanceof Uint64MapEntry) {
       if (forPython) {
@@ -1639,6 +1710,9 @@ export class SegmentationUserLayer extends Base {
     context: DependentViewContext,
   ): boolean {
     let displayed = this.displaySegmentationSelection(state, parent, context);
+    if (displaySkeletonNodeSelection(this, state, parent, context)) {
+      displayed = true;
+    }
     if (super.displaySelectionState(state, parent, context)) displayed = true;
     return displayed;
   }
