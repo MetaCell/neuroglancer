@@ -825,6 +825,27 @@ def _linked_segmentation_color_group_value(x):
     raise ValueError(f"Expected str or False, but received: {x!r}")
 
 
+def skeleton_node_filter(x):
+    x = str(x)
+    x = x.lower()
+    if x not in ["default", "none", "leaf"]:
+        raise ValueError(f"Invalid skeleton node filter: {x!r}")
+    return x
+
+
+_set_type_annotation(skeleton_node_filter, typing.Literal["default", "none", "leaf"])
+
+
+@export
+class SkeletonBrowseState(JsonObjectWrapper):
+    __slots__ = ()
+
+    node_query = nodeQuery = wrapped_property("nodeQuery", optional(str, ""))
+    node_filter = nodeFilter = wrapped_property(
+        "nodeFilter", optional(skeleton_node_filter)
+    )
+
+
 @export
 class SkeletonRenderingOptions(JsonObjectWrapper):
     __slots__ = ()
@@ -1162,6 +1183,9 @@ class SegmentationLayer(Layer, _AnnotationLayerOptions):
         "meshSilhouetteRendering", optional(float, 0)
     )
     segment_query = segmentQuery = wrapped_property("segmentQuery", optional(str))
+    skeleton_browse = skeletonBrowse = wrapped_property(
+        "skeletonBrowse", SkeletonBrowseState
+    )
     segment_colors = segmentColors = wrapped_property(
         "segmentColors", typed_map(key_type=np.uint64, value_type=str)
     )
@@ -2043,6 +2067,7 @@ class LayerSelectionState(JsonObjectWrapper):
     annotation_subsource = annotationSubsource = wrapped_property(
         "annotationSubsource", optional(str)
     )
+    node_id = nodeId = wrapped_property("nodeId", optional(str))
 
 
 if typing.TYPE_CHECKING or _BUILDING_DOCS:

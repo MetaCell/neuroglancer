@@ -94,6 +94,20 @@ export function getSegmentEquivalences(state: VisibleSegmentsState) {
     : state.segmentEquivalences;
 }
 
+/**
+ * Returns the id under which `forEachVisibleSegment` lists `objectId` when its segment is visible.
+ */
+export function getVisibleObjectId(
+  state: VisibleSegmentsState,
+  objectId: bigint,
+): bigint {
+  const segmentEquivalences = getSegmentEquivalences(state);
+  return segmentEquivalences.disjointSets.visibleSegmentEquivalencePolicy
+    .value & VisibleSegmentEquivalencePolicy.NONREPRESENTATIVE_EXCLUDED
+    ? segmentEquivalences.get(objectId)
+    : objectId;
+}
+
 export function forEachVisibleSegment(
   state: VisibleSegmentsState,
   callback: (objectId: bigint, rootObjectId: bigint) => void,
@@ -134,4 +148,23 @@ export interface IndexedSegmentProperty {
   id: string;
   type: "string";
   description: string | undefined;
+}
+
+export class Uint64MapEntry {
+  constructor(
+    public key: bigint,
+    public value?: bigint,
+    public label?: string | undefined,
+  ) {}
+  toString() {
+    const { key, value, label } = this;
+    let baseString: string;
+    if (value === undefined) {
+      baseString = `${key}`;
+    } else {
+      baseString = `${key}→${value}`;
+    }
+    if (label === undefined) return baseString;
+    return `${baseString} ${label}`;
+  }
 }
