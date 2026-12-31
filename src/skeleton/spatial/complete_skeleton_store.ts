@@ -33,8 +33,7 @@ import { NullarySignal } from "#src/util/signal.js";
 
 /** `undefined` means not cached. `[]` means a skeleton known to have no nodes. */
 export type SpatialSkeletonCachedSegmentNodes =
-  | readonly SkeletonNode[]
-  | undefined;
+  readonly SkeletonNode[] | undefined;
 
 async function fetchCompleteSkeleton(
   source: SkeletonFragmentSource,
@@ -68,7 +67,16 @@ async function fetchCompleteSkeleton(
   return resolveSkeletonParents(segmentId, nodes, edges, source.edgeDirection);
 }
 
-function normalizeSkeletonNode(node: SkeletonNode): SkeletonNode | undefined {
+function requireNonzeroNodeId(nodeId: bigint) {
+  if (nodeId === 0n) {
+    throw new RangeError(`Invalid spatial skeleton node id: ${nodeId}`);
+  }
+}
+
+function normalizeSkeletonNode(
+  node: SkeletonNode,
+  segmentId: bigint,
+): SkeletonNode | undefined {
   const x = Number(node.position[0]);
   const y = Number(node.position[1]);
   const z = Number(node.position[2]);
@@ -76,8 +84,11 @@ function normalizeSkeletonNode(node: SkeletonNode): SkeletonNode | undefined {
     return undefined;
   }
   return {
-    ...node,
+    nodeId: node.nodeId,
+    segmentId,
     position: new Float32Array([x, y, z]),
+    parentNodeId: node.parentNodeId,
+    attributes: node.attributes,
     description:
       typeof node.description === "string" && node.description.length > 0
         ? node.description
@@ -179,8 +190,7 @@ export class CompleteSkeletonStore {
     }
   >();
   private fullSegmentNodeFetchLimitLayer:
-    | SpatiallyIndexedSkeletonLayer
-    | undefined;
+    SpatiallyIndexedSkeletonLayer | undefined;
   private fullSegmentNodeFetchLimiter = new PromiseConcurrencyLimiter(() => {
     const itemLimit =
       this.fullSegmentNodeFetchLimitLayer?.chunkManager?.chunkQueueManager
@@ -243,31 +253,22 @@ export class CompleteSkeletonStore {
       }
       const clonedNodes: SkeletonNode[] = [];
       for (const node of inputNodes) {
-        if (node.nodeId === 0n) {
-          throw new RangeError(
-            `Invalid spatial skeleton node id: ${node.nodeId}`,
-          );
-        }
+        requireNonzeroNodeId(node.nodeId);
         clonedNodes.push(cloneSkeletonNode({ ...node, segmentId }));
       }
       replacements.set(segmentId, { nodes: clonedNodes });
     }
-    const changedSegmentIds = this.applyCachedSegmentNodeReplacements(
-      replacements,
-      options,
-    );
-    if (changedSegmentIds.length === 0) return false;
-    this.changed.dispatch();
-    return true;
+    return this.applyCachedSegmentNodeReplacements(replacements, options);
   }
 
+  // Keeps the given nodes without a copy, so the caller must not change them afterwards.
   private applyCachedSegmentNodeReplacements(
     replacements: ReadonlyMap<bigint, SpatialSkeletonCachedSegmentReplacement>,
     options: {
       expectedGenerations?: ReadonlyMap<bigint, number>;
     },
-  ): readonly bigint[] {
-    if (replacements.size === 0) return [];
+  ): boolean {
+    if (replacements.size === 0) return false;
 
     if (options.expectedGenerations !== undefined) {
       for (const segmentId of replacements.keys()) {
@@ -275,7 +276,7 @@ export class CompleteSkeletonStore {
           options.expectedGenerations.get(segmentId) !==
           this.generations.get(segmentId)
         ) {
-          return [];
+          return false;
         }
       }
     }
@@ -292,7 +293,7 @@ export class CompleteSkeletonStore {
       }
     }
     if (changedSegmentIds.length === 0) {
-      return [];
+      return false;
     }
     const changedSegmentIdSet = new Set(changedSegmentIds);
 
@@ -357,7 +358,8 @@ export class CompleteSkeletonStore {
     for (const [nodeId, node] of nextChangedNodesById) {
       this.cachedNodesById.set(nodeId, node);
     }
-    return changedSegmentIds;
+    this.changed.dispatch();
+    return true;
   }
 
   private deleteCachedSegment(segmentId: bigint) {
@@ -475,8 +477,9 @@ export class CompleteSkeletonStore {
           }
           const normalizedNodes: SkeletonNode[] = [];
           for (const fetchedNode of fetchedNodes) {
-            const mappedNode = normalizeSkeletonNode(fetchedNode);
+            const mappedNode = normalizeSkeletonNode(fetchedNode, segmentId);
             if (mappedNode === undefined) continue;
+            requireNonzeroNodeId(mappedNode.nodeId);
             normalizedNodes.push(mappedNode);
           }
           normalizedNodes.sort((a, b) => bigintCompare(a.nodeId, b.nodeId));
@@ -486,9 +489,12 @@ export class CompleteSkeletonStore {
             this.pendingFullSegmentNodeFetches.get(segmentId)?.promise ===
               pendingFetch.promise
           ) {
-            this.replaceSegmentNodes([[segmentId, normalizedNodes]], {
-              expectedGenerations: new Map([[segmentId, fetchGeneration]]),
-            });
+            this.applyCachedSegmentNodeReplacements(
+              new Map([[segmentId, { nodes: normalizedNodes }]]),
+              {
+                expectedGenerations: new Map([[segmentId, fetchGeneration]]),
+              },
+            );
           }
           return normalizedNodes;
         },
