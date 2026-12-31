@@ -100,6 +100,18 @@ import {
 } from "#src/skeleton/frontend.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { SkeletonBrowseState } from "#src/skeleton/node_attributes.js";
+import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
+import {
+  COMPLETE_SKELETON_NODE_LIMIT,
+  SkeletonOverlaySegments,
+} from "#src/skeleton/spatial/overlay_segments.js";
+import {
+  PerspectiveViewSpatiallyIndexedSkeletonLayer,
+  SliceViewPanelSpatiallyIndexedSkeletonLayer,
+  SpatiallyIndexedSkeletonLayer,
+  type SpatiallyIndexedSkeletonLayerDisplayState,
+} from "#src/skeleton/spatial/skeleton_render_layer.js";
 import { DataType, VolumeType } from "#src/sliceview/volume/base.js";
 import { MultiscaleVolumeChunkSource } from "#src/sliceview/volume/frontend.js";
 import { SegmentationRenderLayer } from "#src/sliceview/volume/segmentation_renderlayer.js";
@@ -154,6 +166,7 @@ import {
   verifyOptionalObjectProperty,
   verifyString,
 } from "#src/util/json.js";
+import { MessageList, MessageSeverity } from "#src/util/message_list.js";
 import { Signal } from "#src/util/signal.js";
 import {
   SEGMENTATION_ERASE_SENTINEL,
@@ -453,8 +466,7 @@ export class SegmentationUserLayerColorGroupState
 
 class LinkedSegmentationGroupState<
   State extends
-    | SegmentationUserLayerGroupState
-    | SegmentationUserLayerColorGroupState,
+    SegmentationUserLayerGroupState | SegmentationUserLayerColorGroupState,
 >
   extends RefCounted
   implements WatchableValueInterface<State>
@@ -664,6 +676,11 @@ class SegmentationUserLayerDisplayState implements SegmentationDisplayState {
     0,
   );
   objectAlpha = trackableAlphaValue(1.0);
+  hiddenObjectAlpha = trackableAlphaValue(0.5);
+  spatialSkeletonSpacingTarget2d = trackableRenderScaleTarget(8);
+  spatialSkeletonSpacingTarget3d = trackableRenderScaleTarget(8);
+  spatialSkeletonSpacingHistogram2d = new RenderScaleHistogram();
+  spatialSkeletonSpacingHistogram3d = new RenderScaleHistogram();
   skeletonBrowse = new SkeletonBrowseState();
   ignoreNullVisibleSet = new TrackableBoolean(true, true);
   skeletonRenderingOptions: SkeletonRenderingOptions;
@@ -757,6 +774,11 @@ vColor = segmentColorUserShader(uint64_t(aID));
     }
     if (numIds === 0) return colors;
     const gl = this.layer.manager.chunkManager.chunkQueueManager.gl;
+    // The scissor or blend state of a panel that is drawing would return the previous lookup.
+    const scissorTestEnabled = gl.isEnabled(gl.SCISSOR_TEST);
+    const blendEnabled = gl.isEnabled(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
     try {
       const { shader, parameters, fallback } = this.getSegmentColorShader(
         emptySegmentColorShaderModule,
@@ -833,6 +855,8 @@ vColor = segmentColorUserShader(uint64_t(aID));
       gl.useProgram(null);
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      if (scissorTestEnabled) gl.enable(gl.SCISSOR_TEST);
+      if (blendEnabled) gl.enable(gl.BLEND);
     }
   };
 
@@ -881,6 +905,28 @@ class SegmentationPreviewRenderLayer extends VoxelEditingPreviewRenderLayerMixin
 const Base = UserLayerWithVoxelEditingMixin(
   UserLayerWithAnnotationsMixin(UserLayer),
 );
+// Equivalences reach a layer that refuses its own through a linked group root
+// or a segmentation graph.
+function reportUnsupportedEquivalences(
+  context: RefCounted,
+  loadedSubsource: LoadedDataSubsource,
+  segmentEquivalences: SharedDisjointUint64Sets,
+) {
+  const messages = new MessageList();
+  const update = () => {
+    messages.clearMessages();
+    if (segmentEquivalences.size === 0) return;
+    messages.addMessage({
+      severity: MessageSeverity.warning,
+      message:
+        "Segment equivalences are not supported by spatially indexed skeletons",
+    });
+  };
+  update();
+  context.registerDisposer(segmentEquivalences.changed.add(update));
+  context.registerDisposer(loadedSubsource.messages.addChild(messages));
+}
+
 export class SegmentationUserLayer extends Base {
   declare selectionState: SegmentationLayerSelectionState;
 
@@ -888,7 +934,9 @@ export class SegmentationUserLayer extends Base {
   voxelEditingPreviewRenderScaleHistogram = new RenderScaleHistogram();
   sliceViewRenderScaleTarget = trackableRenderScaleTarget(1);
   codeVisible = new TrackableBoolean(true);
+  readonly skeletonStore = new CompleteSkeletonStore();
   readonly skeletonNodeSelection: SkeletonNodeSelection;
+  readonly skeletonOverlaySegments: SkeletonOverlaySegments;
   readonly skeletonSourceConnection: SkeletonSourceConnection;
 
   graphConnection = new WatchableValue<
@@ -1018,7 +1066,16 @@ export class SegmentationUserLayer extends Base {
     this.displayState.objectAlpha.changed.add(
       this.specificationChanged.dispatch,
     );
+    this.displayState.hiddenObjectAlpha.changed.add(
+      this.specificationChanged.dispatch,
+    );
     this.displayState.skeletonBrowse.changed.add(
+      this.specificationChanged.dispatch,
+    );
+    this.displayState.spatialSkeletonSpacingTarget2d.changed.add(
+      this.specificationChanged.dispatch,
+    );
+    this.displayState.spatialSkeletonSpacingTarget3d.changed.add(
       this.specificationChanged.dispatch,
     );
     this.displayState.hoverHighlight.changed.add(
@@ -1081,10 +1138,27 @@ export class SegmentationUserLayer extends Base {
         segmentationGroupState: this.displayState.segmentationGroupState,
       }),
     );
+    this.skeletonOverlaySegments = this.registerDisposer(
+      new SkeletonOverlaySegments({
+        segmentationGroupState: this.displayState.segmentationGroupState,
+        inspectedSegmentId: this.skeletonNodeSelection.inspectedSegmentId,
+        skeletonStore: this.skeletonStore,
+        nodeLimit: COMPLETE_SKELETON_NODE_LIMIT,
+      }),
+    );
+    this.skeletonOverlaySegments.segmentsOverNodeLimit.changed.addOnce(() =>
+      StatusMessage.showTemporaryMessage(
+        "Some skeletons show less detail. See the Skeleton tab.",
+        5000,
+      ),
+    );
     this.skeletonSourceConnection = this.registerDisposer(
       new SkeletonSourceConnection({
+        skeletonStore: this.skeletonStore,
+        overlaySegments: this.skeletonOverlaySegments,
         skeletonNodeAccess: this.skeletonNodeAccess,
         getSkeletonSourceCount: () => this.getSkeletonLayers().length,
+        spatiallyIndexedSkeletonLayer: this.spatiallyIndexedSkeletonLayer,
       }),
     );
     registerSkeletonTabs(this);
@@ -1122,7 +1196,7 @@ export class SegmentationUserLayer extends Base {
             x instanceof MeshLayer ||
             x instanceof MultiscaleMeshLayer ||
             x instanceof PerspectiveViewSkeletonLayer ||
-            x instanceof SliceViewPanelSkeletonLayer,
+            x instanceof PerspectiveViewSpatiallyIndexedSkeletonLayer,
         ),
       { changed: this.layersChanged, value: this.renderLayers },
     ),
@@ -1140,8 +1214,36 @@ export class SegmentationUserLayer extends Base {
 
   readonly hasSkeletonsLayer = this.registerDisposer(
     makeCachedLazyDerivedWatchableValue(
-      (layers) => layers.some((x) => x instanceof PerspectiveViewSkeletonLayer),
+      (layers) =>
+        layers.some(
+          (x) =>
+            x instanceof PerspectiveViewSkeletonLayer ||
+            x instanceof SliceViewPanelSkeletonLayer ||
+            x instanceof PerspectiveViewSpatiallyIndexedSkeletonLayer ||
+            x instanceof SliceViewPanelSpatiallyIndexedSkeletonLayer,
+        ),
       { changed: this.layersChanged, value: this.renderLayers },
+    ),
+  );
+
+  readonly spatiallyIndexedSkeletonLayer = this.registerDisposer(
+    makeCachedLazyDerivedWatchableValue(
+      (layers): SpatiallyIndexedSkeletonLayer | undefined => {
+        for (const layer of layers) {
+          if (layer instanceof PerspectiveViewSpatiallyIndexedSkeletonLayer) {
+            return layer.base;
+          }
+        }
+        return undefined;
+      },
+      { changed: this.layersChanged, value: this.renderLayers },
+    ),
+  );
+
+  readonly hasSpatiallyIndexedSkeletonsLayer = this.registerDisposer(
+    makeCachedDerivedWatchableValue(
+      (skeletonLayer) => skeletonLayer !== undefined,
+      [this.spatiallyIndexedSkeletonLayer],
     ),
   );
 
@@ -1149,20 +1251,72 @@ export class SegmentationUserLayer extends Base {
 
   private getSkeletonLayers() {
     return this.renderLayers
-      .filter((layer) => layer instanceof PerspectiveViewSkeletonLayer)
+      .filter(
+        (layer) =>
+          layer instanceof PerspectiveViewSkeletonLayer ||
+          layer instanceof PerspectiveViewSpatiallyIndexedSkeletonLayer,
+      )
       .map((layer) => layer.base);
   }
 
+  private makeSpatiallyIndexedSkeletonLayers(
+    loadedSubsource: LoadedDataSubsource,
+    source: MultiscaleSpatiallyIndexedSkeletonSource,
+    displayState: SpatiallyIndexedSkeletonLayerDisplayState & {
+      localPosition: WatchableValueInterface<Float32Array>;
+    },
+  ): void {
+    if (source.getLevelSpecs().length === 0) {
+      return;
+    }
+    // One base serves 2D and 3D panels so their edit state stays consistent.
+    const base = new SpatiallyIndexedSkeletonLayer({
+      multiscaleSource: source,
+      displayState,
+      skeletonStore: this.skeletonStore,
+      overlaySegments: this.skeletonOverlaySegments,
+    });
+    loadedSubsource.addRenderLayer(
+      new PerspectiveViewSpatiallyIndexedSkeletonLayer(base.addRef()),
+    );
+    loadedSubsource.addRenderLayer(
+      new SliceViewPanelSpatiallyIndexedSkeletonLayer(
+        /* transfer ownership */ base,
+      ),
+    );
+  }
+
+  private hasLoadingDataSource() {
+    return this.dataSources.some(
+      (dataSource) =>
+        dataSource.spec.url.length > 0 && dataSource.loadState === undefined,
+    );
+  }
+
   activateDataSubsources(subsources: Iterable<LoadedDataSubsource>) {
+    const loadedSubsources = [...subsources];
+    const spatialSkeletonSubsource = loadedSubsources.find(
+      ({ subsourceEntry }) =>
+        subsourceEntry.subsource.spatialSkeleton !== undefined,
+    );
+    this.skeletonSourceConnection.sourceChanged(
+      spatialSkeletonSubsource?.subsourceEntry.subsource.spatialSkeleton,
+    );
     const updatedSegmentPropertyMaps: SegmentPropertyMap[] = [];
     const isGroupRoot =
       this.displayState.linkedSegmentationGroup.root.value === this;
     let updatedGraph: SegmentationGraphSource | undefined;
     let hasVolume = false;
-    for (const loadedSubsource of subsources) {
+    for (const loadedSubsource of loadedSubsources) {
       if (this.addStaticAnnotations(loadedSubsource)) continue;
-      const { volume, mesh, segmentPropertyMap, segmentationGraph, local } =
-        loadedSubsource.subsourceEntry.subsource;
+      const {
+        volume,
+        mesh,
+        spatialSkeleton,
+        segmentPropertyMap,
+        segmentationGraph,
+        local,
+      } = loadedSubsource.subsourceEntry.subsource;
       if (volume instanceof MultiscaleVolumeChunkSource) {
         switch (volume.dataType) {
           case DataType.FLOAT32:
@@ -1226,6 +1380,30 @@ export class SegmentationUserLayer extends Base {
             );
           }
         }, this.displayState.segmentationGroupState.value);
+      } else if (spatialSkeleton !== undefined) {
+        if (loadedSubsource !== spatialSkeletonSubsource) {
+          loadedSubsource.deactivate(
+            "Only one spatially indexed skeleton source is supported",
+          );
+          continue;
+        }
+        loadedSubsource.activate((context) => {
+          const displayState = {
+            ...this.displayState,
+            transform: loadedSubsource.getRenderLayerTransform(),
+            localPosition: this.localPosition,
+          };
+          this.makeSpatiallyIndexedSkeletonLayers(
+            loadedSubsource,
+            spatialSkeleton,
+            displayState,
+          );
+          reportUnsupportedEquivalences(
+            context,
+            loadedSubsource,
+            this.displayState.segmentationGroupState.value.segmentEquivalences,
+          );
+        }, this.displayState.segmentationGroupState.value);
       } else if (segmentPropertyMap !== undefined) {
         if (!isGroupRoot) {
           loadedSubsource.deactivate(
@@ -1275,6 +1453,21 @@ export class SegmentationUserLayer extends Base {
           loadedSubsource.deactivate(
             "Not supported on non-root linked segmentation layers",
           );
+        } else if (spatialSkeletonSubsource !== undefined) {
+          const wasConnected = loadedSubsource.activated !== undefined;
+          loadedSubsource.deactivate(
+            "Not supported on segmentation layers with spatially indexed skeletons",
+          );
+          if (wasConnected) {
+            this.displayState.segmentationGroupState.value.segmentEquivalences.clear();
+          }
+        } else if (
+          loadedSubsource.activated === undefined &&
+          this.hasLoadingDataSource()
+        ) {
+          // Connecting would rewrite the visible segments to group representatives
+          // before a spatially indexed skeleton source can refuse the equivalences.
+          continue;
         } else {
           if (updatedGraph !== undefined) {
             loadedSubsource.deactivate(
@@ -1394,8 +1587,17 @@ export class SegmentationUserLayer extends Base {
     this.displayState.objectAlpha.restoreState(
       specification[json_keys.OBJECT_ALPHA_JSON_KEY],
     );
+    this.displayState.hiddenObjectAlpha.restoreState(
+      specification[json_keys.HIDDEN_OPACITY_3D_JSON_KEY],
+    );
     this.displayState.skeletonBrowse.restoreState(
       specification[json_keys.SKELETON_BROWSE_JSON_KEY],
+    );
+    this.displayState.spatialSkeletonSpacingTarget2d.restoreState(
+      specification[json_keys.SKELETON_CROSS_SECTION_SPACING_JSON_KEY],
+    );
+    this.displayState.spatialSkeletonSpacingTarget3d.restoreState(
+      specification[json_keys.SKELETON_PROJECTION_SPACING_JSON_KEY],
     );
     this.displayState.baseSegmentColoring.restoreState(
       specification[json_keys.BASE_SEGMENT_COLORING_JSON_KEY],
@@ -1470,6 +1672,12 @@ export class SegmentationUserLayer extends Base {
     x[json_keys.OBJECT_ALPHA_JSON_KEY] = this.displayState.objectAlpha.toJSON();
     x[json_keys.SKELETON_BROWSE_JSON_KEY] =
       this.displayState.skeletonBrowse.toJSON();
+    x[json_keys.HIDDEN_OPACITY_3D_JSON_KEY] =
+      this.displayState.hiddenObjectAlpha.toJSON();
+    x[json_keys.SKELETON_CROSS_SECTION_SPACING_JSON_KEY] =
+      this.displayState.spatialSkeletonSpacingTarget2d.toJSON();
+    x[json_keys.SKELETON_PROJECTION_SPACING_JSON_KEY] =
+      this.displayState.spatialSkeletonSpacingTarget3d.toJSON();
     x[json_keys.HOVER_HIGHLIGHT_JSON_KEY] =
       this.displayState.hoverHighlight.toJSON();
     x[json_keys.BASE_SEGMENT_COLORING_JSON_KEY] =
@@ -1594,6 +1802,7 @@ export class SegmentationUserLayer extends Base {
       state.value = undefined;
     }
   }
+
   selectionStateToJson(state: this["selectionState"], forPython: boolean): any {
     const json = super.selectionStateToJson(state, forPython);
     this.skeletonNodeSelection.writeSelectionState(state, json);
@@ -1842,7 +2051,7 @@ registerVoxelEditingLayerControls(SegmentationUserLayer);
 registerLayerType(SegmentationUserLayer);
 registerVolumeLayerType(VolumeType.SEGMENTATION, SegmentationUserLayer);
 registerLayerTypeDetector((subsource) => {
-  if (subsource.mesh !== undefined) {
+  if (subsource.mesh !== undefined || subsource.spatialSkeleton !== undefined) {
     return { layerConstructor: SegmentationUserLayer, priority: 1 };
   }
   return undefined;

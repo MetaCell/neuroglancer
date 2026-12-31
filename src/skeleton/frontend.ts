@@ -17,6 +17,12 @@
 import { ChunkState, LayerChunkProgressInfo } from "#src/chunk_manager/base.js";
 import type { ChunkManager } from "#src/chunk_manager/frontend.js";
 import { Chunk, ChunkSource } from "#src/chunk_manager/frontend.js";
+import { HashMapUint64, type HashSetUint64 } from "#src/gpu_hash/hash_table.js";
+import {
+  GPUHashTable,
+  HashMapShaderManager,
+  HashSetShaderManager,
+} from "#src/gpu_hash/shader.js";
 import type { LayerView, VisibleLayerInfo } from "#src/layer/index.js";
 import type { PerspectivePanel } from "#src/perspective_view/panel.js";
 import type { PerspectiveViewRenderContext } from "#src/perspective_view/render_layer.js";
@@ -56,6 +62,7 @@ import {
 import type { SliceViewPanel } from "#src/sliceview/panel.js";
 import type { SliceViewPanelRenderContext } from "#src/sliceview/renderlayer.js";
 import { SliceViewPanelRenderLayer } from "#src/sliceview/renderlayer.js";
+import type { TrackableAlphaValue } from "#src/trackable_alpha.js";
 import { TrackableBoolean } from "#src/trackable_boolean.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
 import {
@@ -136,6 +143,8 @@ const tempCameraOffset = vec3.create();
 const tempCanonicalVoxelScaleMatrix = mat4.create();
 const tempCanonicalVoxelScale = vec3.create();
 const tempInverseCanonicalVoxelScale = vec3.create();
+const tempChunkOrigin = vec3.create();
+const tempChunkUpperBound = vec3.create();
 
 const DEFAULT_FRAGMENT_MAIN = `void main() {
   emitDefault();
@@ -154,36 +163,53 @@ void emitDefault() {
 // Colours stay straight-alpha until `premultiplyAlpha` at emission.
 const glsl_lineEmitter = `
 void emitRGBA(vec4 color) {
-  color.a *= uAlpha * getLineAlpha() * getCrossSectionFade();
-  emit(premultiplyAlpha(color), uPickID);
+  color.a *= getSegmentAlpha() * getLineAlpha() * getCrossSectionFade();
+  emit(premultiplyAlpha(color), vPickID);
 }
 `;
 
 const glsl_circleEmitter = `
 void emitRGBA(vec4 color) {
-  color.a *= uAlpha;
+  color.a *= getSegmentAlpha();
   // Keep the circle color in a local to avoid an ANGLE D3D11 compiler error.
   vec4 nodeColor = getCircleColor(color, color);
-  emit(premultiplyAlpha(nodeColor), uPickID);
+  emit(premultiplyAlpha(nodeColor), vPickID);
 }
 `;
 
 // A raycast silhouette has a sharp edge, so it needs no coverage alpha.
 const glsl_raycastEmitter = `
 void emitRGBA(vec4 color) {
-  color.a *= uAlpha;
+  color.a *= getSegmentAlpha();
   emit(premultiplyAlpha(vec4(color.rgb * raycastLightingFactor, color.a)),
-       raycastSurfaceDepth, uPickID);
+       raycastSurfaceDepth, vPickID);
 }
 `;
 
 const glsl_edgeVertexSetup = `
+highp uint pickOffset = uint(gl_InstanceID) * uPickInstanceStride;
+vPickID = uPickID + pickOffset;
 highp vec3 vertexA = readAttribute0(aVertexIndex.x);
 highp vec3 vertexB = readAttribute0(aVertexIndex.y);
 `;
 
+const glsl_isOutsideChunk = `
+bool isOutsideChunk(highp vec3 modelPosition) {
+  return any(lessThan(modelPosition, uChunkOrigin)) ||
+      any(greaterThanEqual(modelPosition, uChunkBound));
+}
+`;
+
+const glsl_moveShapeOffScreen = `{
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  return;
+}
+`;
+
 const glsl_nodeVertexSetup = `
 highp uint vertexIndex = uint(gl_InstanceID);
+highp uint pickOffset = vertexIndex * uPickInstanceStride;
+vPickID = uPickID + pickOffset;
 highp vec3 vertexPosition = readAttribute0(vertexIndex);
 `;
 
@@ -219,20 +245,42 @@ function getSkeletonNodeDiameter(mode: SkeletonRenderMode, lineWidth: number) {
   return hasEnlargedNodes(mode) ? Math.max(5, lineWidth * 2) : lineWidth;
 }
 
+export enum SkeletonGeometryKind {
+  // Each draw holds one segment, named by the draw.
+  SINGLE_SEGMENT,
+  // Each vertex names its segment.
+  SEGMENT_PER_VERTEX,
+  // Each vertex names its segment.
+  // Each draw is culled to its chunk bounds.
+  // Segments flagged EXCLUDED_FROM_CHUNKS are hidden.
+  SPATIAL_INDEX_CHUNK,
+}
+
+// Bit flags, combined per segment.
+export enum SkeletonSegmentState {
+  // Another pass draws the whole skeleton.
+  EXCLUDED_FROM_CHUNKS = 1,
+}
+
 export interface SkeletonShaderContext {
   readonly vertexAttributes: VertexAttributeRenderInfo[];
   readonly gl: GL;
   readonly displayState: Pick<
     SkeletonLayerDisplayState,
+    | "hiddenObjectAlpha"
     | "objectAlpha"
     | "segmentColorShaderControlState"
     | "segmentationColorUserShader"
+    | "segmentationGroupState"
     | "skeletonRenderingOptions"
   >;
+  readonly geometryKind: SkeletonGeometryKind;
+  readonly segmentStatesHashMap?: HashMapUint64;
 }
 
 export interface SkeletonGPUGeometry {
   vertexAttributeTextures: (WebGLTexture | null)[];
+  segmentIdTexture?: WebGLTexture | null;
   indexBuffer: GLBuffer;
   numIndices: number;
   numVertices: number;
@@ -251,10 +299,20 @@ export interface SkeletonDrawOptions {
   readonly binding: ViewBinding;
 }
 
+// A number picks the whole skeleton. Otherwise IDs count up per edge and per node.
+type SkeletonPickIds =
+  | number
+  | { readonly firstEdgePickId: number; readonly firstNodePickId: number };
+
 export interface SkeletonToDraw {
   readonly geometry: SkeletonGPUGeometry;
-  readonly colorSegmentId: bigint;
-  readonly pickId?: number;
+  readonly colorSegmentId?: bigint;
+  readonly pickIds?: SkeletonPickIds;
+  // The chunk spans `gridPosition * size` to `(gridPosition + 1) * size`.
+  readonly chunkBounds?: {
+    readonly gridPosition: vec3;
+    readonly size: vec3;
+  };
 }
 
 interface SkeletonShaderParameters {
@@ -296,6 +354,7 @@ export interface VertexAttributeRenderInfo extends VertexAttributeInfo {
 }
 
 const vertexAttributeSamplerSymbols: symbol[] = [];
+const segmentIdSamplerSymbol = Symbol("SkeletonShader.segmentIdTextureUnit");
 
 const vertexPositionTextureFormat = computeTextureFormat(
   new TextureFormat(),
@@ -308,8 +367,22 @@ export class RenderHelper extends RefCounted {
     "vertexData",
   );
   private vertexIdHelper;
+  private visibleSegmentsShaderManager = new HashSetShaderManager(
+    "visibleSegments",
+  );
+  private segmentStatesShaderManager = new HashMapShaderManager(
+    "segmentStates",
+  );
+  private emptySegmentStates = new HashMapUint64();
+  private gpuVisibleSegmentsHashTable: GPUHashTable<HashSetUint64>;
+  private gpuTemporaryVisibleSegmentsHashTable: GPUHashTable<HashSetUint64>;
+  private gpuSegmentStatesHashTable: GPUHashTable<HashMapUint64>;
   get vertexAttributes(): VertexAttributeRenderInfo[] {
     return this.base.vertexAttributes;
+  }
+
+  private get hasSegmentIdPerVertex() {
+    return this.base.geometryKind !== SkeletonGeometryKind.SINGLE_SEGMENT;
   }
 
   private defineCommonShader(
@@ -329,12 +402,10 @@ export class RenderHelper extends RefCounted {
     builder.require(projectionMatrixShaderModule);
     builder.addUniform("highp float", "uAlpha");
     builder.addUniform("highp uint", "uPickID");
-    builder.addUniform("highp uvec2", "uSegmentId");
+    builder.addVarying("highp uint", "vPickID", "flat");
+    builder.addUniform("highp uint", "uPickInstanceStride");
     this.defineAttributeAccess(builder);
     builder.addFragmentCode(`
-vec4 segmentColor() {
-  return segmentColorUserShader(uint64_t(uSegmentId));
-}
 vec4 premultiplyAlpha(vec4 color) {
   return ${this.targetIsSliceView ? "color" : "vec4(color.rgb * color.a, color.a)"};
 }
@@ -342,6 +413,97 @@ float getCrossSectionFade() {
   return ${this.getCrossSectionFadeFactor()};
 }
 `);
+    if (this.hasSegmentIdPerVertex) {
+      this.definePerVertexSegments(builder);
+    } else {
+      builder.addUniform("highp uvec2", "uSegmentId");
+      builder.addFragmentCode(`
+vec4 segmentColor() {
+  return segmentColorUserShader(uint64_t(uSegmentId));
+}
+highp float getSegmentAlpha() {
+  return uAlpha;
+}
+`);
+    }
+    if (this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK) {
+      builder.addUniform("highp vec3", "uChunkOrigin");
+      builder.addUniform("highp vec3", "uChunkBound");
+    }
+  }
+
+  private definePerVertexSegments(builder: ShaderBuilder) {
+    const fragment = false;
+    this.visibleSegmentsShaderManager.defineShader(builder, fragment);
+    this.segmentStatesShaderManager.defineShader(builder, fragment);
+    builder.addUniform("highp float", "uHiddenAlpha");
+    builder.addTextureSampler(
+      "usampler2D",
+      "uSegmentIdSampler",
+      segmentIdSamplerSymbol,
+    );
+    builder.addVertexCode(
+      this.textureAccessHelper.getAccessor(
+        "readSegmentId",
+        "uSegmentIdSampler",
+        DataType.UINT64,
+        1,
+      ),
+    );
+    builder.addVarying("highp uvec2", "vSegmentId", "flat");
+    builder.addVarying("highp float", "vSegmentAlpha", "flat");
+    const excludedFromChunksGlsl = this.hasSpatialChunkCull
+      ? `
+  uint64_t states;
+  if (${this.segmentStatesShaderManager.getFunctionName}(segmentId, states) &&
+      (states.value[0] & ${SkeletonSegmentState.EXCLUDED_FROM_CHUNKS}u) != 0u) return 0.0;`
+      : "";
+    builder.addVertexCode(`
+highp float lookUpSegmentAlpha(uint64_t segmentId) {${excludedFromChunksGlsl}
+  return ${this.visibleSegmentsShaderManager.hasFunctionName}(segmentId) ? uAlpha : uHiddenAlpha;
+}
+`);
+    builder.addFragmentCode(`
+vec4 segmentColor() {
+  return segmentColorUserShader(uint64_t(vSegmentId));
+}
+highp float getSegmentAlpha() {
+  return vSegmentAlpha;
+}
+`);
+  }
+
+  private enablePerVertexSegments(shader: ShaderProgram) {
+    const { gl } = this;
+    const { displayState } = this.base;
+    const segmentationGroupState = displayState.segmentationGroupState.value;
+    this.visibleSegmentsShaderManager.enable(
+      gl,
+      shader,
+      segmentationGroupState.useTemporaryVisibleSegments.value
+        ? this.gpuTemporaryVisibleSegmentsHashTable
+        : this.gpuVisibleSegmentsHashTable,
+    );
+    this.segmentStatesShaderManager.enable(
+      gl,
+      shader,
+      this.gpuSegmentStatesHashTable,
+    );
+    gl.uniform1f(
+      shader.uniform("uHiddenAlpha"),
+      displayState.hiddenObjectAlpha.value,
+    );
+  }
+
+  private disablePerVertexSegments(shader: ShaderProgram) {
+    const { gl } = this;
+    gl.activeTexture(
+      WebGL2RenderingContext.TEXTURE0 +
+        shader.textureUnit(segmentIdSamplerSymbol)!,
+    );
+    gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
+    this.visibleSegmentsShaderManager.disable(gl, shader);
+    this.segmentStatesShaderManager.disable(gl, shader);
   }
 
   private get featherWidthInPixels() {
@@ -390,6 +552,26 @@ float getCrossSectionFade() {
     };
 
     this.vertexIdHelper = this.registerDisposer(VertexIdHelper.get(this.gl));
+    const segmentationGroupState = displayState.segmentationGroupState.value;
+    this.gpuVisibleSegmentsHashTable = this.registerDisposer(
+      GPUHashTable.get(
+        this.gl,
+        segmentationGroupState.visibleSegments.hashTable,
+      ),
+    );
+    this.gpuTemporaryVisibleSegmentsHashTable = this.registerDisposer(
+      GPUHashTable.get(
+        this.gl,
+        segmentationGroupState.temporaryVisibleSegments.hashTable,
+      ),
+    );
+    this.gpuSegmentStatesHashTable = this.registerDisposer(
+      GPUHashTable.get(
+        this.gl,
+        base.segmentStatesHashMap ?? this.emptySegmentStates,
+      ),
+    );
+
     const raycastEnabled = this.registerDisposer(
       makeCachedDerivedWatchableValue(
         (mode: SkeletonRenderMode) => !targetIsSliceView && isRaycastMode(mode),
@@ -413,6 +595,7 @@ float getCrossSectionFade() {
         memoizeKey: {
           type: "skeleton/edge",
           vertexAttributes: this.vertexAttributes,
+          geometryKind: base.geometryKind,
         },
         defineShader: this.defineEdgeShader.bind(this),
       },
@@ -427,6 +610,7 @@ float getCrossSectionFade() {
         memoizeKey: {
           type: "skeleton/node",
           vertexAttributes: this.vertexAttributes,
+          geometryKind: base.geometryKind,
         },
         defineShader: this.defineNodeShader.bind(this),
       },
@@ -450,21 +634,48 @@ float getCrossSectionFade() {
     );
   }
 
+  private get hasSpatialChunkCull() {
+    return this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK;
+  }
+
+  // Hidden segments leave the vertex shader early, so they cost no pixels.
+  private segmentVertexSetupGlsl(indexExpression: string): string {
+    if (!this.hasSegmentIdPerVertex) return "";
+    return `
+vSegmentId = readSegmentId(${indexExpression}).value;
+vSegmentAlpha = lookUpSegmentAlpha(uint64_t(vSegmentId));
+if (vSegmentAlpha <= 0.0) ${glsl_moveShapeOffScreen}`;
+  }
+
+  private nodeChunkCullGlsl(builder: ShaderBuilder): string {
+    if (!this.hasSpatialChunkCull) return "";
+    builder.addVertexCode(glsl_isOutsideChunk);
+    return `if (isOutsideChunk(vertexPosition)) ${glsl_moveShapeOffScreen}`;
+  }
+
   private defineEdgeLineGeometry(builder: ShaderBuilder): SkeletonGeometry {
     defineLineShader(builder, { endpointClipping: true });
     builder.addUniform("highp float", "uLineWidth");
     builder.addFragmentCode(glsl_lineEmitter);
-    const vertexMain =
+    let vertexMain =
       glsl_edgeVertexSetup +
+      this.segmentVertexSetupGlsl("aVertexIndex.x") +
       `
 emitLine(uProjection, vertexA, vertexB, uLineWidth,
          uNodeClipPixelRadius, uNodeClipPixelRadius);
 highp uint lineEndpointIndex = getLineEndpointIndex();
 highp uint vertexIndex = aVertexIndex.x * (1u - lineEndpointIndex) + aVertexIndex.y * lineEndpointIndex;
 `;
+    let fragmentSetup = "";
+    if (this.hasSpatialChunkCull) {
+      builder.addFragmentCode(glsl_isOutsideChunk);
+      builder.addVarying("highp vec3", "vCullPos");
+      vertexMain += `vCullPos = mix(vertexA, vertexB, float(lineEndpointIndex));\n`;
+      fragmentSetup = `if (isOutsideChunk(vCullPos)) discard;\n`;
+    }
     return {
       vertexMain,
-      fragmentSetup: "",
+      fragmentSetup,
       attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
     };
   }
@@ -474,8 +685,9 @@ highp uint vertexIndex = aVertexIndex.x * (1u - lineEndpointIndex) + aVertexInde
     builder.addUniform("highp float", "uEdgePixelRadius");
     builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
     builder.addFragmentCode(glsl_raycastEmitter);
-    const vertexMain =
+    let vertexMain =
       glsl_edgeVertexSetup +
+      this.segmentVertexSetupGlsl("aVertexIndex.x") +
       `
 highp vec3 canonicalVertexA = (uModelToCanonicalVoxel * vec4(vertexA, 1.0)).xyz;
 highp vec3 canonicalVertexB = (uModelToCanonicalVoxel * vec4(vertexB, 1.0)).xyz;
@@ -485,9 +697,17 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
                 getRaycastRadiusForPixels(canonicalVertexA, uNodeClipPixelRadius),
                 getRaycastRadiusForPixels(canonicalVertexB, uNodeClipPixelRadius));
 `;
+    let fragmentSetup = glsl_raycastFragmentSetup;
+    if (this.hasSpatialChunkCull) {
+      builder.addFragmentCode(glsl_isOutsideChunk);
+      builder.addVarying("highp vec3", "vCullPosA", "flat");
+      builder.addVarying("highp vec3", "vCullPosB", "flat");
+      vertexMain += `vCullPosA = vertexA;\nvCullPosB = vertexB;\n`;
+      fragmentSetup += `if (isOutsideChunk(mix(vCullPosA, vCullPosB, raycastConeAxialFraction))) discard;\n`;
+    }
     return {
       vertexMain,
-      fragmentSetup: glsl_raycastFragmentSetup,
+      fragmentSetup,
       attributeAccess: SkeletonAttributeAccess.CONE_ENDPOINTS,
     };
   }
@@ -513,6 +733,8 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
     builder.addFragmentCode(glsl_circleEmitter);
     const vertexMain =
       glsl_nodeVertexSetup +
+      this.nodeChunkCullGlsl(builder) +
+      this.segmentVertexSetupGlsl("vertexIndex") +
       `emitCircle(uProjection * vec4(vertexPosition, 1.0), uNodeDiameter, 0.0);\n`;
     return {
       vertexMain,
@@ -528,6 +750,8 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
     builder.addFragmentCode(glsl_raycastEmitter);
     const vertexMain =
       glsl_nodeVertexSetup +
+      this.nodeChunkCullGlsl(builder) +
+      this.segmentVertexSetupGlsl("vertexIndex") +
       `
 highp vec3 canonicalPosition = (uModelToCanonicalVoxel * vec4(vertexPosition, 1.0)).xyz;
 emitRaycastSphere(
@@ -698,6 +922,7 @@ emitRaycastSphere(
     const hasNodeShader = hasShader(nodeShaderResult);
     if (!hasEdgeShader && !hasNodeShader) return;
     const skeletons = collectSkeletons();
+    this.checkSkeletons(skeletons);
     this.vertexIdHelper.enable();
     // All edges, then all nodes, so that each shader is bound once per draw.
     if (hasEdgeShader) {
@@ -711,6 +936,24 @@ emitRaycastSphere(
       this.endPass(nodeShaderResult);
     }
     this.vertexIdHelper.disable();
+  }
+
+  private checkSkeletons(skeletons: readonly SkeletonToDraw[]) {
+    const { geometryKind } = this.base;
+    for (const skeleton of skeletons) {
+      if (
+        geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK &&
+        skeleton.chunkBounds === undefined
+      ) {
+        throw new Error("A spatial index chunk is drawn without its bounds.");
+      }
+      if (
+        geometryKind === SkeletonGeometryKind.SINGLE_SEGMENT &&
+        skeleton.colorSegmentId === undefined
+      ) {
+        throw new Error("A single-segment skeleton is drawn without its ID.");
+      }
+    }
   }
 
   // The two shaders can assign one texture unit to different textures, so each
@@ -739,6 +982,7 @@ emitRaycastSphere(
       );
     }
     gl.uniform1f(shader.uniform("uAlpha"), displayState.objectAlpha.value);
+    gl.uniform1ui(shader.uniform("uPickInstanceStride"), 0);
     shaderControlState.activeControls.trackShader(
       { ...pass, parameters: parameters.skeletonShaderBuilderState },
       binding,
@@ -756,6 +1000,7 @@ emitRaycastSphere(
       { fallback, binding },
       parameters.segmentColorParameters,
     );
+    if (this.hasSegmentIdPerVertex) this.enablePerVertexSegments(shader);
   }
 
   private endPass({ shader, parameters }: SkeletonPass) {
@@ -767,6 +1012,7 @@ emitRaycastSphere(
       );
       gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
     }
+    if (this.hasSegmentIdPerVertex) this.disablePerVertexSegments(shader);
     this.base.displayState.segmentationColorUserShader.disable(
       gl,
       shader,
@@ -798,6 +1044,7 @@ emitRaycastSphere(
       const { geometry } = skeleton;
       this.bindGeometryTextures(shader, geometry);
       this.setSkeletonUniforms(shader, skeleton);
+      this.setEdgePickUniforms(shader, skeleton.pickIds);
       geometry.indexBuffer.bindToVertexAttribI(
         vertexIndexAttribute,
         2,
@@ -835,6 +1082,7 @@ emitRaycastSphere(
       const { geometry } = skeleton;
       this.bindGeometryTextures(shader, geometry);
       this.setSkeletonUniforms(shader, skeleton);
+      this.setNodePickUniforms(shader, skeleton.pickIds);
       if (useRaycast) {
         drawQuads(gl, 1, geometry.numVertices);
       } else {
@@ -845,7 +1093,7 @@ emitRaycastSphere(
 
   private bindGeometryTextures(
     shader: ShaderProgram,
-    { vertexAttributeTextures }: SkeletonGPUGeometry,
+    { vertexAttributeTextures, segmentIdTexture }: SkeletonGPUGeometry,
   ) {
     const { gl } = this;
     for (let i = 0; i < this.vertexAttributes.length; ++i) {
@@ -858,20 +1106,74 @@ emitRaycastSphere(
         vertexAttributeTextures[i],
       );
     }
+    if (this.hasSegmentIdPerVertex) {
+      gl.activeTexture(
+        WebGL2RenderingContext.TEXTURE0 +
+          shader.textureUnit(segmentIdSamplerSymbol)!,
+      );
+      gl.bindTexture(
+        WebGL2RenderingContext.TEXTURE_2D,
+        segmentIdTexture ?? null,
+      );
+    }
+  }
+
+  private setEdgePickUniforms(
+    shader: ShaderProgram,
+    pickIds: SkeletonPickIds | undefined,
+  ) {
+    if (pickIds === undefined) return;
+    if (typeof pickIds === "number") {
+      this.setPickUniforms(shader, pickIds, 0);
+    } else {
+      this.setPickUniforms(shader, pickIds.firstEdgePickId, 1);
+    }
+  }
+
+  private setNodePickUniforms(
+    shader: ShaderProgram,
+    pickIds: SkeletonPickIds | undefined,
+  ) {
+    if (pickIds === undefined) return;
+    if (typeof pickIds === "number") {
+      this.setPickUniforms(shader, pickIds, 0);
+    } else {
+      this.setPickUniforms(shader, pickIds.firstNodePickId, 1);
+    }
+  }
+
+  private setPickUniforms(
+    shader: ShaderProgram,
+    pickId: number,
+    stride: number,
+  ) {
+    this.gl.uniform1ui(shader.uniform("uPickID"), pickId);
+    this.gl.uniform1ui(shader.uniform("uPickInstanceStride"), stride);
   }
 
   private setSkeletonUniforms(
     shader: ShaderProgram,
-    { colorSegmentId, pickId }: SkeletonToDraw,
+    { colorSegmentId, chunkBounds }: SkeletonToDraw,
   ) {
     const { gl } = this;
-    gl.uniform2ui(
-      shader.uniform("uSegmentId"),
-      Number(colorSegmentId & 0xffffffffn),
-      Number(colorSegmentId >> 32n),
-    );
-    if (pickId !== undefined) {
-      gl.uniform1ui(shader.uniform("uPickID"), pickId);
+    if (colorSegmentId !== undefined) {
+      gl.uniform2ui(
+        shader.uniform("uSegmentId"),
+        Number(colorSegmentId & 0xffffffffn),
+        Number(colorSegmentId >> 32n),
+      );
+    }
+    if (chunkBounds !== undefined) {
+      const origin = vec3.mul(
+        tempChunkOrigin,
+        chunkBounds.gridPosition,
+        chunkBounds.size,
+      );
+      gl.uniform3fv(shader.uniform("uChunkOrigin"), origin);
+      gl.uniform3fv(
+        shader.uniform("uChunkBound"),
+        vec3.add(tempChunkUpperBound, origin, chunkBounds.size),
+      );
     }
   }
 }
@@ -966,6 +1268,7 @@ export class SkeletonRenderingOptions implements Trackable {
 }
 
 export interface SkeletonLayerDisplayState extends SegmentationDisplayState3D {
+  hiddenObjectAlpha: TrackableAlphaValue;
   skeletonRenderingOptions: SkeletonRenderingOptions;
 }
 
@@ -979,6 +1282,7 @@ export class SkeletonLayer
   // Replaced on each new skeleton, so the nodes of at most one stay in memory.
   private lastChunkNodes = new WeakMap<SkeletonChunk, SkeletonChunkNodes>();
   vertexAttributes: VertexAttributeRenderInfo[];
+  readonly geometryKind = SkeletonGeometryKind.SINGLE_SEGMENT;
 
   get visibility() {
     return this.sharedObject.visibility;
@@ -1102,7 +1406,7 @@ export class SkeletonLayer
       displayState,
       layer,
       renderContext.emitPickID ? renderContext.pickIDs : undefined,
-      (objectId, pickId, colorSegmentId) => {
+      (objectId, pickIds, colorSegmentId) => {
         const skeleton = skeletons.get(getObjectKey(objectId));
         if (
           skeleton === undefined ||
@@ -1113,7 +1417,7 @@ export class SkeletonLayer
         visibleSkeletons.push({
           geometry: skeleton,
           colorSegmentId,
-          pickId,
+          pickIds,
         });
       },
     );
@@ -1149,6 +1453,14 @@ export class SkeletonLayer
   }
 }
 
+export function skeletonEmitsAlpha(displayState: SkeletonLayerDisplayState) {
+  return (
+    stripComments(displayState.skeletonRenderingOptions.shader.value).includes(
+      "emitRGBA",
+    ) || displayState.segmentationColorUserShader.mayReturnAlpha
+  );
+}
+
 export class PerspectiveViewSkeletonLayer extends PerspectiveViewRenderLayer {
   private renderHelper: RenderHelper;
   private renderOptions: ViewSpecificSkeletonRenderingOptions;
@@ -1178,12 +1490,12 @@ export class PerspectiveViewSkeletonLayer extends PerspectiveViewRenderLayer {
   get isTransparent() {
     const { displayState } = this.base;
     return (
-      displayState.objectAlpha.value < 1.0 ||
-      stripComments(
-        displayState.skeletonRenderingOptions.shader.value,
-      ).includes("emitRGBA") ||
-      displayState.segmentationColorUserShader.mayReturnAlpha
+      displayState.objectAlpha.value < 1.0 || skeletonEmitsAlpha(displayState)
     );
+  }
+
+  get transparentPickEnabled() {
+    return this.base.displayState.transparentPickEnabled.value;
   }
 
   draw(

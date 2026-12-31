@@ -20,6 +20,8 @@ export interface SkeletonChunkData {
   vertexPositions: Float32Array | null;
   vertexAttributes: TypedNumberArray[] | null;
   indices: Uint32Array | null;
+  nodeIds?: BigUint64Array;
+  segmentIds?: BigUint64Array;
 }
 
 /** Includes the vertex positions. */
@@ -80,8 +82,18 @@ export function serializeSkeletonChunkData(
       transfers.push(vertexPositions.buffer);
     }
   }
+
+  if (data.nodeIds) {
+    msg.nodeIds = data.nodeIds;
+    transfers.push(data.nodeIds.buffer);
+  }
+  if (data.segmentIds) {
+    msg.segmentIds = data.segmentIds;
+    transfers.push(data.segmentIds.buffer);
+  }
 }
 
 export function freeSkeletonChunkSystemMemory(data: SkeletonChunkData): void {
   data.vertexPositions = data.indices = data.vertexAttributes = null;
+  data.nodeIds = data.segmentIds = undefined;
 }
