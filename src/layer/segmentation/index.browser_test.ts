@@ -113,4 +113,32 @@ describe("Skeleton tab", () => {
     tab.visibility.value = WatchableVisibilityPriority.VISIBLE;
     expect(tab.element.textContent).toContain("1 branch, 2 nodes");
   });
+
+  it("scrolls the row of a newly selected node to the middle of the list", async () => {
+    const layer = makeSegmentationLayer();
+    vi.spyOn(layer.skeletonNodeAccess, "value", "get").mockReturnValue(
+      makeLoadedSkeletonAccess(300),
+    );
+    layer.displayState.skeletonBrowse.nodeFilter.value =
+      SkeletonNodeFilterType.NONE;
+    const tab = resources.registerDisposer(new SkeletonTab(layer));
+    tab.element.style.height = "400px";
+    document.body.appendChild(tab.element);
+    layer.selectSegment(7n, true);
+
+    layer.skeletonNodeSelection.select(150n, true, { segmentId: 7n });
+
+    await vi.waitFor(() => {
+      const row = tab.element.querySelector("[data-selected=true]")!;
+      expect(row.textContent).toContain("150");
+      const rowRect = row.getBoundingClientRect();
+      const listRect = tab.element
+        .querySelector(".neuroglancer-skeleton-tree")!
+        .getBoundingClientRect();
+      const offsetFromMiddle =
+        (rowRect.top + rowRect.bottom) / 2 -
+        (listRect.top + listRect.bottom) / 2;
+      expect(Math.abs(offsetFromMiddle)).toBeLessThan(40);
+    });
+  });
 });

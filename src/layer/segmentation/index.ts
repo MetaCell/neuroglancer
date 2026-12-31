@@ -39,8 +39,8 @@ import type { LoadedDataSubsource } from "#src/layer/layer_data_source.js";
 import { layerDataSourceSpecificationFromJson } from "#src/layer/layer_data_source.js";
 import * as json_keys from "#src/layer/segmentation/json_keys.js";
 import { registerLayerControls } from "#src/layer/segmentation/layer_controls.js";
-import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
-import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton_source_connection.js";
+import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton/node_selection.js";
+import { SkeletonSourceConnection } from "#src/layer/segmentation/skeleton/source_connection.js";
 import { registerVoxelEditingLayerControls } from "#src/layer/voxel_editing/controls.js";
 import { UserLayerWithVoxelEditingMixin } from "#src/layer/voxel_editing/index.js";
 import {

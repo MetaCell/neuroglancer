@@ -27,7 +27,7 @@ import type {
 import {
   getNodeIdFromLayerSelectionState,
   getSegmentIdFromLayerSelectionValue,
-} from "#src/layer/segmentation/skeleton_node_selection.js";
+} from "#src/layer/segmentation/skeleton/node_selection.js";
 import {
   isSkeletonNodeTrueEnd,
   classifySkeletonDisplayNodeType,

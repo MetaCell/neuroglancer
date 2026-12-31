@@ -24,7 +24,7 @@ import type {
 } from "#src/layer/index.js";
 import { TrackableDataSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
-import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton_node_selection.js";
+import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton/node_selection.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { WatchableValue } from "#src/trackable_value.js";

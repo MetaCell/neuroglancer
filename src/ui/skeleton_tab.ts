@@ -31,11 +31,11 @@ import { getSegmentEquivalences } from "#src/segmentation_display_state/base.js"
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
-import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
 import {
   getSkeletonNodeFilterDescription,
   getSkeletonNodeFilterLabel,
   getSkeletonNodeTypeLabel,
+  isSkeletonNodeTrueEnd,
   type SkeletonNodeFilterType,
 } from "#src/skeleton/node_attributes.js";
 import { StatusMessage } from "#src/status.js";
@@ -63,1015 +63,896 @@ import { Tab } from "#src/widget/tab_view.js";
 import type { VirtualListSource } from "#src/widget/virtual_list.js";
 import { VirtualList } from "#src/widget/virtual_list.js";
 
+const MAX_SCROLL_RETRY_FRAMES = 6;
+const SCROLL_CENTER_EPSILON = 2;
+
+function makeElement(
+  tagName: "div" | "span",
+  className: string,
+  textContent = "",
+) {
+  const element = document.createElement(tagName);
+  element.className = className;
+  element.textContent = textContent;
+  return element;
+}
+
+function getListItemKey(item: SkeletonListItem) {
+  switch (item.kind) {
+    case "segment":
+      return `segment:${item.segmentState.segmentId}`;
+    case "node":
+      return `node:${item.row.node.nodeId}`;
+    case "empty":
+      return `empty:${item.text}`;
+  }
+}
+
+function getSegmentSelectionTitle(segmentId: bigint) {
+  return (
+    `segment ${segmentId}\n` +
+    `Ctrl+right-click to pin selection\n` +
+    `Ctrl+shift+right-click to unpin`
+  );
+}
+
+function isFromLoopNeighbors(event: Event) {
+  const { target } = event;
+  return (
+    target instanceof HTMLElement &&
+    target.closest(".neuroglancer-skeleton-node-loop-neighbors") !== null
+  );
+}
+
+interface NavigationButtonDefinition {
+  readonly svg: string;
+  readonly title: string;
+  readonly navigation: SkeletonNavigation;
+}
+
+const NAVIGATION_BUTTONS: readonly NavigationButtonDefinition[] = [
+  {
+    svg: svg_origin,
+    title: "Go to root",
+    navigation: SkeletonNavigation.ROOT,
+  },
+  {
+    svg: svg_chevrons_left,
+    title: "Go up to the nearest branch point, or to the root",
+    navigation: SkeletonNavigation.BRANCH_START,
+  },
+  {
+    svg: svg_chevrons_right,
+    title: "Go down to the next branch point or leaf",
+    navigation: SkeletonNavigation.BRANCH_END,
+  },
+  {
+    svg: svg_retweet,
+    title: "Cycle through level nodes",
+    navigation: SkeletonNavigation.NEXT_LEVEL_NODE,
+  },
+  {
+    svg: svg_arrow_left,
+    title: "Go to parent",
+    navigation: SkeletonNavigation.PARENT,
+  },
+  {
+    svg: svg_arrow_right,
+    title: "Go to child",
+    navigation: SkeletonNavigation.CHILD,
+  },
+  {
+    svg: svg_chevron_right,
+    title: "Go to nearest unfinished leaf node",
+    navigation: SkeletonNavigation.NEAREST_OPEN_LEAF,
+  },
+];
+
+function makeIconButton(svg: string, title: string, onClick: () => void) {
+  const button = document.createElement("button");
+  button.className = "neuroglancer-skeleton-icon-button";
+  button.type = "button";
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.appendChild(makeIcon({ svg, title, clickable: false }));
+  button.addEventListener("click", onClick);
+  return button;
+}
+
 export class SkeletonTab extends Tab {
+  private readonly queryInput = document.createElement("input");
+  private readonly filterSelect: HTMLSelectElement;
+  private readonly navigationButtons: readonly HTMLButtonElement[];
+  private readonly nodeCounts = document.createElement("div");
+  private readonly disconnectedBadge = document.createElement("div");
+  private shownNodes: readonly SkeletonNode[] | undefined;
+  private inspectionAllowed = false;
+  private refreshWhenShown = false;
+  private listItems: SkeletonListItem[] = [];
+  private listIndexByNodeId: ReadonlyMap<bigint, number> = new Map();
+  private hoveredListNodeId: bigint | undefined;
+  private readonly listChanged = new Signal<
+    (splices: ArraySpliceOp[]) => void
+  >();
+  private readonly listRenderChanged = new Signal();
+  private readonly listSource: VirtualListSource = {
+    length: 0,
+    render: (index) => this.renderListItem(this.listItems[index]),
+    changed: this.listChanged,
+    renderChanged: this.listRenderChanged,
+  };
+  private readonly virtualList = this.registerDisposer(
+    new VirtualList({ source: this.listSource }),
+  );
+  // Stays set until the list holds the selected node and has centered it.
+  private scrollToSelectedPending = false;
+  private scrollRetryHandle: number | undefined;
+  private scrollRetriesRemaining = 0;
+  private scrollRetryNodeId: bigint | undefined;
+
   constructor(public layer: SegmentationUserLayer) {
     super();
-    const { element } = this;
-    element.classList.add("neuroglancer-skeleton-tab");
+    this.filterSelect = this.makeFilterSelect();
+    this.navigationButtons = this.makeNavigationButtons();
+    this.buildElement();
+    this.bindQueryInput();
+    this.registerRefreshSignals();
+    this.registerDisposer(() => this.cancelScrollRetry());
+    this.updateInspectionAllowed();
+    this.refresh();
+  }
 
-    const makeIconButton = (
-      parent: HTMLElement,
-      svg: string,
-      title: string,
-      onClick: () => void,
-    ) => {
-      const button = document.createElement("button");
-      button.className = "neuroglancer-skeleton-icon-button";
-      button.type = "button";
-      button.title = title;
-      button.setAttribute("aria-label", title);
-      button.appendChild(makeIcon({ svg, title, clickable: false }));
-      button.addEventListener("click", () => onClick());
-      parent.appendChild(button);
-      return button;
-    };
-    const navTools = document.createElement("div");
-    navTools.className = "neuroglancer-skeleton-nav-tools";
-
-    const nodesSection = document.createElement("div");
-    nodesSection.className = "neuroglancer-skeleton-section";
-    const filterInput = document.createElement("input");
-    filterInput.type = "text";
-    filterInput.placeholder = "Enter node ID or description";
-    filterInput.className = "neuroglancer-skeleton-filter";
-    const nodeQuery = layer.displayState.skeletonBrowse.nodeQuery;
-    const nodeFilterTypeModel = layer.displayState.skeletonBrowse.nodeFilter;
-    filterInput.value = nodeQuery.value;
-    const nodeFilterTypeWidget = this.registerDisposer(
-      new EnumSelectWidget(nodeFilterTypeModel),
-    );
-    nodeFilterTypeWidget.element.classList.add(
+  private makeFilterSelect() {
+    const { nodeFilter } = this.layer.displayState.skeletonBrowse;
+    const { element } = this.registerDisposer(new EnumSelectWidget(nodeFilter));
+    element.classList.add(
       "neuroglancer-layer-control-control",
       "neuroglancer-skeleton-filter-select",
     );
-    nodeFilterTypeWidget.element.setAttribute(
-      "aria-label",
-      "Filter loaded nodes by node type",
-    );
-    const filterTitleLines = ["Filter loaded nodes by node type."];
-    for (const option of nodeFilterTypeWidget.element.options) {
-      const filterType = nodeFilterTypeModel.enumType[
+    element.setAttribute("aria-label", "Filter loaded nodes by node type");
+    const titleLines = ["Filter loaded nodes by node type."];
+    for (const option of element.options) {
+      const filterType = nodeFilter.enumType[
         option.value.toUpperCase()
       ] as SkeletonNodeFilterType;
       const label = getSkeletonNodeFilterLabel(filterType);
       option.textContent = label;
-      filterTitleLines.push(
+      titleLines.push(
         `${label}: ${getSkeletonNodeFilterDescription(filterType)}`,
       );
     }
-    nodeFilterTypeWidget.element.title = filterTitleLines.join("\n");
-    const nodeFilterTypeRow = document.createElement("label");
-    nodeFilterTypeRow.className = "neuroglancer-skeleton-filter-row";
-    const nodeFilterTypeLabel = document.createElement("span");
-    nodeFilterTypeLabel.className = "neuroglancer-skeleton-filter-label";
-    nodeFilterTypeLabel.textContent = "Filter";
-    nodeFilterTypeRow.appendChild(nodeFilterTypeLabel);
-    nodeFilterTypeRow.appendChild(nodeFilterTypeWidget.element);
-    const nodesNavigationBar = document.createElement("div");
-    nodesNavigationBar.className = "neuroglancer-skeleton-navigation-bar";
-    const nodesSummaryBar = document.createElement("div");
-    nodesSummaryBar.className = "neuroglancer-skeleton-summary-bar";
-    const nodesSummary = document.createElement("div");
-    nodesSummary.className = "neuroglancer-skeleton-summary";
-    const disconnectedBadge = document.createElement("div");
+    element.title = titleLines.join("\n");
+    return element;
+  }
+
+  private makeNavigationButtons() {
+    return NAVIGATION_BUTTONS.map(({ svg, title, navigation }) =>
+      makeIconButton(svg, title, () =>
+        this.layer.skeletonNodeSelection.navigate(navigation),
+      ),
+    );
+  }
+
+  private buildElement() {
+    const { queryInput, disconnectedBadge } = this;
+    queryInput.type = "text";
+    queryInput.placeholder = "Enter node ID or description";
+    queryInput.className = "neuroglancer-skeleton-filter";
+
+    const filterLabel = document.createElement("span");
+    filterLabel.className = "neuroglancer-skeleton-filter-label";
+    filterLabel.textContent = "Filter";
+    const filterRow = document.createElement("label");
+    filterRow.className = "neuroglancer-skeleton-filter-row";
+    filterRow.append(filterLabel, this.filterSelect);
+
+    const navigationTools = document.createElement("div");
+    navigationTools.className = "neuroglancer-skeleton-nav-tools";
+    navigationTools.append(...this.navigationButtons);
+    const navigationBar = document.createElement("div");
+    navigationBar.className = "neuroglancer-skeleton-navigation-bar";
+    navigationBar.appendChild(navigationTools);
+
+    this.nodeCounts.className = "neuroglancer-skeleton-summary";
     disconnectedBadge.className = "neuroglancer-skeleton-disconnected";
     disconnectedBadge.textContent = "Disconnected";
     disconnectedBadge.hidden = true;
-    let virtualItems: SkeletonListItem[] = [];
-    let renderVirtualListItem = (
-      _item: SkeletonListItem | undefined,
-    ): HTMLElement => document.createElement("div");
-    const virtualListChanged = new Signal<(splices: ArraySpliceOp[]) => void>();
-    const virtualListRenderChanged = new Signal();
-    const virtualListSource: VirtualListSource = {
-      length: 0,
-      render: (index) => renderVirtualListItem(virtualItems[index]),
-      changed: virtualListChanged,
-      renderChanged: virtualListRenderChanged,
-    };
-    const nodesList = this.registerDisposer(
-      new VirtualList({ source: virtualListSource }),
+    const summaryBar = document.createElement("div");
+    summaryBar.className = "neuroglancer-skeleton-summary-bar";
+    summaryBar.append(this.nodeCounts, disconnectedBadge);
+
+    const listElement = this.virtualList.element;
+    listElement.className = "neuroglancer-skeleton-tree";
+    const nodesSection = document.createElement("div");
+    nodesSection.className = "neuroglancer-skeleton-section";
+    nodesSection.append(
+      queryInput,
+      filterRow,
+      navigationBar,
+      summaryBar,
+      listElement,
     );
-    nodesList.element.className = "neuroglancer-skeleton-tree";
-    nodesSection.appendChild(filterInput);
-    nodesSection.appendChild(nodeFilterTypeRow);
-    nodesNavigationBar.appendChild(navTools);
-    nodesSection.appendChild(nodesNavigationBar);
-    nodesSummaryBar.appendChild(nodesSummary);
-    nodesSummaryBar.appendChild(disconnectedBadge);
-    nodesSection.appendChild(nodesSummaryBar);
-    nodesSection.appendChild(nodesList.element);
-    element.appendChild(nodesSection);
+    this.element.classList.add("neuroglancer-skeleton-tab");
+    this.element.appendChild(nodesSection);
+  }
 
-    let activeSegmentId: bigint | undefined;
-    let selectedSegmentDetailsUnavailable = false;
-    let nodesBySegment = new Map<bigint, readonly SkeletonNode[]>();
-    let inspectionAllowed = false;
-    let refreshWhenShown = false;
-    let pendingScrollToSelectedNode = false;
-    const MAX_SCROLL_RETRY_FRAMES = 6;
-    const SCROLL_CENTER_EPSILON = 2;
-    let scrollRetryHandle: number | undefined;
-    let scrollRetriesRemaining = 0;
-    let scrollRetryNodeId: bigint | undefined;
-    let loadedNodeSummarySuffix = "";
-    let hoveredListNodeId: bigint | undefined;
-    const listIndexByNodeId = new Map<bigint, number>();
-    const segmentColorScratch = new Float32Array(4);
-
-    const getSkeletonTransform = () => {
-      const transform =
-        layer.skeletonNodeAccess.value?.displayState.transform.value;
-      return transform !== undefined && transform.error === undefined
-        ? transform
-        : undefined;
-    };
-
-    const getCoordinateDimensionHeaders = (): string[] => {
-      const transform = getSkeletonTransform();
-      if (transform === undefined) return ["x", "y", "z"];
-      const globalCoordSpace = layer.manager.root.coordinateSpace.value;
-      const localCoordSpace = layer.localCoordinateSpace.value;
-      return transform.layerDimensionNames.map((name, renderDim) => {
-        for (
-          let g = 0;
-          g < transform.globalToRenderLayerDimensions.length;
-          g++
-        ) {
-          if (transform.globalToRenderLayerDimensions[g] === renderDim) {
-            return `${name} (${formatScaleWithUnitAsString(globalCoordSpace.scales[g], globalCoordSpace.units[g], { precision: 2 })})`;
-          }
-        }
-        for (
-          let l = 0;
-          l < transform.localToRenderLayerDimensions.length;
-          l++
-        ) {
-          if (transform.localToRenderLayerDimensions[l] === renderDim) {
-            return `${name} (${formatScaleWithUnitAsString(localCoordSpace.scales[l], localCoordSpace.units[l], { precision: 2 })})`;
-          }
-        }
-        return name;
-      });
-    };
-
-    const formatNodeCoordinates = (position: ArrayLike<number>): string[] => {
-      const transform = getSkeletonTransform();
-      if (transform !== undefined) {
-        const { rank } = transform;
-        const modelPos = new Float32Array(rank);
-        for (let i = 0; i < Math.min(position.length, rank); i++) {
-          modelPos[i] = Number(position[i]);
-        }
-        const layerPos = new Float32Array(rank);
-        matrix.transformPoint(
-          layerPos,
-          transform.modelToRenderLayerTransform,
-          rank + 1,
-          modelPos,
-          rank,
-        );
-        return Array.from({ length: rank }, (_, i) =>
-          String(Math.round(layerPos[i])),
-        );
-      }
-      return [0, 1, 2].map((i) => String(Math.round(Number(position[i]))));
-    };
-
-    const getFilterText = () => nodeQuery.value.trim().toLowerCase();
-
-    const ensureInspectionAllowed = () => {
-      const reason =
-        layer.skeletonSourceConnection.getInspectionDisabledReason();
-      if (reason !== undefined) {
-        StatusMessage.showTemporaryMessage(reason);
-        return false;
-      }
-      return true;
-    };
-
-    const selectNode = (
-      node: SkeletonNode | undefined,
-      options: {
-        moveView?: boolean;
-        pin?: boolean;
-      } = {},
-    ) => {
-      if (node === undefined) return;
-      const moveView = options.moveView ?? false;
-      const pin = options.pin ?? false;
-      pendingScrollToSelectedNode = true;
-      layer.skeletonNodeSelection.select(node.nodeId, pin, {
-        segmentId: node.segmentId,
-        position: node.position,
-      });
-      if (moveView) {
-        moveViewToNodePosition(node.position);
-      }
-      applyRowInteractionState({ scrollSelectedIntoView: true });
-    };
-
-    const moveViewToNodePosition = (position: ArrayLike<number>) => {
-      layer.skeletonNodeSelection.moveViewTo(position);
-    };
-
-    const getSegmentChipColors = (segmentId: bigint) => {
-      const color = getBaseObjectColor(
-        layer.displayState,
-        segmentId,
-        segmentColorScratch,
-      );
-      const r = Math.round(color[0] * 255);
-      const g = Math.round(color[1] * 255);
-      const b = Math.round(color[2] * 255);
-      const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-      return {
-        background: `rgb(${r}, ${g}, ${b})`,
-        foreground: luminance > 0.6 ? "#101010" : "#f5f5f5",
-      };
-    };
-
-    const bindSegmentSelectionControls = (
-      element: HTMLElement,
-      segmentId: bigint,
-    ) => {
-      const hasSegmentSelectionModifiers = (event: MouseEvent) =>
-        event.ctrlKey && !event.altKey;
-      element.addEventListener("mousedown", (event: MouseEvent) => {
-        if (event.button !== 2 || !hasSegmentSelectionModifiers(event)) {
-          return;
-        }
-        layer.selectSegment(segmentId, event.shiftKey ? "force-unpin" : true);
-        event.preventDefault();
-        event.stopPropagation();
-      });
-      element.addEventListener("contextmenu", (event: MouseEvent) => {
-        if (!hasSegmentSelectionModifiers(event)) return;
-        if (event.button !== 2) {
-          layer.selectSegment(segmentId, event.shiftKey ? "force-unpin" : true);
-        }
-        event.preventDefault();
-        event.stopPropagation();
-      });
-    };
-
-    const getSegmentSelectionTitle = (segmentId: bigint) =>
-      `segment ${segmentId}\n` +
-      `Ctrl+right-click to pin selection\n` +
-      `Ctrl+shift+right-click to unpin`;
-
-    const getNodeDescriptionText = (node: SkeletonNode) =>
-      node.description?.length ? node.description : undefined;
-
-    const cancelScrollRetry = () => {
-      if (scrollRetryHandle !== undefined) {
-        cancelAnimationFrame(scrollRetryHandle);
-        scrollRetryHandle = undefined;
-      }
-    };
-
-    // The area below the sticky header in which rows are visible.
-    const getRowViewport = () => {
-      const listRect = nodesList.element.getBoundingClientRect();
-      const top = listRect.top + nodesList.header.offsetHeight;
-      return { top, bottom: listRect.bottom, height: listRect.bottom - top };
-    };
-
-    // Rows taller than the viewport align their top with the header.
-    const getCenteringAnchorClientOffset = (rowHeight: number) => {
-      const headerHeight = nodesList.header.offsetHeight;
-      const availableHeight = getRowViewport().height;
-      return headerHeight + Math.max(0, (availableHeight - rowHeight) / 2);
-    };
-
-    // Rows taller than the viewport count as centered once their top reaches the header.
-    const isRowCentered = (element: HTMLElement) => {
-      const viewport = getRowViewport();
-      const rowRect = element.getBoundingClientRect();
-      if (rowRect.height >= viewport.height) {
-        return Math.abs(rowRect.top - viewport.top) <= SCROLL_CENTER_EPSILON;
-      }
-      const rowCenter = rowRect.top + rowRect.height / 2;
-      const viewportCenter = viewport.top + viewport.height / 2;
-      return Math.abs(rowCenter - viewportCenter) <= SCROLL_CENTER_EPSILON;
-    };
-
-    // Centering keeps the row clear of overlays anchored to the bottom of the list.
-    // The virtual list renders a frame later from estimated row sizes, so the scroll is corrected over several frames.
-    const attemptScrollToSelectedNode = () => {
-      scrollRetryHandle = undefined;
-      const selectedNodeId = layer.skeletonNodeSelection.selected.value?.nodeId;
-      if (selectedNodeId === undefined) {
-        pendingScrollToSelectedNode = false;
-        return;
-      }
-      // A newer selection superseded this loop.
-      if (selectedNodeId !== scrollRetryNodeId) return;
-
-      const index = listIndexByNodeId.get(selectedNodeId);
-      if (index === undefined) {
-        // The next list rebuild retries without spending the retry budget.
-        return;
-      }
-
-      const renderedElement = nodesList.getItemElement(index);
-      if (renderedElement !== undefined && isRowCentered(renderedElement)) {
-        pendingScrollToSelectedNode = false;
-        return;
-      }
-      if (scrollRetriesRemaining <= 0) {
-        // A row near a list edge cannot be centered.
-        pendingScrollToSelectedNode = false;
-        return;
-      }
-      scrollRetriesRemaining--;
-
-      nodesList.state.anchorIndex = index;
-      if (renderedElement === undefined) {
-        // The next frame measures the row's height and corrects the center.
-        nodesList.state.anchorClientOffset = getCenteringAnchorClientOffset(0);
-      } else {
-        const rowRect = renderedElement.getBoundingClientRect();
-        nodesList.state.anchorClientOffset = getCenteringAnchorClientOffset(
-          rowRect.height,
-        );
-      }
-      // The virtual list's frame runs before the one below, so the next attempt measures the rendered row.
-      virtualListRenderChanged.dispatch();
-      scrollRetryHandle = requestAnimationFrame(attemptScrollToSelectedNode);
-    };
-
-    const scrollSelectedNodeIntoView = () => {
-      const selectedNodeId = layer.skeletonNodeSelection.selected.value?.nodeId;
-      if (selectedNodeId === undefined) {
-        pendingScrollToSelectedNode = false;
-        cancelScrollRetry();
-        return;
-      }
-      // A loop already converging on this node keeps its retry budget.
-      if (
-        scrollRetryHandle !== undefined &&
-        scrollRetryNodeId === selectedNodeId
-      ) {
-        return;
-      }
-      cancelScrollRetry();
-      scrollRetryNodeId = selectedNodeId;
-      scrollRetriesRemaining = MAX_SCROLL_RETRY_FRAMES;
-      attemptScrollToSelectedNode();
-    };
-
-    // Node IDs repeat across the segments of some skeleton sources.
-    const isSelectedNode = (node: SkeletonNode) => {
-      const selected = layer.skeletonNodeSelection.selected.value;
-      return (
-        selected?.nodeId === node.nodeId &&
-        (selected.segmentId === undefined ||
-          selected.segmentId === node.segmentId)
-      );
-    };
-
-    const applyRowInteractionState = (
-      options: { scrollSelectedIntoView?: boolean } = {},
-    ) => {
-      nodesList.forEachRenderedItem((entry, index) => {
-        const item = virtualItems[index];
-        if (item?.kind !== "node") return;
-        const { nodeId } = item.row.node;
-        const isSelected = isSelectedNode(item.row.node);
-        const isListHovered = nodeId === hoveredListNodeId;
-        entry.dataset.selected = String(isSelected);
-        entry.dataset.listHovered = String(isListHovered);
-      });
-      if (options.scrollSelectedIntoView) {
-        scrollSelectedNodeIntoView();
-      }
-    };
-
-    const updateHoveredListNode = (nextHoveredNodeId: bigint | undefined) => {
-      if (hoveredListNodeId === nextHoveredNodeId) return;
-      hoveredListNodeId = nextHoveredNodeId;
-      applyRowInteractionState();
-    };
-
-    const goRootButton = makeIconButton(
-      navTools,
-      svg_origin,
-      "Go to root",
-      () => layer.skeletonNodeSelection.navigate(SkeletonNavigation.ROOT),
-    );
-    const goBranchStartButton = makeIconButton(
-      navTools,
-      svg_chevrons_left,
-      "Go up to the nearest branch point, or to the root",
-      () =>
-        layer.skeletonNodeSelection.navigate(SkeletonNavigation.BRANCH_START),
-    );
-    const goTreeEndButton = makeIconButton(
-      navTools,
-      svg_chevrons_right,
-      "Go down to the next branch point or leaf",
-      () => layer.skeletonNodeSelection.navigate(SkeletonNavigation.BRANCH_END),
-    );
-    const cycleBranchesButton = makeIconButton(
-      navTools,
-      svg_retweet,
-      "Cycle through level nodes",
-      () =>
-        layer.skeletonNodeSelection.navigate(
-          SkeletonNavigation.NEXT_LEVEL_NODE,
-        ),
-    );
-    const goParentButton = makeIconButton(
-      navTools,
-      svg_arrow_left,
-      "Go to parent",
-      () => layer.skeletonNodeSelection.navigate(SkeletonNavigation.PARENT),
-    );
-    const goChildButton = makeIconButton(
-      navTools,
-      svg_arrow_right,
-      "Go to child",
-      () => layer.skeletonNodeSelection.navigate(SkeletonNavigation.CHILD),
-    );
-    const goUnfinishedBranchButton = makeIconButton(
-      navTools,
-      svg_chevron_right,
-      "Go to nearest unfinished leaf node",
-      () =>
-        layer.skeletonNodeSelection.navigate(
-          SkeletonNavigation.NEAREST_OPEN_LEAF,
-        ),
-    );
-    const gatedControls = [
-      goRootButton,
-      goBranchStartButton,
-      goTreeEndButton,
-      cycleBranchesButton,
-      goParentButton,
-      goChildButton,
-      goUnfinishedBranchButton,
-    ];
-    const getSegmentDisplayLabel = (segmentId: bigint) => {
-      const segmentationGroupState =
-        layer.displayState.segmentationGroupState.value;
-      const segmentPropertyMap =
-        segmentationGroupState.segmentPropertyMap.value;
-      if (segmentPropertyMap === undefined) {
-        return undefined;
-      }
-      const mappedSegmentId = getSegmentEquivalences(
-        segmentationGroupState,
-      ).get(segmentId);
-      return segmentPropertyMap.getSegmentLabel(mappedSegmentId);
-    };
-
-    const buildSegmentDisplayState = (): SegmentDisplayState | undefined => {
-      const segmentId = activeSegmentId;
-      if (segmentId === undefined) return undefined;
-      const graph = layer.skeletonNodeSelection.navigator.getGraph(segmentId);
-      const segmentRows =
-        graph === undefined
-          ? {
-              segmentId,
-              totalNodeCount: 0,
-              matchedNodeCount: 0,
-              displayedNodeCount: 0,
-              branchCount: 0,
-              connectedPartCount: 0,
-              rows: [],
-            }
-          : buildSkeletonSegmentRows(segmentId, graph, {
-              filterText: getFilterText(),
-              nodeFilterType: nodeFilterTypeModel.value,
-              getNodeDescription: getNodeDescriptionText,
-            });
-      return {
-        ...segmentRows,
-        segmentLabel: getSegmentDisplayLabel(segmentId),
-      };
-    };
-
-    const makeListHeader = () => {
-      const listHeader = document.createElement("div");
-      listHeader.className = "neuroglancer-skeleton-list-header";
-      const headerTypeSpacer = document.createElement("span");
-      headerTypeSpacer.className =
-        "neuroglancer-skeleton-list-header-spacer neuroglancer-skeleton-list-header-type";
-      const headerId = document.createElement("span");
-      headerId.className = "neuroglancer-skeleton-list-header-cell";
-      headerId.textContent = "id";
-      const headerCoordinates = document.createElement("span");
-      headerCoordinates.className =
-        "neuroglancer-skeleton-list-header-cell neuroglancer-skeleton-coordinates-flex";
-      for (const dimLabel of getCoordinateDimensionHeaders()) {
-        const dimSpan = document.createElement("span");
-        dimSpan.className = "neuroglancer-skeleton-coord-dim";
-        dimSpan.textContent = dimLabel;
-        headerCoordinates.appendChild(dimSpan);
-      }
-      listHeader.appendChild(headerTypeSpacer);
-      listHeader.appendChild(headerId);
-      listHeader.appendChild(headerCoordinates);
-      return listHeader;
-    };
-
-    const updateListHeader = (show: boolean) => {
-      nodesList.header.textContent = "";
-      if (show) {
-        nodesList.header.appendChild(makeListHeader());
-      }
-    };
-
-    const makeSegmentEntry = (segmentState: SegmentDisplayState) => {
-      const segmentEntry = document.createElement("div");
-      segmentEntry.className =
-        "neuroglancer-skeleton-tree-entry neuroglancer-skeleton-segment-entry";
-      const segmentRow = document.createElement("div");
-      segmentRow.className =
-        "neuroglancer-skeleton-tree-row neuroglancer-skeleton-segment-row";
-      const segmentTypeSpacer = document.createElement("span");
-      segmentTypeSpacer.className =
-        "neuroglancer-skeleton-list-header-spacer neuroglancer-skeleton-list-header-type";
-      const segmentIdCell = document.createElement("span");
-      segmentIdCell.className = "neuroglancer-skeleton-node-id";
-      const segmentChip = document.createElement("span");
-      segmentChip.className = "neuroglancer-skeleton-node-segment-chip";
-      const segmentChipColors = getSegmentChipColors(segmentState.segmentId);
-      segmentChip.textContent = String(segmentState.segmentId);
-      segmentChip.style.backgroundColor = segmentChipColors.background;
-      segmentChip.style.color = segmentChipColors.foreground;
-      segmentChip.title = getSegmentSelectionTitle(segmentState.segmentId);
-      bindSegmentSelectionControls(segmentChip, segmentState.segmentId);
-      segmentIdCell.appendChild(segmentChip);
-      const segmentMeta = document.createElement("div");
-      segmentMeta.className =
-        "neuroglancer-skeleton-node-coordinate-cell neuroglancer-skeleton-segment-meta";
-      const segmentMetaLine = document.createElement("div");
-      segmentMetaLine.className = "neuroglancer-skeleton-segment-meta-line";
-      const segmentName = document.createElement("span");
-      segmentName.className = "neuroglancer-skeleton-segment-name";
-      segmentName.textContent = segmentState.segmentLabel ?? "";
-      const segmentRatio = document.createElement("span");
-      segmentRatio.className = "neuroglancer-skeleton-node-ratio";
-      segmentRatio.textContent = `${segmentState.displayedNodeCount}/${segmentState.totalNodeCount}`;
-      segmentMetaLine.appendChild(segmentName);
-      segmentMetaLine.appendChild(segmentRatio);
-      segmentMeta.appendChild(segmentMetaLine);
-      segmentRow.appendChild(segmentTypeSpacer);
-      segmentRow.appendChild(segmentIdCell);
-      segmentRow.appendChild(segmentMeta);
-      segmentEntry.appendChild(segmentRow);
-      return segmentEntry;
-    };
-
-    const makeLoopNeighborLine = (
-      loopNeighbors: readonly SkeletonNode[],
-    ): HTMLElement => {
-      const line = document.createElement("div");
-      line.className = "neuroglancer-skeleton-node-loop-neighbors";
-      line.textContent = "Loop:";
-      for (const neighbor of loopNeighbors) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = String(neighbor.nodeId);
-        button.title = `Go to node ${neighbor.nodeId} across a loop edge, which parent and child navigation does not follow.`;
-        button.disabled = !inspectionAllowed;
-        button.addEventListener("click", () => {
-          if (!ensureInspectionAllowed()) return;
-          selectNode(neighbor, { moveView: true, pin: true });
-        });
-        line.appendChild(button);
-      }
-      return line;
-    };
-
-    const makeNodeEntry = (rowInfo: SkeletonNodeRow) => {
-      const { node, type } = rowInfo;
-      const entry = document.createElement("div");
-      entry.className = "neuroglancer-skeleton-tree-entry";
-      entry.dataset.selected = String(isSelectedNode(node));
-      entry.dataset.listHovered = String(node.nodeId === hoveredListNodeId);
-      entry.addEventListener("mouseenter", () => {
-        updateHoveredListNode(node.nodeId);
-      });
-      entry.addEventListener("mouseleave", () => {
-        updateHoveredListNode(undefined);
-      });
-
-      const row = document.createElement("div");
-      row.className = "neuroglancer-skeleton-tree-row";
-      row.dataset.nodeType = type;
-      if (inspectionAllowed) {
-        row.tabIndex = 0;
-        row.setAttribute("role", "button");
-        row.title =
-          "Click to move to node and pin selection. Right-click to move to node. Ctrl+right-click to pin selection without moving.";
-        row.addEventListener("click", (event: MouseEvent) => {
-          const { target } = event;
-          if (
-            target instanceof HTMLElement &&
-            target.closest(".neuroglancer-skeleton-node-loop-neighbors") !==
-              null
-          ) {
-            return;
-          }
-          if (!ensureInspectionAllowed()) {
-            return;
-          }
-          selectNode(node, { moveView: true, pin: true });
-        });
-        row.addEventListener("contextmenu", (event: MouseEvent) => {
-          const { target } = event;
-          if (
-            target instanceof HTMLElement &&
-            target.closest(".neuroglancer-skeleton-node-loop-neighbors") !==
-              null
-          ) {
-            return;
-          }
-          event.preventDefault();
-          if (!ensureInspectionAllowed()) {
-            return;
-          }
-          if (event.ctrlKey) {
-            selectNode(node, { moveView: false, pin: true });
-            return;
-          }
-          moveViewToNodePosition(node.position);
-        });
-        row.addEventListener("keydown", (event: KeyboardEvent) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          const { target } = event;
-          if (
-            target instanceof HTMLElement &&
-            target.closest(".neuroglancer-skeleton-node-loop-neighbors") !==
-              null
-          ) {
-            return;
-          }
-          event.preventDefault();
-          if (!ensureInspectionAllowed()) {
-            return;
-          }
-          selectNode(node, { moveView: true, pin: true });
-        });
-      } else {
-        row.setAttribute("aria-disabled", "true");
-      }
-
-      const nodeIsTrueEnd = isSkeletonNodeTrueEnd(node);
-      const typeIconSvg = getSkeletonNodeTypeIcon(type, nodeIsTrueEnd);
-      const typeIconTitle = getSkeletonNodeTypeLabel(type, nodeIsTrueEnd);
-      const typeIcon = document.createElement("span");
-      typeIcon.className = "neuroglancer-skeleton-node-type";
-      typeIcon.title = typeIconTitle;
-      typeIcon.appendChild(
-        makeIcon({
-          svg: typeIconSvg,
-          title: typeIconTitle,
-          clickable: false,
-        }),
-      );
-
-      const idCell = document.createElement("span");
-      idCell.className = "neuroglancer-skeleton-node-id";
-      idCell.textContent = String(node.nodeId);
-
-      const coordinatesCell = document.createElement("div");
-      coordinatesCell.className = "neuroglancer-skeleton-node-coordinate-cell";
-      const coordinatesLine = document.createElement("div");
-      coordinatesLine.className =
-        "neuroglancer-skeleton-node-coordinates neuroglancer-skeleton-coordinates-flex";
-      for (const val of formatNodeCoordinates(node.position)) {
-        const valSpan = document.createElement("span");
-        valSpan.className = "neuroglancer-skeleton-coord-dim";
-        valSpan.textContent = val;
-        coordinatesLine.appendChild(valSpan);
-      }
-      coordinatesCell.appendChild(coordinatesLine);
-      const description = getNodeDescriptionText(node);
-      if (description !== undefined) {
-        const descriptionLine = document.createElement("div");
-        descriptionLine.className = "neuroglancer-skeleton-node-description";
-        descriptionLine.textContent = description;
-        coordinatesCell.appendChild(descriptionLine);
-      }
-      if (rowInfo.loopNeighbors.length > 0) {
-        coordinatesCell.appendChild(
-          makeLoopNeighborLine(rowInfo.loopNeighbors),
-        );
-      }
-
-      row.appendChild(typeIcon);
-      row.appendChild(idCell);
-      row.appendChild(coordinatesCell);
-      entry.appendChild(row);
-      return entry;
-    };
-
-    const makeEmptyEntry = (text: string) => {
-      const empty = document.createElement("div");
-      empty.className = "neuroglancer-skeleton-summary";
-      empty.textContent = text;
-      return empty;
-    };
-
-    renderVirtualListItem = (item: SkeletonListItem | undefined) => {
-      switch (item?.kind) {
-        case "segment":
-          return makeSegmentEntry(item.segmentState);
-        case "node":
-          return makeNodeEntry(item.row);
-        case "empty":
-          return makeEmptyEntry(item.text);
-        default:
-          return document.createElement("div");
-      }
-    };
-
-    const getListItemKey = (item: SkeletonListItem) => {
-      switch (item.kind) {
-        case "segment":
-          return `segment:${item.segmentState.segmentId}`;
-        case "node":
-          return `node:${item.row.node.nodeId}`;
-        case "empty":
-          return `empty:${item.text}`;
-      }
-    };
-
-    const setVirtualItems = (nextItems: SkeletonListItem[]) => {
-      const oldItems = virtualItems;
-      const sameItems =
-        oldItems.length === nextItems.length &&
-        oldItems.every(
-          (item, index) =>
-            getListItemKey(item) === getListItemKey(nextItems[index]),
-        );
-      virtualItems = nextItems;
-      virtualListSource.length = virtualItems.length;
-      if (sameItems) {
-        virtualListRenderChanged.dispatch();
-      } else {
-        virtualListChanged.dispatch([
-          {
-            retainCount: 0,
-            deleteCount: oldItems.length,
-            insertCount: nextItems.length,
-          },
-        ]);
-      }
-    };
-
-    const getEmptyListText = (segmentState: SegmentDisplayState | undefined) =>
-      getSkeletonEmptyListText({
-        activeSegmentId,
-        selectedSegmentDetailsUnavailable,
-        segmentState,
-        filterText: getFilterText(),
-        nodeFilterType: nodeFilterTypeModel.value,
-        hasPickableNodes:
-          layer.skeletonNodeAccess.value?.hasPickableNodes ?? false,
-      });
-
-    const updateList = (segmentState: SegmentDisplayState | undefined) => {
-      const flattened = buildSkeletonVirtualListItems(
-        segmentState,
-        getEmptyListText(segmentState),
-      );
-      listIndexByNodeId.clear();
-      for (const [nodeId, index] of flattened.listIndexByNodeId) {
-        listIndexByNodeId.set(nodeId, index);
-      }
-      updateListHeader(
-        segmentState !== undefined && segmentState.displayedNodeCount > 0,
-      );
-      setVirtualItems(flattened.items);
-      if (pendingScrollToSelectedNode) {
-        applyRowInteractionState({ scrollSelectedIntoView: true });
-      } else {
-        applyRowInteractionState();
-      }
-    };
-
-    const updateDisconnectedBadge = (connectedPartCount: number) => {
-      disconnectedBadge.hidden = connectedPartCount <= 1;
-      disconnectedBadge.title = `This skeleton has ${connectedPartCount} separate parts.`;
-    };
-
-    const summarizeNodeState = (
-      segmentState: SegmentDisplayState | undefined,
-      summarySuffix = "",
-    ) => {
-      updateDisconnectedBadge(segmentState?.connectedPartCount ?? 0);
-      const branchCount = segmentState?.branchCount ?? 0;
-      const nodeCount = segmentState?.displayedNodeCount ?? 0;
-      nodesSummary.textContent = `${branchCount} branch${branchCount === 1 ? "" : "es"}, ${nodeCount} node${
-        nodeCount === 1 ? "" : "s"
-      }`;
-      if (summarySuffix.trim().length > 0) {
-        nodesSummary.title = summarySuffix.trim();
-      } else {
-        nodesSummary.removeAttribute("title");
-      }
-    };
-
-    const updateDisplay = (summarySuffix = loadedNodeSummarySuffix) => {
-      if (!this.visible) {
-        refreshWhenShown = true;
-        return;
-      }
-      const segmentState = buildSegmentDisplayState();
-      summarizeNodeState(segmentState, summarySuffix);
-      updateList(segmentState);
-    };
-
-    const applyNodesBySegment = (
-      nextNodesBySegment: Map<bigint, readonly SkeletonNode[]>,
-      summarySuffix = "",
-    ) => {
-      loadedNodeSummarySuffix = summarySuffix;
-      nodesBySegment = nextNodesBySegment;
-      updateDisplay(summarySuffix);
-    };
-
-    const refreshNodes = () => {
-      if (!this.visible) {
-        refreshWhenShown = true;
-        return;
-      }
-      refreshWhenShown = false;
-      const selectedSegmentId =
-        layer.skeletonNodeSelection.inspectedSegmentId.value;
-      const cachedSelectedSegmentNodes =
-        selectedSegmentId === undefined
-          ? undefined
-          : layer.skeletonNodeAccess.value?.getSegmentNodes(selectedSegmentId);
-      activeSegmentId =
-        cachedSelectedSegmentNodes === undefined
-          ? undefined
-          : selectedSegmentId;
-      selectedSegmentDetailsUnavailable =
-        selectedSegmentId !== undefined &&
-        cachedSelectedSegmentNodes === undefined;
-      loadedNodeSummarySuffix = "";
-      const parentsInferred =
-        layer.skeletonNodeAccess.value?.parentsInferred ?? false;
-      if (
-        activeSegmentId === undefined ||
-        cachedSelectedSegmentNodes === undefined
-      ) {
-        nodesBySegment = new Map();
-        updateDisplay();
-        return;
-      }
-
-      const segmentId = activeSegmentId;
-      applyNodesBySegment(
-        new Map<bigint, readonly SkeletonNode[]>([
-          [segmentId, cachedSelectedSegmentNodes],
-        ]),
-        parentsInferred ? "" : " Using inspected full skeleton data.",
-      );
-    };
-
-    const updateGateStatus = () => {
-      const nextInspectionAllowed =
-        layer.skeletonSourceConnection.getInspectionDisabledReason() ===
-        undefined;
-      const gateStateChanged = inspectionAllowed !== nextInspectionAllowed;
-
-      inspectionAllowed = nextInspectionAllowed;
-
-      filterInput.disabled = !inspectionAllowed;
-      nodeFilterTypeWidget.element.disabled = !inspectionAllowed;
-      for (const control of gatedControls) {
-        control.disabled = !inspectionAllowed;
-      }
-      if (gateStateChanged) {
-        updateDisplay();
-      }
-    };
-
-    filterInput.addEventListener("input", () => {
-      nodeQuery.value = filterInput.value;
+  private bindQueryInput() {
+    const { queryInput } = this;
+    const { nodeQuery } = this.layer.displayState.skeletonBrowse;
+    queryInput.value = nodeQuery.value;
+    queryInput.addEventListener("input", () => {
+      nodeQuery.value = queryInput.value;
     });
     this.registerDisposer(
       nodeQuery.changed.add(() => {
-        if (filterInput.value !== nodeQuery.value) {
-          filterInput.value = nodeQuery.value;
+        if (queryInput.value !== nodeQuery.value) {
+          queryInput.value = nodeQuery.value;
         }
-        updateDisplay();
+        this.refresh();
       }),
     );
-    this.registerDisposer(
-      nodeFilterTypeModel.changed.add(() => {
-        updateDisplay();
-      }),
-    );
+  }
 
-    this.registerDisposer(
-      layer.layersChanged.add(() => {
-        updateGateStatus();
-      }),
-    );
-    this.registerDisposer(
-      layer.manager.root.selectionState.changed.add(() => {
-        applyRowInteractionState();
-        updateGateStatus();
-      }),
-    );
-    this.registerDisposer(
-      layer.skeletonNodeSelection.inspectedSegmentId.changed.add(() => {
-        refreshNodes();
-      }),
-    );
-    this.registerDisposer(
-      this.visibility.changed.add(() => {
-        if (!this.visible) return;
-        if (refreshWhenShown) {
-          refreshNodes();
-        } else {
-          applyRowInteractionState({
-            scrollSelectedIntoView: pendingScrollToSelectedNode,
-          });
-        }
-      }),
-    );
+  private registerRefreshSignals() {
+    const { layer } = this;
+    const { root, chunkManager } = layer.manager;
+    const { skeletonNodeSelection } = layer;
+    const refresh = () => this.refresh();
+    for (const changed of [
+      layer.displayState.skeletonBrowse.nodeFilter.changed,
+      skeletonNodeSelection.inspectedSegmentId.changed,
+      root.coordinateSpace.changed,
+      layer.localCoordinateSpace.changed,
+    ]) {
+      this.registerDisposer(changed.add(refresh));
+    }
     this.registerDisposer(
       registerNested((context, colorGroupState) => {
-        context.registerDisposer(
-          colorGroupState.segmentColorHash.changed.add(() => {
-            updateDisplay();
-          }),
-        );
-        context.registerDisposer(
-          colorGroupState.segmentDefaultColor.changed.add(() => {
-            updateDisplay();
-          }),
-        );
-        context.registerDisposer(
-          colorGroupState.segmentStatedColors.changed.add(() => {
-            updateDisplay();
-          }),
-        );
+        for (const { changed } of [
+          colorGroupState.segmentColorHash,
+          colorGroupState.segmentDefaultColor,
+          colorGroupState.segmentStatedColors,
+        ]) {
+          context.registerDisposer(changed.add(refresh));
+        }
       }, layer.displayState.segmentationColorGroupState),
-    );
-    this.registerDisposer(() => cancelScrollRetry());
-    this.registerDisposer(
-      layer.skeletonNodeSelection.selected.changed.add(() => {
-        pendingScrollToSelectedNode = true;
-        if (!this.visible) return;
-        applyRowInteractionState({ scrollSelectedIntoView: true });
-      }),
-    );
-    this.registerDisposer(
-      layer.layersChanged.add(() => {
-        refreshNodes();
-      }),
-    );
-    this.registerDisposer(
-      layer.manager.chunkManager.layerChunkStatisticsUpdated.add(() => {
-        updateGateStatus();
-      }),
     );
     this.registerDisposer(
       registerNestedSync((context, nodeAccess) => {
         if (nodeAccess === undefined) return;
         context.registerDisposer(
-          nodeAccess.nodesChanged.add(() => {
-            if (!this.visible) {
-              refreshWhenShown = true;
-              return;
-            }
-            const selectedSegmentId =
-              layer.skeletonNodeSelection.inspectedSegmentId.value;
-            const selectedSegmentNodes =
-              selectedSegmentId === undefined
-                ? undefined
-                : nodeAccess.getSegmentNodes(selectedSegmentId);
-            const shownNodes =
-              activeSegmentId === undefined
-                ? undefined
-                : nodesBySegment.get(activeSegmentId);
-            if (selectedSegmentNodes !== shownNodes) refreshNodes();
-          }),
+          nodeAccess.nodesChanged.add(() => this.handleNodesChanged()),
         );
       }, layer.skeletonNodeAccess),
     );
     this.registerDisposer(
-      layer.manager.root.coordinateSpace.changed.add(() => {
-        updateDisplay();
+      layer.layersChanged.add(() => {
+        this.updateInspectionAllowed();
+        this.refresh();
       }),
     );
     this.registerDisposer(
-      layer.localCoordinateSpace.changed.add(() => {
-        updateDisplay();
+      chunkManager.layerChunkStatisticsUpdated.add(() => {
+        if (this.updateInspectionAllowed()) this.refresh();
       }),
     );
-    updateGateStatus();
-    refreshNodes();
+    this.registerDisposer(
+      root.selectionState.changed.add(() => {
+        if (this.visible) this.updateSelection();
+        if (this.updateInspectionAllowed()) this.refresh();
+      }),
+    );
+    this.registerDisposer(
+      skeletonNodeSelection.selected.changed.add(() => {
+        this.scrollToSelectedPending = true;
+        if (this.visible) this.updateSelection();
+      }),
+    );
+    this.registerDisposer(
+      this.visibility.changed.add(() => {
+        if (!this.visible) return;
+        if (this.refreshWhenShown) {
+          this.refresh();
+        } else {
+          this.updateSelection();
+        }
+      }),
+    );
+  }
+
+  private handleNodesChanged() {
+    if (this.visible && this.getInspectedNodes() === this.shownNodes) return;
+    this.refresh();
+  }
+
+  /** Returns whether it changed, which outdates the rows. */
+  private updateInspectionAllowed(): boolean {
+    const { layer } = this;
+    const inspectionAllowed =
+      layer.skeletonSourceConnection.getInspectionDisabledReason() ===
+      undefined;
+    this.queryInput.disabled = !inspectionAllowed;
+    this.filterSelect.disabled = !inspectionAllowed;
+    for (const button of this.navigationButtons) {
+      button.disabled = !inspectionAllowed;
+    }
+    const changed = this.inspectionAllowed !== inspectionAllowed;
+    this.inspectionAllowed = inspectionAllowed;
+    return changed;
+  }
+
+  private getInspectedNodes() {
+    const { skeletonNodeSelection, skeletonNodeAccess } = this.layer;
+    const segmentId = skeletonNodeSelection.inspectedSegmentId.value;
+    return segmentId === undefined
+      ? undefined
+      : skeletonNodeAccess.value?.getSegmentNodes(segmentId);
+  }
+
+  // Builds rows in proportion to the size of the skeleton.
+  private refresh() {
+    if (!this.visible) {
+      this.refreshWhenShown = true;
+      return;
+    }
+    this.refreshWhenShown = false;
+    const { layer } = this;
+    const inspectedSegmentId =
+      layer.skeletonNodeSelection.inspectedSegmentId.value;
+    this.shownNodes = this.getInspectedNodes();
+    const activeSegmentId =
+      this.shownNodes === undefined ? undefined : inspectedSegmentId;
+    const filterText = layer.displayState.skeletonBrowse.nodeQuery.value
+      .trim()
+      .toLowerCase();
+    const nodeFilterType = layer.displayState.skeletonBrowse.nodeFilter.value;
+    const segmentState =
+      activeSegmentId === undefined
+        ? undefined
+        : this.buildSegmentState(activeSegmentId, filterText, nodeFilterType);
+    this.updateSummary(segmentState);
+    this.updateList(
+      segmentState,
+      getSkeletonEmptyListText({
+        activeSegmentId,
+        selectedSegmentDetailsUnavailable:
+          inspectedSegmentId !== undefined && activeSegmentId === undefined,
+        segmentState,
+        filterText,
+        nodeFilterType,
+        hasPickableNodes:
+          layer.skeletonNodeAccess.value?.hasPickableNodes ?? false,
+      }),
+    );
+  }
+
+  private buildSegmentState(
+    segmentId: bigint,
+    filterText: string,
+    nodeFilterType: SkeletonNodeFilterType,
+  ): SegmentDisplayState | undefined {
+    const graph =
+      this.layer.skeletonNodeSelection.navigator.getGraph(segmentId);
+    if (graph === undefined) return undefined;
+    return {
+      ...buildSkeletonSegmentRows(segmentId, graph, {
+        filterText,
+        nodeFilterType,
+        getNodeDescription: (node) => node.description || undefined,
+      }),
+      segmentLabel: this.getSegmentLabel(segmentId),
+    };
+  }
+
+  private getSegmentLabel(segmentId: bigint) {
+    const groupState = this.layer.displayState.segmentationGroupState.value;
+    return groupState.segmentPropertyMap.value?.getSegmentLabel(
+      getSegmentEquivalences(groupState).get(segmentId),
+    );
+  }
+
+  private updateSummary(segmentState: SegmentDisplayState | undefined) {
+    const { nodeCounts, disconnectedBadge } = this;
+    const connectedPartCount = segmentState?.connectedPartCount ?? 0;
+    disconnectedBadge.hidden = connectedPartCount <= 1;
+    disconnectedBadge.title = `This skeleton has ${connectedPartCount} separate parts.`;
+    const branchCount = segmentState?.branchCount ?? 0;
+    const nodeCount = segmentState?.displayedNodeCount ?? 0;
+    nodeCounts.textContent = `${branchCount} branch${branchCount === 1 ? "" : "es"}, ${nodeCount} node${
+      nodeCount === 1 ? "" : "s"
+    }`;
+    const parentsInferred =
+      this.layer.skeletonNodeAccess.value?.parentsInferred ?? true;
+    if (this.shownNodes !== undefined && !parentsInferred) {
+      nodeCounts.title = "Using inspected full skeleton data.";
+    } else {
+      nodeCounts.removeAttribute("title");
+    }
+  }
+
+  private updateList(
+    segmentState: SegmentDisplayState | undefined,
+    emptyText: string,
+  ) {
+    const { items, listIndexByNodeId } = buildSkeletonVirtualListItems(
+      segmentState,
+      emptyText,
+    );
+    this.listIndexByNodeId = listIndexByNodeId;
+    const { header } = this.virtualList;
+    if (segmentState !== undefined && segmentState.displayedNodeCount > 0) {
+      header.replaceChildren(this.makeListHeader());
+    } else {
+      header.replaceChildren();
+    }
+    this.setListItems(items);
+    this.updateSelection();
+  }
+
+  private updateSelection() {
+    this.updateRowStates();
+    if (this.scrollToSelectedPending) this.scrollToSelected();
+  }
+
+  private setListItems(items: SkeletonListItem[]) {
+    const previousItems = this.listItems;
+    const sameItems =
+      previousItems.length === items.length &&
+      previousItems.every(
+        (item, index) => getListItemKey(item) === getListItemKey(items[index]),
+      );
+    this.listItems = items;
+    this.listSource.length = items.length;
+    if (sameItems) {
+      this.listRenderChanged.dispatch();
+      return;
+    }
+    this.listChanged.dispatch([
+      {
+        retainCount: 0,
+        deleteCount: previousItems.length,
+        insertCount: items.length,
+      },
+    ]);
+  }
+
+  // Node IDs repeat across the segments of some skeleton sources.
+  private isSelectedNode(node: SkeletonNode) {
+    const selected = this.layer.skeletonNodeSelection.selected.value;
+    return (
+      selected?.nodeId === node.nodeId &&
+      (selected.segmentId === undefined ||
+        selected.segmentId === node.segmentId)
+    );
+  }
+
+  private applyRowState(entry: HTMLElement, node: SkeletonNode) {
+    entry.dataset.selected = String(this.isSelectedNode(node));
+    entry.dataset.listHovered = String(node.nodeId === this.hoveredListNodeId);
+  }
+
+  private updateRowStates() {
+    this.virtualList.forEachRenderedItem((entry, index) => {
+      const item = this.listItems[index];
+      if (item?.kind === "node") this.applyRowState(entry, item.row.node);
+    });
+  }
+
+  private setHoveredNode(nodeId: bigint | undefined) {
+    if (this.hoveredListNodeId === nodeId) return;
+    this.hoveredListNodeId = nodeId;
+    this.updateRowStates();
+  }
+
+  private ensureInspectionAllowed() {
+    const reason =
+      this.layer.skeletonSourceConnection.getInspectionDisabledReason();
+    if (reason === undefined) return true;
+    StatusMessage.showTemporaryMessage(reason);
+    return false;
+  }
+
+  private pinNode(node: SkeletonNode) {
+    this.scrollToSelectedPending = true;
+    this.layer.skeletonNodeSelection.select(node.nodeId, true, node);
+    this.updateSelection();
+  }
+
+  private moveToAndPinNode(node: SkeletonNode) {
+    this.pinNode(node);
+    this.layer.skeletonNodeSelection.moveViewTo(node.position);
+  }
+
+  private renderListItem(item: SkeletonListItem) {
+    switch (item.kind) {
+      case "segment":
+        return this.makeSegmentEntry(item.segmentState);
+      case "node":
+        return this.makeNodeEntry(item.row);
+      case "empty":
+        return makeElement("div", "neuroglancer-skeleton-summary", item.text);
+    }
+  }
+
+  private makeListHeader() {
+    const header = makeElement("div", "neuroglancer-skeleton-list-header");
+    const coordinates = makeElement(
+      "span",
+      "neuroglancer-skeleton-list-header-cell neuroglancer-skeleton-coordinates-flex",
+    );
+    for (const label of this.getDimensionLabels()) {
+      coordinates.appendChild(
+        makeElement("span", "neuroglancer-skeleton-coord-dim", label),
+      );
+    }
+    header.append(
+      makeElement(
+        "span",
+        "neuroglancer-skeleton-list-header-spacer neuroglancer-skeleton-list-header-type",
+      ),
+      makeElement("span", "neuroglancer-skeleton-list-header-cell", "id"),
+      coordinates,
+    );
+    return header;
+  }
+
+  private makeSegmentEntry(segmentState: SegmentDisplayState) {
+    const { segmentId, segmentLabel, displayedNodeCount, totalNodeCount } =
+      segmentState;
+    const idCell = makeElement("span", "neuroglancer-skeleton-node-id");
+    idCell.appendChild(this.makeSegmentChip(segmentId));
+    const metaLine = makeElement(
+      "div",
+      "neuroglancer-skeleton-segment-meta-line",
+    );
+    metaLine.append(
+      makeElement("span", "neuroglancer-skeleton-segment-name", segmentLabel),
+      makeElement(
+        "span",
+        "neuroglancer-skeleton-node-ratio",
+        `${displayedNodeCount}/${totalNodeCount}`,
+      ),
+    );
+    const meta = makeElement(
+      "div",
+      "neuroglancer-skeleton-node-coordinate-cell neuroglancer-skeleton-segment-meta",
+    );
+    meta.appendChild(metaLine);
+    const row = makeElement(
+      "div",
+      "neuroglancer-skeleton-tree-row neuroglancer-skeleton-segment-row",
+    );
+    row.append(
+      makeElement(
+        "span",
+        "neuroglancer-skeleton-list-header-spacer neuroglancer-skeleton-list-header-type",
+      ),
+      idCell,
+      meta,
+    );
+    const entry = makeElement(
+      "div",
+      "neuroglancer-skeleton-tree-entry neuroglancer-skeleton-segment-entry",
+    );
+    entry.appendChild(row);
+    return entry;
+  }
+
+  private makeSegmentChip(segmentId: bigint) {
+    const chip = makeElement(
+      "span",
+      "neuroglancer-skeleton-node-segment-chip",
+      String(segmentId),
+    );
+    const color = getBaseObjectColor(
+      this.layer.displayState,
+      segmentId,
+      new Float32Array(4),
+    );
+    const r = Math.round(color[0] * 255);
+    const g = Math.round(color[1] * 255);
+    const b = Math.round(color[2] * 255);
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    chip.style.backgroundColor = `rgb(${r}, ${g}, ${b})`;
+    chip.style.color = luminance > 0.6 ? "#101010" : "#f5f5f5";
+    chip.title = getSegmentSelectionTitle(segmentId);
+    this.bindSegmentSelection(chip, segmentId);
+    return chip;
+  }
+
+  private bindSegmentSelection(element: HTMLElement, segmentId: bigint) {
+    const hasSegmentSelectionModifiers = (event: MouseEvent) =>
+      event.ctrlKey && !event.altKey;
+    const selectSegment = (event: MouseEvent) => {
+      this.layer.selectSegment(
+        segmentId,
+        event.shiftKey ? "force-unpin" : true,
+      );
+    };
+    element.addEventListener("mousedown", (event) => {
+      if (event.button !== 2 || !hasSegmentSelectionModifiers(event)) return;
+      selectSegment(event);
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    element.addEventListener("contextmenu", (event) => {
+      if (!hasSegmentSelectionModifiers(event)) return;
+      // The mousedown listener already handled button 2.
+      if (event.button !== 2) selectSegment(event);
+      event.preventDefault();
+      event.stopPropagation();
+    });
+  }
+
+  private makeNodeEntry(rowInfo: SkeletonNodeRow) {
+    const { node, type } = rowInfo;
+    const row = makeElement("div", "neuroglancer-skeleton-tree-row");
+    row.dataset.nodeType = type;
+    if (this.inspectionAllowed) {
+      this.bindNodeRowActions(row, node);
+    } else {
+      row.setAttribute("aria-disabled", "true");
+    }
+    const nodeIsTrueEnd = isSkeletonNodeTrueEnd(node);
+    const typeTitle = getSkeletonNodeTypeLabel(type, nodeIsTrueEnd);
+    const typeIcon = makeElement("span", "neuroglancer-skeleton-node-type");
+    typeIcon.title = typeTitle;
+    typeIcon.appendChild(
+      makeIcon({
+        svg: getSkeletonNodeTypeIcon(type, nodeIsTrueEnd),
+        title: typeTitle,
+        clickable: false,
+      }),
+    );
+    row.append(
+      typeIcon,
+      makeElement("span", "neuroglancer-skeleton-node-id", String(node.nodeId)),
+      this.makeNodeDetailsCell(rowInfo),
+    );
+
+    const entry = makeElement("div", "neuroglancer-skeleton-tree-entry");
+    this.applyRowState(entry, node);
+    entry.addEventListener("mouseenter", () =>
+      this.setHoveredNode(node.nodeId),
+    );
+    entry.addEventListener("mouseleave", () => this.setHoveredNode(undefined));
+    entry.appendChild(row);
+    return entry;
+  }
+
+  private bindNodeRowActions(row: HTMLElement, node: SkeletonNode) {
+    row.tabIndex = 0;
+    row.setAttribute("role", "button");
+    row.title =
+      "Click to move to node and pin selection. Right-click to move to node. Ctrl+right-click to pin selection without moving.";
+    row.addEventListener("click", (event) => {
+      if (isFromLoopNeighbors(event) || !this.ensureInspectionAllowed()) return;
+      this.moveToAndPinNode(node);
+    });
+    row.addEventListener("contextmenu", (event) => {
+      if (isFromLoopNeighbors(event)) return;
+      event.preventDefault();
+      if (!this.ensureInspectionAllowed()) return;
+      if (event.ctrlKey) {
+        this.pinNode(node);
+      } else {
+        this.layer.skeletonNodeSelection.moveViewTo(node.position);
+      }
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      if (isFromLoopNeighbors(event)) return;
+      event.preventDefault();
+      if (!this.ensureInspectionAllowed()) return;
+      this.moveToAndPinNode(node);
+    });
+  }
+
+  private makeNodeDetailsCell({ node, loopNeighbors }: SkeletonNodeRow) {
+    const cell = makeElement(
+      "div",
+      "neuroglancer-skeleton-node-coordinate-cell",
+    );
+    const coordinates = makeElement(
+      "div",
+      "neuroglancer-skeleton-node-coordinates neuroglancer-skeleton-coordinates-flex",
+    );
+    for (const coordinate of this.formatCoordinates(node.position)) {
+      coordinates.appendChild(
+        makeElement("span", "neuroglancer-skeleton-coord-dim", coordinate),
+      );
+    }
+    cell.appendChild(coordinates);
+    if (node.description) {
+      cell.appendChild(
+        makeElement(
+          "div",
+          "neuroglancer-skeleton-node-description",
+          node.description,
+        ),
+      );
+    }
+    if (loopNeighbors.length > 0) {
+      cell.appendChild(this.makeLoopNeighborLine(loopNeighbors));
+    }
+    return cell;
+  }
+
+  private makeLoopNeighborLine(loopNeighbors: readonly SkeletonNode[]) {
+    const line = makeElement(
+      "div",
+      "neuroglancer-skeleton-node-loop-neighbors",
+      "Loop:",
+    );
+    for (const neighbor of loopNeighbors) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = String(neighbor.nodeId);
+      button.title = `Go to node ${neighbor.nodeId} across a loop edge, which parent and child navigation does not follow.`;
+      button.disabled = !this.inspectionAllowed;
+      button.addEventListener("click", () => {
+        if (this.ensureInspectionAllowed()) this.moveToAndPinNode(neighbor);
+      });
+      line.appendChild(button);
+    }
+    return line;
+  }
+
+  private getTransform() {
+    const transform =
+      this.layer.skeletonNodeAccess.value?.displayState.transform.value;
+    return transform !== undefined && transform.error === undefined
+      ? transform
+      : undefined;
+  }
+
+  private getDimensionLabels(): readonly string[] {
+    const transform = this.getTransform();
+    if (transform === undefined) return ["x", "y", "z"];
+    const { globalToRenderLayerDimensions, localToRenderLayerDimensions } =
+      transform;
+    const globalSpace = this.layer.manager.root.coordinateSpace.value;
+    const localSpace = this.layer.localCoordinateSpace.value;
+    return transform.layerDimensionNames.map((name, renderDimension) => {
+      const globalDimension =
+        globalToRenderLayerDimensions.indexOf(renderDimension);
+      const [space, dimension] =
+        globalDimension !== -1
+          ? [globalSpace, globalDimension]
+          : [localSpace, localToRenderLayerDimensions.indexOf(renderDimension)];
+      if (dimension === -1) return name;
+      const scale = formatScaleWithUnitAsString(
+        space.scales[dimension],
+        space.units[dimension],
+        { precision: 2 },
+      );
+      return `${name} (${scale})`;
+    });
+  }
+
+  private formatCoordinates(position: ArrayLike<number>): readonly string[] {
+    const transform = this.getTransform();
+    if (transform === undefined) {
+      return [0, 1, 2].map((dimension) =>
+        String(Math.round(position[dimension])),
+      );
+    }
+    const { rank } = transform;
+    const modelPosition = new Float32Array(rank);
+    for (
+      let dimension = 0;
+      dimension < Math.min(position.length, rank);
+      ++dimension
+    ) {
+      modelPosition[dimension] = position[dimension];
+    }
+    const layerPosition = new Float32Array(rank);
+    matrix.transformPoint(
+      layerPosition,
+      transform.modelToRenderLayerTransform,
+      rank + 1,
+      modelPosition,
+      rank,
+    );
+    return Array.from(layerPosition, (coordinate) =>
+      String(Math.round(coordinate)),
+    );
+  }
+
+  // The area below the sticky header in which rows are visible.
+  private getRowViewport() {
+    const listRect = this.virtualList.element.getBoundingClientRect();
+    const top = listRect.top + this.virtualList.header.offsetHeight;
+    return { top, bottom: listRect.bottom, height: listRect.bottom - top };
+  }
+
+  // Rows taller than the viewport align their top with the header.
+  private getCenteringAnchorClientOffset(rowHeight: number) {
+    return (
+      this.virtualList.header.offsetHeight +
+      Math.max(0, (this.getRowViewport().height - rowHeight) / 2)
+    );
+  }
+
+  // Rows taller than the viewport count as centered once their top reaches the header.
+  private isRowCentered(row: HTMLElement) {
+    const viewport = this.getRowViewport();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.height >= viewport.height) {
+      return Math.abs(rowRect.top - viewport.top) <= SCROLL_CENTER_EPSILON;
+    }
+    const rowCenter = rowRect.top + rowRect.height / 2;
+    const viewportCenter = viewport.top + viewport.height / 2;
+    return Math.abs(rowCenter - viewportCenter) <= SCROLL_CENTER_EPSILON;
+  }
+
+  private cancelScrollRetry() {
+    if (this.scrollRetryHandle === undefined) return;
+    cancelAnimationFrame(this.scrollRetryHandle);
+    this.scrollRetryHandle = undefined;
+  }
+
+  private scrollToSelected() {
+    const selectedNodeId =
+      this.layer.skeletonNodeSelection.selected.value?.nodeId;
+    if (selectedNodeId === undefined) {
+      this.scrollToSelectedPending = false;
+      this.cancelScrollRetry();
+      return;
+    }
+    // A loop already converging on this node keeps its retry budget.
+    if (
+      this.scrollRetryHandle !== undefined &&
+      this.scrollRetryNodeId === selectedNodeId
+    ) {
+      return;
+    }
+    this.cancelScrollRetry();
+    this.scrollRetryNodeId = selectedNodeId;
+    this.scrollRetriesRemaining = MAX_SCROLL_RETRY_FRAMES;
+    this.attemptScrollToSelected();
+  }
+
+  // Centering keeps the row clear of overlays anchored to the bottom of the list.
+  // The virtual list renders a frame later from estimated row sizes, so the scroll is corrected over several frames.
+  private attemptScrollToSelected() {
+    this.scrollRetryHandle = undefined;
+    const selectedNodeId =
+      this.layer.skeletonNodeSelection.selected.value?.nodeId;
+    if (selectedNodeId === undefined) {
+      this.scrollToSelectedPending = false;
+      return;
+    }
+    // A newer selection superseded this loop.
+    if (selectedNodeId !== this.scrollRetryNodeId) return;
+
+    const index = this.listIndexByNodeId.get(selectedNodeId);
+    // The next list update retries without spending the retry budget.
+    if (index === undefined) return;
+
+    const row = this.virtualList.getItemElement(index);
+    if (row !== undefined && this.isRowCentered(row)) {
+      this.scrollToSelectedPending = false;
+      return;
+    }
+    if (this.scrollRetriesRemaining <= 0) {
+      // A row near a list edge cannot be centered.
+      this.scrollToSelectedPending = false;
+      return;
+    }
+    --this.scrollRetriesRemaining;
+
+    const { state } = this.virtualList;
+    state.anchorIndex = index;
+    // A row that is not rendered yet is measured and corrected on the next frame.
+    state.anchorClientOffset = this.getCenteringAnchorClientOffset(
+      row?.getBoundingClientRect().height ?? 0,
+    );
+    // The virtual list's frame runs before the one below, so the next attempt measures the rendered row.
+    this.listRenderChanged.dispatch();
+    this.scrollRetryHandle = requestAnimationFrame(() =>
+      this.attemptScrollToSelected(),
+    );
   }
 }
 
