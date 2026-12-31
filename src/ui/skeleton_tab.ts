@@ -47,7 +47,7 @@ import {
 import { getSkeletonNodeTypeIcon } from "#src/ui/skeleton_node_icons.js";
 import {
   buildSkeletonSegmentRows,
-  buildSkeletonVirtualListItems,
+  buildSkeletonListItems,
   getSkeletonEmptyListText,
   type SegmentDisplayState,
   type SkeletonListItem,
@@ -78,14 +78,14 @@ function makeElement(
   return element;
 }
 
-function getListItemKey(item: SkeletonListItem) {
+function getListItemKey(item: SkeletonListItem): bigint | string {
   switch (item.kind) {
     case "segment":
-      return `segment:${item.segmentState.segmentId}`;
+      return item.segmentState.segmentId;
     case "node":
-      return `node:${item.row.node.nodeId}`;
+      return item.row.node.nodeId;
     case "empty":
-      return `empty:${item.text}`;
+      return item.text;
   }
 }
 
@@ -169,7 +169,6 @@ export class SkeletonTab extends Tab {
   private shownNodes: readonly SkeletonNode[] | undefined;
   private refreshWhenShown = false;
   private listItems: SkeletonListItem[] = [];
-  private listIndexByNodeId: ReadonlyMap<bigint, number> = new Map();
   private hoveredListNodeId: bigint | undefined;
   private readonly listChanged = new Signal<
     (splices: ArraySpliceOp[]) => void
@@ -470,18 +469,13 @@ export class SkeletonTab extends Tab {
     segmentState: SegmentDisplayState | undefined,
     emptyText: string,
   ) {
-    const { items, listIndexByNodeId } = buildSkeletonVirtualListItems(
-      segmentState,
-      emptyText,
-    );
-    this.listIndexByNodeId = listIndexByNodeId;
     const { header } = this.virtualList;
     if (segmentState !== undefined && segmentState.displayedNodeCount > 0) {
       header.replaceChildren(this.makeListHeader());
     } else {
       header.replaceChildren();
     }
-    this.setListItems(items);
+    this.setListItems(buildSkeletonListItems(segmentState, emptyText));
     this.updateSelection();
   }
 
@@ -495,7 +489,9 @@ export class SkeletonTab extends Tab {
     const sameItems =
       previousItems.length === items.length &&
       previousItems.every(
-        (item, index) => getListItemKey(item) === getListItemKey(items[index]),
+        (item, index) =>
+          item.kind === items[index].kind &&
+          getListItemKey(item) === getListItemKey(items[index]),
       );
     this.listItems = items;
     this.listSource.length = items.length;
@@ -905,9 +901,11 @@ export class SkeletonTab extends Tab {
     // A newer selection superseded this loop.
     if (selectedNodeId !== this.scrollRetryNodeId) return;
 
-    const index = this.listIndexByNodeId.get(selectedNodeId);
+    const index = this.listItems.findIndex(
+      (item) => item.kind === "node" && item.row.node.nodeId === selectedNodeId,
+    );
     // The next list update retries without spending the retry budget.
-    if (index === undefined) return;
+    if (index === -1) return;
 
     const row = this.virtualList.getItemElement(index);
     if (row !== undefined && this.isRowCentered(row)) {

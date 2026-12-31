@@ -19,10 +19,7 @@
  */
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import {
-  getFlatListNodeIds,
-  type SkeletonNavigationGraph,
-} from "#src/skeleton/navigation.js";
+import type { SkeletonNavigationGraph } from "#src/skeleton/navigation_graph.js";
 import {
   isSkeletonNodeTrueEnd,
   classifySkeletonDisplayNodeType as classifyNodeType,
@@ -60,18 +57,6 @@ export interface SkeletonSegmentRows {
   rows: readonly SkeletonNodeRow[];
 }
 
-function getLoopNeighbors(
-  graph: SkeletonNavigationGraph,
-  node: SkeletonNode,
-): readonly SkeletonNode[] {
-  const loopNeighbors: SkeletonNode[] = [];
-  for (const neighborId of graph.loopNeighborIdsByNode.get(node.nodeId) ?? []) {
-    const neighbor = graph.nodeById.get(neighborId);
-    if (neighbor !== undefined) loopNeighbors.push(neighbor);
-  }
-  return loopNeighbors;
-}
-
 export function buildSkeletonSegmentRows(
   segmentId: bigint,
   graph: SkeletonNavigationGraph,
@@ -81,97 +66,42 @@ export function buildSkeletonSegmentRows(
     getNodeDescription: (node: SkeletonNode) => string | undefined;
   },
 ): SkeletonSegmentRows {
-  const { nodeById, childrenByParent } = graph;
-  if (nodeById.size === 0) {
-    return {
-      segmentId,
-      totalNodeCount: 0,
-      matchedNodeCount: 0,
-      displayedNodeCount: 0,
-      branchCount: 0,
-      connectedPartCount: 0,
-      rows: [],
-    };
-  }
-
+  const { filterText, nodeFilterType, getNodeDescription } = options;
   // A narrowed view shows every match, including regular chain nodes.
   const hasActiveFilter =
-    options.filterText.length > 0 ||
-    options.nodeFilterType !== SkeletonNodeFilterType.DEFAULT;
-
-  const getChildCount = (nodeId: bigint) =>
-    childrenByParent.get(nodeId)?.length ?? 0;
-  const matchesSearchFilter = (nodeId: bigint): boolean => {
-    const node = nodeById.get(nodeId)!;
-    return (
-      matchesSkeletonNodeFilter(options.nodeFilterType, {
-        isLeaf: getChildCount(nodeId) === 0,
-      }) &&
-      nodeMatchesFilter(
-        node,
-        options.filterText,
-        options.getNodeDescription(node),
-      )
-    );
-  };
-
-  const orderedNodeIds = getFlatListNodeIds(graph);
-  const matchedNodeIds = hasActiveFilter
-    ? orderedNodeIds.filter(matchesSearchFilter)
-    : orderedNodeIds;
-  const matchedNodeIdSet: { has(nodeId: bigint): boolean } =
-    matchedNodeIds.length === nodeById.size
-      ? nodeById
-      : new Set<bigint>(matchedNodeIds);
-
-  // Collapsed nodes count too, so branches follow the topology.
-  let branchCount = 0;
-  for (const nodeId of matchedNodeIds) {
-    const node = nodeById.get(nodeId)!;
-    const visibleParent =
-      node.parentNodeId !== undefined &&
-      matchedNodeIdSet.has(node.parentNodeId);
-    if (!visibleParent) {
-      branchCount++;
-    }
-    let visibleChildCount = 0;
-    for (const childNodeId of childrenByParent.get(nodeId) ?? []) {
-      if (matchedNodeIdSet.has(childNodeId)) {
-        visibleChildCount++;
-      }
-    }
-    if (visibleChildCount > 1) {
-      branchCount += visibleChildCount - 1;
-    }
-  }
-
+    filterText.length > 0 || nodeFilterType !== SkeletonNodeFilterType.DEFAULT;
   const rows: SkeletonNodeRow[] = [];
-  for (const nodeId of matchedNodeIds) {
-    const node = nodeById.get(nodeId)!;
-    const childCount = getChildCount(nodeId);
-    const parentInTree =
-      node.parentNodeId !== undefined && nodeById.has(node.parentNodeId);
-    const type = classifyNodeType(node, childCount, parentInTree);
-    const isCollapsed =
-      !hasActiveFilter &&
-      type === SkeletonDisplayNodeType.REGULAR &&
-      !isSkeletonNodeTrueEnd(node);
-    if (isCollapsed) continue;
-    rows.push({
-      node,
-      type,
-      isLeaf: childCount === 0,
-      loopNeighbors: getLoopNeighbors(graph, node),
-    });
-  }
-
+  const { matchedNodeCount, branchCount } = graph.visitNodes(
+    (node, childCount, parentInTree) => {
+      const isLeaf = childCount === 0;
+      if (
+        hasActiveFilter &&
+        !(
+          matchesSkeletonNodeFilter(nodeFilterType, { isLeaf }) &&
+          nodeMatchesFilter(node, filterText, getNodeDescription(node))
+        )
+      ) {
+        return false;
+      }
+      const type = classifyNodeType(node, childCount, parentInTree);
+      const isCollapsed =
+        !hasActiveFilter &&
+        type === SkeletonDisplayNodeType.REGULAR &&
+        !isSkeletonNodeTrueEnd(node);
+      if (!isCollapsed) {
+        const loopNeighbors = graph.getLoopNeighbors(node.nodeId);
+        rows.push({ node, type, isLeaf, loopNeighbors });
+      }
+      return true;
+    },
+  );
   return {
     segmentId,
-    totalNodeCount: nodeById.size,
-    matchedNodeCount: matchedNodeIds.length,
+    totalNodeCount: graph.nodeCount,
+    matchedNodeCount,
     displayedNodeCount: rows.length,
     branchCount,
-    connectedPartCount: graph.rootNodeIds.length,
+    connectedPartCount: graph.connectedPartCount,
     rows,
   };
 }
@@ -190,22 +120,18 @@ export type SkeletonListItem =
   | { kind: "node"; row: SkeletonNodeRow }
   | { kind: "empty"; text: string };
 
-export function buildSkeletonVirtualListItems(
+export function buildSkeletonListItems(
   segmentState: SegmentDisplayState | undefined,
   emptyText: string,
-) {
-  const items: SkeletonListItem[] = [];
-  const listIndexByNodeId = new Map<bigint, number>();
-  if (segmentState !== undefined && segmentState.displayedNodeCount > 0) {
-    items.push({ kind: "segment", segmentState });
-    for (const row of segmentState.rows) {
-      listIndexByNodeId.set(row.node.nodeId, items.length);
-      items.push({ kind: "node", row });
-    }
-  } else {
-    items.push({ kind: "empty", text: emptyText });
+): SkeletonListItem[] {
+  if (segmentState === undefined || segmentState.displayedNodeCount === 0) {
+    return [{ kind: "empty", text: emptyText }];
   }
-  return { items, listIndexByNodeId };
+  const items: SkeletonListItem[] = [{ kind: "segment", segmentState }];
+  for (const row of segmentState.rows) {
+    items.push({ kind: "node", row });
+  }
+  return items;
 }
 
 export function getSkeletonEmptyListText(options: {

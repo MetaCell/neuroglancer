@@ -84,7 +84,7 @@ function readSkeletonNodeDetails(
     return { kind: SkeletonNodeDetailsKind.MISSING };
   }
   const graph = selection.navigator.getGraph(segmentId);
-  const graphNode = graph?.nodeById.get(nodeId);
+  const graphNode = graph?.getNode(nodeId);
   return {
     kind: SkeletonNodeDetailsKind.OUTLINE,
     nodeTypeLabel:
@@ -93,7 +93,7 @@ function readSkeletonNodeDetails(
         : getSkeletonNodeTypeLabel(
             classifySkeletonDisplayNodeType(
               graphNode,
-              graph!.childrenByParent.get(nodeId)?.length ?? 0,
+              graph!.getChildCount(nodeId),
             ),
             isSkeletonNodeTrueEnd(graphNode),
           ),

@@ -18,8 +18,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import {
-  buildSkeletonNavigationGraph,
-  getFlatListNodeIds,
   SkeletonNavigation,
   SkeletonNavigationFailure,
   SkeletonNavigator,
@@ -50,62 +48,6 @@ function makeNode(
     ...(options.isTrueEnd ? { attributes: { true_end: [1] } } : {}),
   };
 }
-
-describe("skeleton list order", () => {
-  it("lists branches that end, at a true end too, before branches that split", () => {
-    const listGraph = buildSkeletonNavigationGraph([
-      makeNode(1n, undefined),
-      makeNode(2n, 1n),
-      makeNode(3n, 1n),
-      makeNode(4n, 1n),
-      makeNode(5n, 2n),
-      makeNode(6n, 4n),
-      makeNode(7n, 4n),
-      makeNode(8n, 1n, { isTrueEnd: true }),
-      makeNode(9n, 8n),
-    ]);
-
-    expect(getFlatListNodeIds(listGraph)).toEqual([
-      1n,
-      3n,
-      2n,
-      5n,
-      8n,
-      9n,
-      4n,
-      6n,
-      7n,
-    ]);
-  });
-
-  it("orders flat-list rows by collapsed branches in leaf-first pre-order", () => {
-    const listGraph = buildSkeletonNavigationGraph([
-      makeNode(1n, undefined),
-      makeNode(2n, 1n),
-      makeNode(3n, 2n),
-      makeNode(4n, 3n),
-      makeNode(5n, 3n),
-      makeNode(6n, 2n),
-      makeNode(7n, 6n),
-    ]);
-
-    expect(getFlatListNodeIds(listGraph)).toEqual([1n, 2n, 6n, 7n, 3n, 4n, 5n]);
-  });
-
-  it("keeps a branch adjacent to its own leaf-first descendants", () => {
-    const listGraph = buildSkeletonNavigationGraph([
-      makeNode(1n, undefined),
-      makeNode(2n, 1n),
-      makeNode(3n, 1n),
-      makeNode(4n, 2n),
-      makeNode(5n, 2n),
-      makeNode(6n, 3n),
-      makeNode(7n, 3n),
-    ]);
-
-    expect(getFlatListNodeIds(listGraph)).toEqual([1n, 2n, 4n, 5n, 3n, 6n, 7n]);
-  });
-});
 
 function makeNodeAccess(
   getSegmentNodes: (segmentId: bigint) => readonly SkeletonNode[] | undefined,

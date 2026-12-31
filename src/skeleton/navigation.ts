@@ -19,608 +19,10 @@
  */
 
 import type { RenderLayerTransformOrError } from "#src/render_coordinate_transform.js";
-import type {
-  SkeletonEdge,
-  SkeletonNode,
-  SkeletonVector,
-} from "#src/skeleton/api.js";
-import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
+import type { SkeletonEdge, SkeletonNode } from "#src/skeleton/api.js";
+import { SkeletonNavigationGraph } from "#src/skeleton/navigation_graph.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
-import { bigintCompare } from "#src/util/bigint.js";
 import type { NullaryReadonlySignal } from "#src/util/signal.js";
-
-export interface SkeletonNavigationTarget {
-  nodeId: bigint;
-  position: SkeletonVector;
-}
-
-export interface SkeletonOpenLeaf extends SkeletonNavigationTarget {
-  distance: number;
-}
-
-export interface SkeletonNavigationGraph {
-  nodeById: Map<bigint, SkeletonNode>;
-  childrenByParent: Map<bigint, bigint[]>;
-  rootNodeIds: bigint[];
-  loopNeighborIdsByNode: ReadonlyMap<bigint, readonly bigint[]>;
-}
-
-interface CollapsedChildPath {
-  path: readonly bigint[];
-  representativeNodeId: bigint;
-}
-
-interface CollapsedLevelContext {
-  levelByNodeId: Map<bigint, number>;
-  nodeIdsByLevel: Map<number, bigint[]>;
-}
-
-// Siblings are listed from the lowest value to the highest.
-enum FlatListPriority {
-  END,
-  BRANCH_POINT,
-  REGULAR,
-  ROOT,
-}
-
-interface NavigationGraphDerivedState {
-  sortPriorityByNodeId: Map<bigint, FlatListPriority>;
-  orderedChildNodeIdsByNodeId: Map<bigint, readonly bigint[]>;
-  collapsedPathByNodeId: Map<bigint, readonly bigint[]>;
-  collapsedOrderedChildPathsByNodeId: Map<
-    bigint,
-    readonly CollapsedChildPath[]
-  >;
-  flatListNodeIds?: readonly bigint[];
-  collapsedLevelContext?: CollapsedLevelContext;
-}
-
-const navigationGraphDerivedState = new WeakMap<
-  SkeletonNavigationGraph,
-  NavigationGraphDerivedState
->();
-
-function classifyFlatListPriority(
-  graph: SkeletonNavigationGraph,
-  node: SkeletonNode,
-): FlatListPriority {
-  const childCount = graph.childrenByParent.get(node.nodeId)?.length ?? 0;
-  if (childCount === 0 || isSkeletonNodeTrueEnd(node)) {
-    return FlatListPriority.END;
-  }
-  const { parentNodeId } = node;
-  if (parentNodeId === undefined || !graph.nodeById.has(parentNodeId)) {
-    return FlatListPriority.ROOT;
-  }
-  return childCount > 1
-    ? FlatListPriority.BRANCH_POINT
-    : FlatListPriority.REGULAR;
-}
-
-function buildNavigationGraphDerivedState(
-  graph: SkeletonNavigationGraph,
-): NavigationGraphDerivedState {
-  const sortPriorityByNodeId = new Map<bigint, FlatListPriority>();
-  for (const [nodeId, node] of graph.nodeById) {
-    sortPriorityByNodeId.set(nodeId, classifyFlatListPriority(graph, node));
-  }
-  return {
-    sortPriorityByNodeId,
-    orderedChildNodeIdsByNodeId: new Map(),
-    collapsedPathByNodeId: new Map(),
-    collapsedOrderedChildPathsByNodeId: new Map(),
-  };
-}
-
-function getNavigationGraphDerivedState(graph: SkeletonNavigationGraph) {
-  let state = navigationGraphDerivedState.get(graph);
-  if (state === undefined) {
-    state = buildNavigationGraphDerivedState(graph);
-    navigationGraphDerivedState.set(graph, state);
-  }
-  return state;
-}
-
-function getLoopNeighborIdsByNode(
-  loopEdges: readonly SkeletonEdge[],
-): Map<bigint, bigint[]> {
-  const loopNeighborIdsByNode = new Map<bigint, bigint[]>();
-  const addLoopNeighbor = (nodeId: bigint, neighborId: bigint) => {
-    let neighborIds = loopNeighborIdsByNode.get(nodeId);
-    if (neighborIds === undefined) {
-      neighborIds = [];
-      loopNeighborIdsByNode.set(nodeId, neighborIds);
-    }
-    neighborIds.push(neighborId);
-  };
-  for (const { firstNodeId, secondNodeId } of loopEdges) {
-    addLoopNeighbor(firstNodeId, secondNodeId);
-    addLoopNeighbor(secondNodeId, firstNodeId);
-  }
-  for (const neighborIds of loopNeighborIdsByNode.values()) {
-    neighborIds.sort(bigintCompare);
-  }
-  return loopNeighborIdsByNode;
-}
-
-export function buildSkeletonNavigationGraph(
-  nodes: readonly SkeletonNode[],
-  loopEdges: readonly SkeletonEdge[] = [],
-): SkeletonNavigationGraph {
-  const nodeById = new Map<bigint, SkeletonNode>();
-  for (const node of nodes) {
-    if (!nodeById.has(node.nodeId)) {
-      nodeById.set(node.nodeId, node);
-    }
-  }
-
-  const childrenByParent = new Map<bigint, bigint[]>();
-  for (const node of nodeById.values()) {
-    const { parentNodeId } = node;
-    if (parentNodeId === undefined || !nodeById.has(parentNodeId)) continue;
-    let children = childrenByParent.get(parentNodeId);
-    if (children === undefined) {
-      children = [];
-      childrenByParent.set(parentNodeId, children);
-    }
-    children.push(node.nodeId);
-  }
-  for (const children of childrenByParent.values()) {
-    children.sort(bigintCompare);
-  }
-
-  const rootNodeIds: bigint[] = [];
-  for (const node of nodeById.values()) {
-    const { parentNodeId } = node;
-    if (parentNodeId === undefined || !nodeById.has(parentNodeId)) {
-      rootNodeIds.push(node.nodeId);
-    }
-  }
-  rootNodeIds.sort(bigintCompare);
-  if (rootNodeIds.length === 0 && nodeById.size > 0) {
-    rootNodeIds.push([...nodeById.keys()].sort(bigintCompare)[0]);
-  }
-
-  const graph = {
-    nodeById,
-    childrenByParent,
-    rootNodeIds,
-    loopNeighborIdsByNode: getLoopNeighborIdsByNode(loopEdges),
-  };
-  navigationGraphDerivedState.set(
-    graph,
-    buildNavigationGraphDerivedState(graph),
-  );
-  return graph;
-}
-
-function getFlatListNodeSortPriority(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  const priority =
-    getNavigationGraphDerivedState(graph).sortPriorityByNodeId.get(nodeId);
-  if (priority === undefined) {
-    throw new Error(`Node ${nodeId} is not available in the loaded skeleton.`);
-  }
-  return priority;
-}
-
-function compareFlatListNodeIds(
-  graph: SkeletonNavigationGraph,
-  a: bigint,
-  b: bigint,
-) {
-  const priorityDelta =
-    getFlatListNodeSortPriority(graph, a) -
-    getFlatListNodeSortPriority(graph, b);
-  return priorityDelta !== 0 ? priorityDelta : bigintCompare(a, b);
-}
-
-function getNodeOrThrow(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  const node = graph.nodeById.get(nodeId);
-  if (node === undefined) {
-    throw new Error(`Node ${nodeId} is not available in the loaded skeleton.`);
-  }
-  return node;
-}
-
-function getNodeTarget(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-): SkeletonNavigationTarget {
-  const node = getNodeOrThrow(graph, nodeId);
-  return {
-    nodeId: node.nodeId,
-    position: node.position,
-  };
-}
-
-function getChildNodeIds(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  return graph.childrenByParent.get(nodeId) ?? [];
-}
-
-function getParentNodeId(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  const parentNodeId = getNodeOrThrow(graph, nodeId).parentNodeId;
-  if (parentNodeId === undefined || !graph.nodeById.has(parentNodeId)) {
-    return undefined;
-  }
-  return parentNodeId;
-}
-
-function getFlatListOrderedChildNodeIds(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  const childNodeIds = getChildNodeIds(graph, nodeId);
-  if (childNodeIds.length <= 1) {
-    return childNodeIds;
-  }
-  const derivedState = getNavigationGraphDerivedState(graph);
-  const cached = derivedState.orderedChildNodeIdsByNodeId.get(nodeId);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const orderedChildNodeIds = [...childNodeIds].sort((a, b) =>
-    compareFlatListNodeIds(graph, a, b),
-  );
-  derivedState.orderedChildNodeIdsByNodeId.set(nodeId, orderedChildNodeIds);
-  return orderedChildNodeIds;
-}
-
-function getCollapsedBranchPath(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  const derivedState = getNavigationGraphDerivedState(graph);
-  const cached = derivedState.collapsedPathByNodeId.get(nodeId);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const path = [nodeId];
-  const visited = new Set<bigint>(path);
-  let currentNodeId = nodeId;
-  while (isCollapsedRegularNode(graph, currentNodeId)) {
-    const nextNodeId = getChildNodeIds(graph, currentNodeId)[0];
-    if (nextNodeId === undefined || visited.has(nextNodeId)) {
-      break;
-    }
-    path.push(nextNodeId);
-    visited.add(nextNodeId);
-    currentNodeId = nextNodeId;
-  }
-  derivedState.collapsedPathByNodeId.set(nodeId, path);
-  return path;
-}
-
-function getCollapsedOrderedChildPaths(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  const derivedState = getNavigationGraphDerivedState(graph);
-  const cached = derivedState.collapsedOrderedChildPathsByNodeId.get(nodeId);
-  if (cached !== undefined) {
-    return cached;
-  }
-  const childPaths = getChildNodeIds(graph, nodeId).map((childNodeId) => {
-    const path = getCollapsedBranchPath(graph, childNodeId);
-    return {
-      path,
-      representativeNodeId: path[path.length - 1],
-    };
-  });
-  childPaths.sort((a, b) =>
-    compareFlatListNodeIds(
-      graph,
-      a.representativeNodeId,
-      b.representativeNodeId,
-    ),
-  );
-  derivedState.collapsedOrderedChildPathsByNodeId.set(nodeId, childPaths);
-  return childPaths;
-}
-
-function isCollapsedRegularNode(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  const node = getNodeOrThrow(graph, nodeId);
-  return (
-    getParentNodeId(graph, nodeId) !== undefined &&
-    getChildNodeIds(graph, nodeId).length === 1 &&
-    !isSkeletonNodeTrueEnd(node)
-  );
-}
-
-function getCollapsedChildNodeIds(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  return getCollapsedOrderedChildPaths(graph, nodeId).map(
-    ({ representativeNodeId }) => representativeNodeId,
-  );
-}
-
-export function getFlatListNodeIds(graph: SkeletonNavigationGraph) {
-  const derivedState = getNavigationGraphDerivedState(graph);
-  if (derivedState.flatListNodeIds !== undefined) {
-    return derivedState.flatListNodeIds;
-  }
-  const orderedNodeIds: bigint[] = [];
-  const visited = new Set<bigint>();
-
-  const appendLeafFirstPreOrder = (
-    startPaths: readonly (readonly bigint[])[],
-  ) => {
-    const stack = [...startPaths].map((path) => [...path]).reverse();
-    while (stack.length > 0) {
-      const path = stack.pop()!;
-      const representativeNodeId = path[path.length - 1];
-      let appendedNode = false;
-      for (const nodeId of path) {
-        if (visited.has(nodeId)) continue;
-        visited.add(nodeId);
-        orderedNodeIds.push(nodeId);
-        appendedNode = true;
-      }
-      if (!appendedNode || !graph.nodeById.has(representativeNodeId)) {
-        continue;
-      }
-      const childPaths = getCollapsedOrderedChildPaths(
-        graph,
-        representativeNodeId,
-      );
-      for (
-        let childPathIndex = childPaths.length - 1;
-        childPathIndex >= 0;
-        --childPathIndex
-      ) {
-        const childPath = childPaths[childPathIndex];
-        const firstNodeId = childPath.path[0];
-        if (firstNodeId !== undefined && !visited.has(firstNodeId)) {
-          stack.push([...childPath.path]);
-        }
-      }
-    }
-  };
-
-  appendLeafFirstPreOrder(graph.rootNodeIds.map((nodeId) => [nodeId]));
-  if (visited.size === graph.nodeById.size) {
-    derivedState.flatListNodeIds = orderedNodeIds;
-    return orderedNodeIds;
-  }
-
-  const remainingNodeIds = [...graph.nodeById.keys()].sort((a, b) =>
-    compareFlatListNodeIds(graph, a, b),
-  );
-  for (const nodeId of remainingNodeIds) {
-    if (!visited.has(nodeId)) {
-      appendLeafFirstPreOrder([[...getCollapsedBranchPath(graph, nodeId)]]);
-    }
-  }
-
-  derivedState.flatListNodeIds = orderedNodeIds;
-  return orderedNodeIds;
-}
-
-function getCollapsedLevelContext(graph: SkeletonNavigationGraph) {
-  const derivedState = getNavigationGraphDerivedState(graph);
-  if (derivedState.collapsedLevelContext !== undefined) {
-    return derivedState.collapsedLevelContext;
-  }
-  const levelByNodeId = new Map<bigint, number>();
-  const nodeIdsByLevel = new Map<number, bigint[]>();
-  const queue = graph.rootNodeIds.map((nodeId) => ({ nodeId, level: 0 }));
-  const visited = new Set<bigint>();
-
-  for (let queueIndex = 0; queueIndex < queue.length; ++queueIndex) {
-    const { nodeId, level } = queue[queueIndex];
-    if (visited.has(nodeId)) continue;
-    visited.add(nodeId);
-    levelByNodeId.set(nodeId, level);
-    let nodeIds = nodeIdsByLevel.get(level);
-    if (nodeIds === undefined) {
-      nodeIds = [];
-      nodeIdsByLevel.set(level, nodeIds);
-    }
-    nodeIds.push(nodeId);
-    for (const childNodeId of getCollapsedChildNodeIds(graph, nodeId)) {
-      if (!visited.has(childNodeId)) {
-        queue.push({ nodeId: childNodeId, level: level + 1 });
-      }
-    }
-  }
-
-  const context = { levelByNodeId, nodeIdsByLevel };
-  derivedState.collapsedLevelContext = context;
-  return context;
-}
-
-function getBranchEndNodeIds(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  getNodeOrThrow(graph, nodeId);
-  const childNodeIds = getFlatListOrderedChildNodeIds(graph, nodeId);
-  return childNodeIds.map((childNodeId) => {
-    let branchEndNodeId = childNodeId;
-    const visited = new Set<bigint>([branchEndNodeId]);
-    while (true) {
-      const branchChildNodeIds = getChildNodeIds(graph, branchEndNodeId);
-      if (
-        branchChildNodeIds.length !== 1 ||
-        visited.has(branchChildNodeIds[0])
-      ) {
-        break;
-      }
-      branchEndNodeId = branchChildNodeIds[0];
-      visited.add(branchEndNodeId);
-    }
-    return branchEndNodeId;
-  });
-}
-
-export function getSkeletonRootNode(graph: SkeletonNavigationGraph) {
-  const rootNodeId = graph.rootNodeIds[0];
-  if (rootNodeId === undefined) {
-    throw new Error("The loaded skeleton does not contain a root node.");
-  }
-  return getNodeTarget(graph, rootNodeId);
-}
-
-export function getBranchStart(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  getNodeOrThrow(graph, nodeId);
-  let currentNodeId = nodeId;
-  const visited = new Set<bigint>([currentNodeId]);
-  while (true) {
-    const parentNodeId = getParentNodeId(graph, currentNodeId);
-    if (parentNodeId === undefined || visited.has(parentNodeId)) {
-      return getNodeTarget(graph, currentNodeId);
-    }
-    currentNodeId = parentNodeId;
-    visited.add(currentNodeId);
-    if (getChildNodeIds(graph, currentNodeId).length > 1) {
-      return getNodeTarget(graph, currentNodeId);
-    }
-  }
-}
-
-export function getBranchEnd(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-  options: { random?: () => number } = {},
-) {
-  getNodeOrThrow(graph, nodeId);
-  const branchEndNodeIds = getBranchEndNodeIds(graph, nodeId);
-  if (branchEndNodeIds.length === 0) {
-    return getNodeTarget(graph, nodeId);
-  }
-  const forkNodeIds = branchEndNodeIds.filter(
-    (branchEndNodeId) => getChildNodeIds(graph, branchEndNodeId).length > 1,
-  );
-  const preferredNodeIds =
-    forkNodeIds.length > 0 ? forkNodeIds : branchEndNodeIds;
-  const { random = Math.random } = options;
-  const randomValue = random();
-  const index = Number.isFinite(randomValue)
-    ? Math.min(
-        preferredNodeIds.length - 1,
-        Math.max(0, Math.floor(randomValue * preferredNodeIds.length)),
-      )
-    : 0;
-  return getNodeTarget(graph, preferredNodeIds[index]);
-}
-
-export function getParentNode(graph: SkeletonNavigationGraph, nodeId: bigint) {
-  const parentNodeId = getParentNodeId(graph, nodeId);
-  return parentNodeId === undefined
-    ? undefined
-    : getNodeTarget(graph, parentNodeId);
-}
-
-export function getRandomChildNode(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-  options: { random?: () => number } = {},
-) {
-  const childNodeIds = getFlatListOrderedChildNodeIds(graph, nodeId);
-  if (childNodeIds.length === 0) {
-    return undefined;
-  }
-  const { random = Math.random } = options;
-  const randomValue = random();
-  const childIndex = Number.isFinite(randomValue)
-    ? Math.min(
-        childNodeIds.length - 1,
-        Math.max(0, Math.floor(randomValue * childNodeIds.length)),
-      )
-    : 0;
-  return getNodeTarget(graph, childNodeIds[childIndex]);
-}
-
-export function getNextCollapsedLevelNode(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-) {
-  getNodeOrThrow(graph, nodeId);
-  if (getParentNodeId(graph, nodeId) === undefined) {
-    return getNodeTarget(graph, nodeId);
-  }
-  if (isCollapsedRegularNode(graph, nodeId)) {
-    return getNodeTarget(graph, nodeId);
-  }
-
-  const { levelByNodeId, nodeIdsByLevel } = getCollapsedLevelContext(graph);
-  const level = levelByNodeId.get(nodeId);
-  if (level === undefined) {
-    return getNodeTarget(graph, nodeId);
-  }
-  const nodeIds = nodeIdsByLevel.get(level);
-  if (nodeIds === undefined || nodeIds.length <= 1) {
-    return getNodeTarget(graph, nodeId);
-  }
-  const currentIndex = nodeIds.indexOf(nodeId);
-  if (currentIndex === -1) {
-    return getNodeTarget(graph, nodeId);
-  }
-  return getNodeTarget(graph, nodeIds[(currentIndex + 1) % nodeIds.length]);
-}
-
-export function getOpenLeaves(
-  graph: SkeletonNavigationGraph,
-  nodeId: bigint,
-): SkeletonOpenLeaf[] {
-  getNodeOrThrow(graph, nodeId);
-  const distances = new Map<bigint, number>([[nodeId, 0]]);
-  const queue = [nodeId];
-  for (let queueIndex = 0; queueIndex < queue.length; ++queueIndex) {
-    const currentNodeId = queue[queueIndex];
-    const nextDistance = (distances.get(currentNodeId) ?? 0) + 1;
-    const childNodeIds = getChildNodeIds(graph, currentNodeId);
-    const parentNodeId = getParentNodeId(graph, currentNodeId);
-    let parentAdded = false;
-    for (const childNodeId of childNodeIds) {
-      if (
-        !parentAdded &&
-        parentNodeId !== undefined &&
-        parentNodeId < childNodeId
-      ) {
-        if (!distances.has(parentNodeId)) {
-          distances.set(parentNodeId, nextDistance);
-          queue.push(parentNodeId);
-        }
-        parentAdded = true;
-      }
-      const neighborNodeId = childNodeId;
-      if (distances.has(neighborNodeId)) continue;
-      distances.set(neighborNodeId, nextDistance);
-      queue.push(neighborNodeId);
-    }
-    if (
-      !parentAdded &&
-      parentNodeId !== undefined &&
-      !distances.has(parentNodeId)
-    ) {
-      distances.set(parentNodeId, nextDistance);
-      queue.push(parentNodeId);
-    }
-  }
-
-  const leaves: SkeletonOpenLeaf[] = [];
-  for (const candidateNodeId of queue) {
-    if (getChildNodeIds(graph, candidateNodeId).length !== 0) continue;
-    const candidateNode = getNodeOrThrow(graph, candidateNodeId);
-    if (isSkeletonNodeTrueEnd(candidateNode)) continue;
-    leaves.push({
-      ...getNodeTarget(graph, candidateNodeId),
-      distance: distances.get(candidateNodeId) ?? 0,
-    });
-  }
-
-  leaves.sort((a, b) =>
-    a.distance === b.distance
-      ? bigintCompare(a.nodeId, b.nodeId)
-      : a.distance - b.distance,
-  );
-  return leaves;
-}
 
 const NO_SEGMENT_SELECTED_MESSAGE = "No segment/skeleton is selected.";
 const NO_NODE_SELECTED_MESSAGE =
@@ -674,7 +76,7 @@ const NO_TARGET_MESSAGES: Partial<Record<SkeletonNavigation, string>> = {
 type TargetFinder = (
   graph: SkeletonNavigationGraph,
   nodeId: bigint,
-) => SkeletonNavigationTarget | undefined;
+) => SkeletonNode | undefined;
 
 const TARGET_FINDERS: Record<
   Exclude<
@@ -683,13 +85,14 @@ const TARGET_FINDERS: Record<
   >,
   TargetFinder
 > = {
-  [SkeletonNavigation.PARENT]: getParentNode,
-  [SkeletonNavigation.CHILD]: (graph, nodeId) =>
-    getRandomChildNode(graph, nodeId),
-  [SkeletonNavigation.BRANCH_START]: getBranchStart,
+  [SkeletonNavigation.PARENT]: (graph, nodeId) => graph.getParent(nodeId),
+  [SkeletonNavigation.CHILD]: (graph, nodeId) => graph.getRandomChild(nodeId),
+  [SkeletonNavigation.BRANCH_START]: (graph, nodeId) =>
+    graph.getBranchStart(nodeId),
   [SkeletonNavigation.BRANCH_END]: (graph, nodeId) =>
-    getBranchEnd(graph, nodeId),
-  [SkeletonNavigation.NEXT_LEVEL_NODE]: getNextCollapsedLevelNode,
+    graph.getBranchEnd(nodeId),
+  [SkeletonNavigation.NEXT_LEVEL_NODE]: (graph, nodeId) =>
+    graph.getNextLevelNode(nodeId),
 };
 
 export class SkeletonNavigator {
@@ -724,7 +127,7 @@ export class SkeletonNavigator {
     if (cached !== undefined && cached.loopEdges === loopEdges) {
       return cached.graph;
     }
-    const graph = buildSkeletonNavigationGraph(nodes, loopEdges);
+    const graph = new SkeletonNavigationGraph(nodes, loopEdges);
     this.graphs.set(nodes, { loopEdges, graph });
     return graph;
   }
@@ -763,16 +166,16 @@ export class SkeletonNavigator {
       cycle.leafNodeIds[cycle.index] === nodeId
     ) {
       cycle.index = (cycle.index + 1) % cycle.leafNodeIds.length;
-      return { nodeId: cycle.leafNodeIds[cycle.index] };
+      return graph.getNode(cycle.leafNodeIds[cycle.index]);
     }
-    const leafNodeIds = getOpenLeaves(graph, nodeId).map((leaf) => leaf.nodeId);
+    const leafNodeIds = graph.getOpenLeafIds(nodeId);
     if (leafNodeIds.length === 0) {
       this.openLeafCycle = undefined;
       return undefined;
     }
     const index = leafNodeIds[0] === nodeId ? 1 % leafNodeIds.length : 0;
     this.openLeafCycle = { graph: new WeakRef(graph), leafNodeIds, index };
-    return { nodeId: leafNodeIds[index] };
+    return graph.getNode(leafNodeIds[index]);
   }
 
   navigate(
@@ -789,17 +192,15 @@ export class SkeletonNavigator {
     const graph = this.getGraph(segmentId);
     if (graph === undefined) return SkeletonNavigationFailure.NODES_NOT_LOADED;
     if (navigation === SkeletonNavigation.ROOT) {
-      return graph.nodeById.get(getSkeletonRootNode(graph).nodeId)!;
+      return graph.getRoot();
     }
-    if (nodeId === undefined || !graph.nodeById.has(nodeId)) {
+    if (nodeId === undefined || graph.getNode(nodeId) === undefined) {
       return SkeletonNavigationFailure.NO_NODE_SELECTED;
     }
     const target =
       navigation === SkeletonNavigation.NEAREST_OPEN_LEAF
         ? this.getNextOpenLeaf(graph, nodeId)
         : TARGET_FINDERS[navigation](graph, nodeId);
-    return target === undefined
-      ? SkeletonNavigationFailure.NO_TARGET
-      : graph.nodeById.get(target.nodeId)!;
+    return target ?? SkeletonNavigationFailure.NO_TARGET;
   }
 }

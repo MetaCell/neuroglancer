@@ -17,11 +17,14 @@
 import { describe, expect, it } from "vitest";
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import { buildSkeletonNavigationGraph } from "#src/skeleton/navigation.js";
-import { SkeletonNodeFilterType } from "#src/skeleton/node_attributes.js";
+import { SkeletonNavigationGraph } from "#src/skeleton/navigation_graph.js";
 import {
+  SkeletonDisplayNodeType,
+  SkeletonNodeFilterType,
+} from "#src/skeleton/node_attributes.js";
+import {
+  buildSkeletonListItems,
   buildSkeletonSegmentRows,
-  buildSkeletonVirtualListItems,
   getSkeletonEmptyListText,
 } from "#src/ui/skeleton_tab_rows.js";
 
@@ -49,7 +52,7 @@ function makeNode(
 
 describe("Skeleton tab node list", () => {
   it("lists only the nodes that match the search text, not their ancestors", () => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(1n, undefined),
       makeNode(2n, 1n),
       makeNode(3n, 2n),
@@ -75,7 +78,7 @@ describe("Skeleton tab node list", () => {
     ["segment id", "20380"],
     ["true end state", "true end"],
   ])("search text does not match a node's %s", (_, filterText) => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(101n, undefined, { isTrueEnd: true }),
       makeNode(102n, 101n),
     ]);
@@ -93,7 +96,7 @@ describe("Skeleton tab node list", () => {
   });
 
   it("the Default filter hides unbranched nodes from the list but counts them as matches", () => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(10n, undefined),
       makeNode(11n, 10n),
       makeNode(12n, 11n),
@@ -114,7 +117,7 @@ describe("Skeleton tab node list", () => {
   });
 
   it("the None filter lists every node, including unbranched ones", () => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(10n, undefined),
       makeNode(11n, 10n),
       makeNode(12n, 11n),
@@ -134,7 +137,7 @@ describe("Skeleton tab node list", () => {
   });
 
   it("the Leaf filter counts each listed leaf as its own branch", () => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(20n, undefined),
       makeNode(21n, 20n),
       makeNode(22n, 20n),
@@ -154,8 +157,41 @@ describe("Skeleton tab node list", () => {
     expect(state.rows.map((row) => row.node.nodeId)).toEqual([21n, 22n]);
   });
 
+  it("counts branches and finds parents when node ids are large and in mixed order", () => {
+    const graph = new SkeletonNavigationGraph([
+      makeNode(9000000000000000007n, 9000000000000000002n, {
+        description: "target",
+      }),
+      makeNode(9000000000000000005n, 9000000000000000009n, {
+        description: "target",
+      }),
+      makeNode(9000000000000000009n, 9000000000000000001n, {
+        description: "target",
+      }),
+      makeNode(9000000000000000002n, 9000000000000000009n, {
+        description: "target",
+      }),
+      makeNode(9000000000000000003n, 9000000000000000002n),
+    ]);
+
+    const state = buildSkeletonSegmentRows(20380n, graph, {
+      filterText: "target",
+      nodeFilterType: SkeletonNodeFilterType.NONE,
+      getNodeDescription: (node) => node.description,
+    });
+
+    expect(state.rows.map(({ node, type }) => [node.nodeId, type])).toEqual([
+      [9000000000000000009n, SkeletonDisplayNodeType.ROOT],
+      [9000000000000000005n, SkeletonDisplayNodeType.LEAF],
+      [9000000000000000002n, SkeletonDisplayNodeType.BRANCH_START],
+      [9000000000000000007n, SkeletonDisplayNodeType.LEAF],
+    ]);
+    expect(state.branchCount).toBe(2);
+    expect(state.matchedNodeCount).toBe(4);
+  });
+
   it("gives each row the nodes that close a loop with it", () => {
-    const graph = buildSkeletonNavigationGraph(
+    const graph = new SkeletonNavigationGraph(
       [
         makeNode(0n, undefined),
         makeNode(5n, 0n),
@@ -193,7 +229,7 @@ describe("Skeleton tab node list", () => {
 
 describe("Skeleton tab list items", () => {
   it("lists the selected skeleton's row followed by its node rows", () => {
-    const graph = buildSkeletonNavigationGraph([
+    const graph = new SkeletonNavigationGraph([
       makeNode(1n, undefined),
       makeNode(2n, 1n),
       makeNode(3n, 2n),
@@ -209,26 +245,20 @@ describe("Skeleton tab list items", () => {
       segmentLabel: "selected segment",
     };
 
-    const flattened = buildSkeletonVirtualListItems(segmentState, "empty");
+    const items = buildSkeletonListItems(segmentState, "empty");
 
-    expect(flattened.items.map((item) => item.kind)).toEqual([
-      "segment",
-      "node",
-      "node",
-    ]);
+    expect(items.map((item) => item.kind)).toEqual(["segment", "node", "node"]);
     expect(
-      flattened.items
+      items
         .filter((item) => item.kind === "node")
         .map((item) => item.row.node.nodeId),
     ).toEqual([1n, 3n]);
-    expect(flattened.listIndexByNodeId.get(1n)).toBe(1);
-    expect(flattened.listIndexByNodeId.get(3n)).toBe(2);
   });
 });
 
 describe("Skeleton tab empty list message", () => {
   it("reports no matching nodes when a filter excludes all loaded nodes", () => {
-    const graph = buildSkeletonNavigationGraph([makeNode(1n, undefined)]);
+    const graph = new SkeletonNavigationGraph([makeNode(1n, undefined)]);
     const segmentState = {
       ...buildSkeletonSegmentRows(20380n, graph, {
         filterText: "no-match",

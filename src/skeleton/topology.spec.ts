@@ -17,11 +17,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import {
-  buildSkeletonNavigationGraph,
-  getBranchEnd,
-  getSkeletonRootNode,
-} from "#src/skeleton/navigation.js";
+import { SkeletonNavigationGraph } from "#src/skeleton/navigation_graph.js";
 import { getSkeletonChunkNodes } from "#src/skeleton/topology.js";
 
 function makePackedSkeletonChunk(
@@ -80,13 +76,13 @@ describe("skeleton nodes from a chunk", () => {
       ],
     );
 
-    const graph = buildSkeletonNavigationGraph(
+    const graph = new SkeletonNavigationGraph(
       getSkeletonChunkNodes(7n, chunk).nodes,
     );
 
-    expect(graph.rootNodeIds).toEqual([0n, 3n]);
-    expect(getSkeletonRootNode(graph).nodeId).toBe(0n);
-    expect(getBranchEnd(graph, 4n).nodeId).toBe(4n);
+    expect(graph.connectedPartCount).toBe(2);
+    expect(graph.getRoot().nodeId).toBe(0n);
+    expect(graph.getBranchEnd(4n).nodeId).toBe(4n);
   });
 
   it("ignores an edge to a vertex that the skeleton does not have", () => {
@@ -150,9 +146,7 @@ describe("skeleton nodes from a chunk", () => {
       [1n, 0n],
       [2n, 0n],
     ]);
-    expect(getBranchEnd(buildSkeletonNavigationGraph(nodes), 1n).nodeId).toBe(
-      1n,
-    );
+    expect(new SkeletonNavigationGraph(nodes).getBranchEnd(1n).nodeId).toBe(1n);
   });
 
   it("parents a node with two neighbors equally near the root on the lower-indexed one, whatever the edge order", () => {
