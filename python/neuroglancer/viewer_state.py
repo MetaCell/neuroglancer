@@ -18,7 +18,6 @@ from __future__ import annotations
 import collections
 import collections.abc
 import copy
-import enum
 import math
 import numbers
 import os
@@ -826,11 +825,15 @@ def _linked_segmentation_color_group_value(x):
     raise ValueError(f"Expected str or False, but received: {x!r}")
 
 
-@export
-class SkeletonNodeFilterType(enum.StrEnum):
-    DEFAULT = "default"
-    NONE = "none"
-    LEAF = "leaf"
+def skeleton_node_filter(x):
+    x = str(x)
+    x = x.lower()
+    if x not in ["default", "none", "leaf"]:
+        raise ValueError(f"Invalid skeleton node filter: {x!r}")
+    return x
+
+
+_set_type_annotation(skeleton_node_filter, typing.Literal["default", "none", "leaf"])
 
 
 @export
@@ -839,7 +842,7 @@ class SkeletonBrowseState(JsonObjectWrapper):
 
     node_query = nodeQuery = wrapped_property("nodeQuery", optional(str, ""))
     node_filter = nodeFilter = wrapped_property(
-        "nodeFilter", optional(SkeletonNodeFilterType)
+        "nodeFilter", optional(skeleton_node_filter)
     )
 
 

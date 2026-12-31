@@ -24,10 +24,7 @@ import type {
   SegmentationLayerSelectionState,
   SegmentationUserLayer,
 } from "#src/layer/segmentation/index.js";
-import {
-  getNodeIdFromLayerSelectionState,
-  getSegmentIdFromLayerSelectionValue,
-} from "#src/layer/segmentation/skeleton/node_selection.js";
+import { getNodeIdFromLayerSelectionState } from "#src/layer/segmentation/skeleton/node_selection.js";
 import {
   isSkeletonNodeTrueEnd,
   classifySkeletonDisplayNodeType,
@@ -53,7 +50,7 @@ export function displaySkeletonNodeSelection(
     new SkeletonNodeDetails(
       layer,
       nodeId,
-      getSegmentIdFromLayerSelectionValue(state),
+      layer.skeletonNodeSelection.getSegmentId(state),
     ),
   );
   parent.appendChild(details.element);
@@ -71,8 +68,7 @@ interface SkeletonNodeOutline {
 }
 
 type SkeletonNodeDetailsModel =
-  | { readonly kind: SkeletonNodeDetailsKind.MISSING }
-  | SkeletonNodeOutline;
+  { readonly kind: SkeletonNodeDetailsKind.MISSING } | SkeletonNodeOutline;
 
 function readSkeletonNodeDetails(
   layer: SkeletonNodeDetailsLayer,
@@ -138,8 +134,7 @@ class SkeletonNodeDetails extends RefCounted {
   private structureKey: string | undefined;
   private shownInputs: readonly unknown[] | undefined;
   private refreshShownNode:
-    | ((model: SkeletonNodeDetailsModel) => void)
-    | undefined;
+    ((model: SkeletonNodeDetailsModel) => void) | undefined;
 
   constructor(
     private readonly layer: SkeletonNodeDetailsLayer,

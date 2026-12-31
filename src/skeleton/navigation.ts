@@ -441,12 +441,17 @@ function getBranchEndNodeIds(graph: SkeletonNavigationGraph, nodeId: bigint) {
   const childNodeIds = getFlatListOrderedChildNodeIds(graph, nodeId);
   return childNodeIds.map((childNodeId) => {
     let branchEndNodeId = childNodeId;
+    const visited = new Set<bigint>([branchEndNodeId]);
     while (true) {
       const branchChildNodeIds = getChildNodeIds(graph, branchEndNodeId);
-      if (branchChildNodeIds.length !== 1) {
+      if (
+        branchChildNodeIds.length !== 1 ||
+        visited.has(branchChildNodeIds[0])
+      ) {
         break;
       }
       branchEndNodeId = branchChildNodeIds[0];
+      visited.add(branchEndNodeId);
     }
     return branchEndNodeId;
   });

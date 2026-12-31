@@ -94,6 +94,20 @@ export function getSegmentEquivalences(state: VisibleSegmentsState) {
     : state.segmentEquivalences;
 }
 
+/**
+ * Returns the id under which `forEachVisibleSegment` lists `objectId` when its segment is visible.
+ */
+export function getVisibleObjectId(
+  state: VisibleSegmentsState,
+  objectId: bigint,
+): bigint {
+  const segmentEquivalences = getSegmentEquivalences(state);
+  return segmentEquivalences.disjointSets.visibleSegmentEquivalencePolicy
+    .value & VisibleSegmentEquivalencePolicy.NONREPRESENTATIVE_EXCLUDED
+    ? segmentEquivalences.get(objectId)
+    : objectId;
+}
+
 export function forEachVisibleSegment(
   state: VisibleSegmentsState,
   callback: (objectId: bigint, rootObjectId: bigint) => void,

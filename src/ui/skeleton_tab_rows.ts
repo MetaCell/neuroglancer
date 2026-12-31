@@ -60,13 +60,6 @@ export interface SkeletonSegmentRows {
   rows: readonly SkeletonNodeRow[];
 }
 
-interface NodeClassification {
-  node: SkeletonNode;
-  type: SkeletonNodeType;
-  isLeaf: boolean;
-  description: string | undefined;
-}
-
 function getLoopNeighbors(
   graph: SkeletonNavigationGraph,
   node: SkeletonNode,
@@ -101,33 +94,35 @@ export function buildSkeletonSegmentRows(
     };
   }
 
-  const classificationById = new Map<bigint, NodeClassification>();
-  for (const [nodeId, node] of nodeById) {
-    const children = childrenByParent.get(nodeId) ?? [];
-    const parentInTree =
-      node.parentNodeId !== undefined && nodeById.has(node.parentNodeId);
-    const type = classifyNodeType(node, children.length, parentInTree);
-    const description = options.getNodeDescription(node);
-    classificationById.set(nodeId, {
-      node,
-      type,
-      isLeaf: children.length === 0,
-      description,
-    });
-  }
+  // A narrowed view shows every match, including regular chain nodes.
+  const hasActiveFilter =
+    options.filterText.length > 0 ||
+    options.nodeFilterType !== SkeletonNodeFilterType.DEFAULT;
 
+  const getChildCount = (nodeId: bigint) =>
+    childrenByParent.get(nodeId)?.length ?? 0;
   const matchesSearchFilter = (nodeId: bigint): boolean => {
-    const info = classificationById.get(nodeId);
-    if (info === undefined) return false;
-    const { node, isLeaf, description } = info;
+    const node = nodeById.get(nodeId)!;
     return (
-      matchesSkeletonNodeFilter(options.nodeFilterType, { isLeaf }) &&
-      nodeMatchesFilter(node, options.filterText, description)
+      matchesSkeletonNodeFilter(options.nodeFilterType, {
+        isLeaf: getChildCount(nodeId) === 0,
+      }) &&
+      nodeMatchesFilter(
+        node,
+        options.filterText,
+        options.getNodeDescription(node),
+      )
     );
   };
 
-  const matchedNodeIds = getFlatListNodeIds(graph).filter(matchesSearchFilter);
-  const matchedNodeIdSet = new Set<bigint>(matchedNodeIds);
+  const orderedNodeIds = getFlatListNodeIds(graph);
+  const matchedNodeIds = hasActiveFilter
+    ? orderedNodeIds.filter(matchesSearchFilter)
+    : orderedNodeIds;
+  const matchedNodeIdSet: { has(nodeId: bigint): boolean } =
+    matchedNodeIds.length === nodeById.size
+      ? nodeById
+      : new Set<bigint>(matchedNodeIds);
 
   // Collapsed nodes count too, so branches follow the topology.
   let branchCount = 0;
@@ -150,29 +145,22 @@ export function buildSkeletonSegmentRows(
     }
   }
 
-  // A narrowed view shows every match, including regular chain nodes.
-  const hasActiveFilter =
-    options.filterText.length > 0 ||
-    options.nodeFilterType !== SkeletonNodeFilterType.DEFAULT;
-
-  const isCollapsedFromDisplay = (nodeId: bigint): boolean => {
-    if (hasActiveFilter) return false;
-    const info = classificationById.get(nodeId);
-    if (info === undefined) return true;
-    return (
-      info.type === SkeletonDisplayNodeType.REGULAR &&
-      !isSkeletonNodeTrueEnd(info.node)
-    );
-  };
-
   const rows: SkeletonNodeRow[] = [];
   for (const nodeId of matchedNodeIds) {
-    if (isCollapsedFromDisplay(nodeId)) continue;
-    const { node, type, isLeaf } = classificationById.get(nodeId)!;
+    const node = nodeById.get(nodeId)!;
+    const childCount = getChildCount(nodeId);
+    const parentInTree =
+      node.parentNodeId !== undefined && nodeById.has(node.parentNodeId);
+    const type = classifyNodeType(node, childCount, parentInTree);
+    const isCollapsed =
+      !hasActiveFilter &&
+      type === SkeletonDisplayNodeType.REGULAR &&
+      !isSkeletonNodeTrueEnd(node);
+    if (isCollapsed) continue;
     rows.push({
       node,
       type,
-      isLeaf,
+      isLeaf: childCount === 0,
       loopNeighbors: getLoopNeighbors(graph, node),
     });
   }

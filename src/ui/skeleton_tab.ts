@@ -26,6 +26,7 @@ import svg_chevrons_left from "ikonate/icons/chevrons-left.svg?raw";
 import svg_chevrons_right from "ikonate/icons/chevrons-right.svg?raw";
 import svg_origin from "ikonate/icons/origin.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
+import { debounce } from "lodash-es";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import { getSegmentEquivalences } from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
@@ -38,7 +39,6 @@ import {
   isSkeletonNodeTrueEnd,
   type SkeletonNodeFilterType,
 } from "#src/skeleton/node_attributes.js";
-import { StatusMessage } from "#src/status.js";
 import {
   registerNested,
   registerNestedSync,
@@ -65,6 +65,7 @@ import { VirtualList } from "#src/widget/virtual_list.js";
 
 const MAX_SCROLL_RETRY_FRAMES = 6;
 const SCROLL_CENTER_EPSILON = 2;
+const QUERY_DEBOUNCE_MILLISECONDS = 200;
 
 function makeElement(
   tagName: "div" | "span",
@@ -166,7 +167,6 @@ export class SkeletonTab extends Tab {
   private readonly nodeCounts = document.createElement("div");
   private readonly disconnectedBadge = document.createElement("div");
   private shownNodes: readonly SkeletonNode[] | undefined;
-  private inspectionAllowed = false;
   private refreshWhenShown = false;
   private listItems: SkeletonListItem[] = [];
   private listIndexByNodeId: ReadonlyMap<bigint, number> = new Map();
@@ -198,7 +198,7 @@ export class SkeletonTab extends Tab {
     this.bindQueryInput();
     this.registerRefreshSignals();
     this.registerDisposer(() => this.cancelScrollRetry());
-    this.updateInspectionAllowed();
+    this.updateControlsEnabled();
     this.refresh();
   }
 
@@ -236,7 +236,7 @@ export class SkeletonTab extends Tab {
   private buildElement() {
     const { queryInput, disconnectedBadge } = this;
     queryInput.type = "text";
-    queryInput.placeholder = "Enter node ID or description";
+    queryInput.placeholder = "Enter node ID";
     queryInput.className = "neuroglancer-skeleton-filter";
 
     const filterLabel = document.createElement("span");
@@ -280,6 +280,9 @@ export class SkeletonTab extends Tab {
     const { queryInput } = this;
     const { nodeQuery } = this.layer.displayState.skeletonBrowse;
     queryInput.value = nodeQuery.value;
+    const refreshAfterTyping = this.registerCancellable(
+      debounce(() => this.refresh(), QUERY_DEBOUNCE_MILLISECONDS),
+    );
     queryInput.addEventListener("input", () => {
       nodeQuery.value = queryInput.value;
     });
@@ -288,14 +291,14 @@ export class SkeletonTab extends Tab {
         if (queryInput.value !== nodeQuery.value) {
           queryInput.value = nodeQuery.value;
         }
-        this.refresh();
+        refreshAfterTyping();
       }),
     );
   }
 
   private registerRefreshSignals() {
     const { layer } = this;
-    const { root, chunkManager } = layer.manager;
+    const { root } = layer.manager;
     const { skeletonNodeSelection } = layer;
     const refresh = () => this.refresh();
     for (const changed of [
@@ -323,23 +326,20 @@ export class SkeletonTab extends Tab {
         context.registerDisposer(
           nodeAccess.nodesChanged.add(() => this.handleNodesChanged()),
         );
+        context.registerDisposer(
+          nodeAccess.displayState.transform.changed.add(refresh),
+        );
       }, layer.skeletonNodeAccess),
     );
     this.registerDisposer(
       layer.layersChanged.add(() => {
-        this.updateInspectionAllowed();
+        this.updateControlsEnabled();
         this.refresh();
-      }),
-    );
-    this.registerDisposer(
-      chunkManager.layerChunkStatisticsUpdated.add(() => {
-        if (this.updateInspectionAllowed()) this.refresh();
       }),
     );
     this.registerDisposer(
       root.selectionState.changed.add(() => {
         if (this.visible) this.updateSelection();
-        if (this.updateInspectionAllowed()) this.refresh();
       }),
     );
     this.registerDisposer(
@@ -365,20 +365,15 @@ export class SkeletonTab extends Tab {
     this.refresh();
   }
 
-  /** Returns whether it changed, which outdates the rows. */
-  private updateInspectionAllowed(): boolean {
-    const { layer } = this;
-    const inspectionAllowed =
-      layer.skeletonSourceConnection.getInspectionDisabledReason() ===
-      undefined;
-    this.queryInput.disabled = !inspectionAllowed;
-    this.filterSelect.disabled = !inspectionAllowed;
-    for (const button of this.navigationButtons) {
-      button.disabled = !inspectionAllowed;
-    }
-    const changed = this.inspectionAllowed !== inspectionAllowed;
-    this.inspectionAllowed = inspectionAllowed;
-    return changed;
+  private updateControlsEnabled() {
+    const disabled = this.getInspectionDisabledReason() !== undefined;
+    this.queryInput.disabled = disabled;
+    this.filterSelect.disabled = disabled;
+    for (const button of this.navigationButtons) button.disabled = disabled;
+  }
+
+  private getInspectionDisabledReason() {
+    return this.layer.skeletonSourceConnection.getInspectionDisabledReason();
   }
 
   private getInspectedNodes() {
@@ -413,16 +408,17 @@ export class SkeletonTab extends Tab {
     this.updateSummary(segmentState);
     this.updateList(
       segmentState,
-      getSkeletonEmptyListText({
-        activeSegmentId,
-        selectedSegmentDetailsUnavailable:
-          inspectedSegmentId !== undefined && activeSegmentId === undefined,
-        segmentState,
-        filterText,
-        nodeFilterType,
-        hasPickableNodes:
-          layer.skeletonNodeAccess.value?.hasPickableNodes ?? false,
-      }),
+      this.getInspectionDisabledReason() ??
+        getSkeletonEmptyListText({
+          activeSegmentId,
+          selectedSegmentDetailsUnavailable:
+            inspectedSegmentId !== undefined && activeSegmentId === undefined,
+          segmentState,
+          filterText,
+          nodeFilterType,
+          hasPickableNodes:
+            layer.skeletonNodeAccess.value?.hasPickableNodes ?? false,
+        }),
     );
   }
 
@@ -544,17 +540,9 @@ export class SkeletonTab extends Tab {
     this.updateRowStates();
   }
 
-  private ensureInspectionAllowed() {
-    const reason =
-      this.layer.skeletonSourceConnection.getInspectionDisabledReason();
-    if (reason === undefined) return true;
-    StatusMessage.showTemporaryMessage(reason);
-    return false;
-  }
-
   private pinNode(node: SkeletonNode) {
     this.scrollToSelectedPending = true;
-    this.layer.skeletonNodeSelection.select(node.nodeId, true, node);
+    this.layer.skeletonNodeSelection.select(node.nodeId, node);
     this.updateSelection();
   }
 
@@ -688,11 +676,7 @@ export class SkeletonTab extends Tab {
     const { node, type } = rowInfo;
     const row = makeElement("div", "neuroglancer-skeleton-tree-row");
     row.dataset.nodeType = type;
-    if (this.inspectionAllowed) {
-      this.bindNodeRowActions(row, node);
-    } else {
-      row.setAttribute("aria-disabled", "true");
-    }
+    this.bindNodeRowActions(row, node);
     const nodeIsTrueEnd = isSkeletonNodeTrueEnd(node);
     const typeTitle = getSkeletonNodeTypeLabel(type, nodeIsTrueEnd);
     const typeIcon = makeElement("span", "neuroglancer-skeleton-node-type");
@@ -726,13 +710,12 @@ export class SkeletonTab extends Tab {
     row.title =
       "Click to move to node and pin selection. Right-click to move to node. Ctrl+right-click to pin selection without moving.";
     row.addEventListener("click", (event) => {
-      if (isFromLoopNeighbors(event) || !this.ensureInspectionAllowed()) return;
+      if (isFromLoopNeighbors(event)) return;
       this.moveToAndPinNode(node);
     });
     row.addEventListener("contextmenu", (event) => {
       if (isFromLoopNeighbors(event)) return;
       event.preventDefault();
-      if (!this.ensureInspectionAllowed()) return;
       if (event.ctrlKey) {
         this.pinNode(node);
       } else {
@@ -743,7 +726,6 @@ export class SkeletonTab extends Tab {
       if (event.key !== "Enter" && event.key !== " ") return;
       if (isFromLoopNeighbors(event)) return;
       event.preventDefault();
-      if (!this.ensureInspectionAllowed()) return;
       this.moveToAndPinNode(node);
     });
   }
@@ -789,10 +771,7 @@ export class SkeletonTab extends Tab {
       button.type = "button";
       button.textContent = String(neighbor.nodeId);
       button.title = `Go to node ${neighbor.nodeId} across a loop edge, which parent and child navigation does not follow.`;
-      button.disabled = !this.inspectionAllowed;
-      button.addEventListener("click", () => {
-        if (this.ensureInspectionAllowed()) this.moveToAndPinNode(neighbor);
-      });
+      button.addEventListener("click", () => this.moveToAndPinNode(neighbor));
       line.appendChild(button);
     }
     return line;
@@ -963,8 +942,8 @@ export function registerSkeletonTabs(layer: SegmentationUserLayer) {
     getter: () => new SkeletonTab(layer),
     hidden: layer.registerDisposer(
       makeCachedDerivedWatchableValue(
-        (nodeAccess) => nodeAccess === undefined,
-        [layer.skeletonNodeAccess],
+        (hasSkeletonsLayer) => !hasSkeletonsLayer,
+        [layer.hasSkeletonsLayer],
       ),
     ),
   });

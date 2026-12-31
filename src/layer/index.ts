@@ -1399,6 +1399,7 @@ export class TrackableDataSelectionState
     userLayer: Borrowed<T>,
     capture: (state: T["selectionState"]) => boolean,
     pin: boolean | "toggle" | "force-unpin" = true,
+    position?: Float32Array,
   ) {
     if (pin === false && (!this.location.visible || this.pin.value)) return;
     const state = {} as UserLayerSelectionState;
@@ -1415,7 +1416,7 @@ export class TrackableDataSelectionState
       this.value = {
         layers: [{ layer: userLayer, state }],
         coordinateSpace: this.coordinateSpace.value,
-        position: undefined,
+        position,
       };
     }
   }

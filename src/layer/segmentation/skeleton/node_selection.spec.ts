@@ -23,12 +23,12 @@ import type {
   UserLayerSelectionState,
 } from "#src/layer/index.js";
 import { TrackableDataSelectionState } from "#src/layer/index.js";
-import {
-  getSegmentIdFromLayerSelectionValue,
-  SkeletonNodeSelection,
-} from "#src/layer/segmentation/skeleton/node_selection.js";
+import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton/node_selection.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
+import { VisibleSegmentEquivalencePolicy } from "#src/segmentation_graph/segment_id.js";
+import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
+import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import {
   SkeletonNavigation,
@@ -36,17 +36,9 @@ import {
 } from "#src/skeleton/navigation.js";
 import { StatusMessage } from "#src/status.js";
 import { WatchableValue } from "#src/trackable_value.js";
+import { Uint64OrderedSet } from "#src/uint64_ordered_set.js";
+import { Uint64Set } from "#src/uint64_set.js";
 import { NullarySignal } from "#src/util/signal.js";
-
-describe("segment selection", () => {
-  it("looks up the skeleton of the clicked segment, not its merged representative", () => {
-    expect(
-      getSegmentIdFromLayerSelectionValue({
-        value: new Uint64MapEntry(7n, 3n),
-      }),
-    ).toBe(7n);
-  });
-});
 
 function makeIdentityTransform() {
   return {
@@ -57,6 +49,18 @@ function makeIdentityTransform() {
     globalToRenderLayerDimensions: [0, 1, 2],
     error: undefined,
   } as unknown as RenderLayerTransform;
+}
+
+function makeSegmentationGroupState() {
+  return {
+    visibleSegments: new Uint64Set(),
+    selectedSegments: new Uint64OrderedSet(),
+    segmentEquivalences: new SharedDisjointUint64Sets(),
+    temporaryVisibleSegments: new Uint64Set(),
+    temporarySegmentEquivalences: new SharedDisjointUint64Sets(),
+    useTemporaryVisibleSegments: new WatchableValue(false),
+    useTemporarySegmentEquivalences: new WatchableValue(false),
+  } as unknown as VisibleSegmentsState;
 }
 
 function makeSelectionHarness(
@@ -101,14 +105,13 @@ function makeSelectionHarness(
       },
     },
   );
+  const segmentationGroupState = makeSegmentationGroupState();
   const selection = new SkeletonNodeSelection({
     layer,
     skeletonNodeAccess,
+    segmentationGroupState: new WatchableValue(segmentationGroupState),
   });
-  const readLayerEntry = () =>
-    selectionState.value?.layers.find((entry) => entry.layer === layer)
-      ?.state as (UserLayerSelectionState & { nodeId?: bigint }) | undefined;
-  const hoverSegment = (segmentId: bigint) => {
+  const hoverSegment = (segmentId: bigint | Uint64MapEntry) => {
     selectionState.value = {
       layers: [
         { layer, state: { value: segmentId } as UserLayerSelectionState },
@@ -119,10 +122,10 @@ function makeSelectionHarness(
   };
   return {
     selection,
+    segmentationGroupState,
     selectionState,
     hoverSegment,
     setLayerPosition,
-    readLayerEntry,
   };
 }
 
@@ -164,31 +167,34 @@ describe("SkeletonNodeSelection", () => {
     expect(selection.inspectedSegmentId.value).toBe(1n);
   });
 
-  it("selecting a node that is not loaded keeps the last known position for the same node", () => {
-    const { selection } = makeSelectionHarness();
+  it("picking a merged segment inspects the skeleton of the clicked member", () => {
+    const { selection, segmentationGroupState, hoverSegment } =
+      makeSelectionHarness();
+    segmentationGroupState.segmentEquivalences.link(3n, 7n);
 
-    selection.select(5n, true, { segmentId: 1n, position: [1, 2, 3] });
-    selection.select(5n, true, { segmentId: 1n });
+    hoverSegment(new Uint64MapEntry(7n, 3n));
 
-    expect(selection.selected.value?.position).toEqual(
-      new Float32Array([1, 2, 3]),
-    );
+    expect(selection.inspectedSegmentId.value).toBe(7n);
   });
 
-  it("clearing the selection removes the node from the Selection panel", () => {
-    const { selection, readLayerEntry } = makeSelectionHarness();
-    selection.select(5n, true, { segmentId: 1n });
+  it("picking a supervoxel inspects the root skeleton when only root skeletons are drawn", () => {
+    const { selection, segmentationGroupState, hoverSegment } =
+      makeSelectionHarness();
+    const { segmentEquivalences } = segmentationGroupState;
+    segmentEquivalences.disjointSets.visibleSegmentEquivalencePolicy.value =
+      VisibleSegmentEquivalencePolicy.MAX_REPRESENTATIVE |
+      VisibleSegmentEquivalencePolicy.NONREPRESENTATIVE_EXCLUDED;
 
-    selection.clear(true);
+    hoverSegment(3n);
+    segmentEquivalences.link(3n, 7n);
 
-    expect(readLayerEntry()?.nodeId).toBeUndefined();
-    expect(selection.selected.value).toBeUndefined();
+    expect(selection.inspectedSegmentId.value).toBe(7n);
   });
 
   it("choosing a node in the Selection panel history restores that node as selected", () => {
     const { selection, selectionState } = makeSelectionHarness();
-    selection.select(5n, true, { segmentId: 1n });
-    selection.select(6n, true, { segmentId: 1n });
+    selection.select(5n, { segmentId: 1n });
+    selection.select(6n, { segmentId: 1n });
 
     selectionState.goBack();
 
@@ -207,7 +213,7 @@ describe("SkeletonNodeSelection", () => {
         },
       ],
     });
-    selection.select(2n, true, { segmentId: 1n });
+    selection.select(2n, { segmentId: 1n });
 
     selection.navigate(SkeletonNavigation.PARENT);
 

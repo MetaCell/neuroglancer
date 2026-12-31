@@ -1067,8 +1067,10 @@ export class SegmentationUserLayer extends Base {
     });
     this.skeletonNodeAccess = this.registerDisposer(
       makeCachedLazyDerivedWatchableValue(
-        (_renderLayers: RenderLayer[]): SkeletonNodeAccess | undefined =>
-          this.getSkeletonLayer(),
+        (_renderLayers: RenderLayer[]): SkeletonNodeAccess | undefined => {
+          const skeletonLayers = this.getSkeletonLayers();
+          return skeletonLayers.length === 1 ? skeletonLayers[0] : undefined;
+        },
         { changed: this.layersChanged, value: this.renderLayers },
       ),
     );
@@ -1076,11 +1078,13 @@ export class SegmentationUserLayer extends Base {
       new SkeletonNodeSelection({
         layer: this,
         skeletonNodeAccess: this.skeletonNodeAccess,
+        segmentationGroupState: this.displayState.segmentationGroupState,
       }),
     );
     this.skeletonSourceConnection = this.registerDisposer(
       new SkeletonSourceConnection({
         skeletonNodeAccess: this.skeletonNodeAccess,
+        getSkeletonSourceCount: () => this.getSkeletonLayers().length,
       }),
     );
     registerSkeletonTabs(this);
@@ -1141,14 +1145,13 @@ export class SegmentationUserLayer extends Base {
     ),
   );
 
-  readonly getSkeletonLayer = () => {
-    for (const layer of this.renderLayers) {
-      if (layer instanceof PerspectiveViewSkeletonLayer) {
-        return layer.base;
-      }
-    }
-    return undefined;
-  };
+  readonly getSkeletonLayer = () => this.getSkeletonLayers().at(0);
+
+  private getSkeletonLayers() {
+    return this.renderLayers
+      .filter((layer) => layer instanceof PerspectiveViewSkeletonLayer)
+      .map((layer) => layer.base);
+  }
 
   activateDataSubsources(subsources: Iterable<LoadedDataSubsource>) {
     const updatedSegmentPropertyMaps: SegmentPropertyMap[] = [];

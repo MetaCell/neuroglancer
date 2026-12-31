@@ -22,8 +22,13 @@ import { debounce } from "lodash-es";
 import type { UserLayer, UserLayerSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
-import { Uint64MapEntry } from "#src/segmentation_display_state/base.js";
-import type { SkeletonNode } from "#src/skeleton/api.js";
+import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import {
+  getVisibleObjectId,
+  onTemporaryVisibleSegmentsStateChanged,
+  onVisibleSegmentsStateChanged,
+  Uint64MapEntry,
+} from "#src/segmentation_display_state/base.js";
 import {
   type SkeletonNavigation,
   SkeletonNavigator,
@@ -31,6 +36,7 @@ import {
 } from "#src/skeleton/navigation.js";
 import { StatusMessage } from "#src/status.js";
 import {
+  registerNested,
   WatchableValue,
   type WatchableValueInterface,
 } from "#src/trackable_value.js";
@@ -55,35 +61,12 @@ export function getNodeIdFromLayerSelectionState(
   return typeof nodeId === "bigint" ? nodeId : undefined;
 }
 
-export function getSegmentIdFromLayerSelectionValue(
-  state: { nodeId?: unknown; value?: unknown } | undefined,
-) {
-  const value = state?.value;
-  // A merged segment's members keep their own skeletons, so the picked id is the lookup key.
-  const segmentId =
-    value instanceof Uint64MapEntry ? value.key : parseSelectionStateId(value);
-  return segmentId === 0n ? undefined : segmentId;
-}
-
-function positionsEqual(
-  a: Float32Array | undefined,
-  b: Float32Array | undefined,
-) {
-  if (a === b) return true;
-  if (a === undefined || b === undefined || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 // Longer than the interval at which hover updates an unpinned selection.
 const HOVER_DWELL_MILLISECONDS = 200;
-
-export type SkeletonSelectionPin = boolean | "toggle" | "force-unpin";
 
 export interface SelectedSkeletonNodeInfo {
   readonly nodeId: bigint;
   readonly segmentId?: bigint;
-  readonly position?: Float32Array;
 }
 
 type SkeletonNodeSelectionState = Pick<
@@ -96,6 +79,7 @@ export interface SkeletonNodeSelectionOptions {
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
+  readonly segmentationGroupState: WatchableValueInterface<VisibleSegmentsState>;
 }
 
 export class SkeletonNodeSelection extends RefCounted {
@@ -122,59 +106,63 @@ export class SkeletonNodeSelection extends RefCounted {
       this.inspectedSegmentIdValue.value = this.latestSegmentId;
     }, HOVER_DWELL_MILLISECONDS),
   );
-  private knownPosition:
-    | { readonly nodeId: bigint; readonly position: Float32Array }
-    | undefined;
 
   constructor(private readonly options: SkeletonNodeSelectionOptions) {
     super();
     const { layer } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
+    const update = () => {
+      this.updateSelected();
+      this.updateInspectedSegment();
+    };
     this.registerDisposer(
-      layer.manager.root.selectionState.changed.add(() => {
-        this.updateSelected();
-        this.updateInspectedSegment();
-      }),
+      layer.manager.root.selectionState.changed.add(update),
     );
-    this.updateSelected();
-    this.updateInspectedSegment();
+    this.registerDisposer(
+      registerNested((context, groupState) => {
+        onVisibleSegmentsStateChanged(context, groupState, update);
+        onTemporaryVisibleSegmentsStateChanged(context, groupState, update);
+        update();
+      }, options.segmentationGroupState),
+    );
+  }
+
+  /** Returns the segment whose skeleton is drawn for the picked segment. */
+  getSegmentId(state: { value?: unknown } | undefined): bigint | undefined {
+    const value = state?.value;
+    const pickedId =
+      value instanceof Uint64MapEntry
+        ? value.key
+        : parseSelectionStateId(value);
+    if (pickedId === undefined || pickedId === 0n) return undefined;
+    return getVisibleObjectId(
+      this.options.segmentationGroupState.value,
+      pickedId,
+    );
   }
 
   select(
     nodeId: bigint,
-    pin: SkeletonSelectionPin = false,
     node: { segmentId?: bigint; position?: ArrayLike<number> } = {},
   ): void {
-    const segmentId = undefinedIfZero(node.segmentId);
-    const position = node.position ?? this.getKnownPosition(nodeId);
-    if (position !== undefined) {
-      this.knownPosition = { nodeId, position: new Float32Array(position) };
-    }
-    this.captureState(
-      (state) => {
+    const { layer } = this.options;
+    layer.manager.root.selectionState.captureSingleLayerState(
+      layer,
+      (state: UserLayerSelectionState & { nodeId?: bigint }) => {
         state.nodeId = nodeId;
-        state.value = segmentId;
+        state.value = undefinedIfZero(node.segmentId);
         return true;
       },
-      pin,
-      this.toGlobalPosition(position),
+      true,
+      this.toGlobalPosition(node.position),
     );
-  }
-
-  clear(pin: SkeletonSelectionPin = false): void {
-    this.captureState((state) => {
-      state.nodeId = undefined;
-      state.value = undefined;
-      return true;
-    }, pin);
   }
 
   navigate(navigation: SkeletonNavigation): void {
     const selected = this.selected.value;
     const result = this.navigator.navigate(navigation, {
       segmentId:
-        getSegmentIdFromLayerSelectionValue(this.getLayerEntryState()) ??
-        selected?.segmentId,
+        this.getSegmentId(this.getLayerEntryState()) ?? selected?.segmentId,
       nodeId: selected?.nodeId,
     });
     if (typeof result === "number") {
@@ -183,7 +171,8 @@ export class SkeletonNodeSelection extends RefCounted {
       );
       return;
     }
-    this.selectAndMoveTo(result, true);
+    this.select(result.nodeId, result);
+    this.moveViewTo(result.position);
   }
 
   moveViewTo(modelPosition: ArrayLike<number>): void {
@@ -243,48 +232,6 @@ export class SkeletonNodeSelection extends RefCounted {
     }
   }
 
-  private selectAndMoveTo(
-    node: Pick<SkeletonNode, "nodeId" | "segmentId" | "position"> | undefined,
-    pin: boolean | "toggle" = this.options.layer.manager.root.selectionState.pin
-      .value,
-  ): boolean {
-    if (node === undefined) {
-      this.clear(pin);
-      return false;
-    }
-    this.select(node.nodeId, pin, node);
-    this.moveViewTo(node.position);
-    return true;
-  }
-
-  private captureState(
-    capture: (state: UserLayerSelectionState & { nodeId?: bigint }) => boolean,
-    pin: SkeletonSelectionPin,
-    globalPosition?: Float32Array,
-  ) {
-    const { layer } = this.options;
-    const { selectionState } = layer.manager.root;
-    if (pin === false && selectionState.pin.value) return;
-    const state = {} as UserLayerSelectionState;
-    layer.initializeSelectionState(state);
-    if (!capture(state)) return;
-    if (pin !== false) {
-      selectionState.location.visible = true;
-      if (pin === true) {
-        selectionState.pin.value = true;
-      } else if (pin === "toggle") {
-        selectionState.pin.value = !selectionState.pin.value;
-      } else {
-        selectionState.pin.value = false;
-      }
-    }
-    selectionState.value = {
-      layers: [{ layer, state }],
-      coordinateSpace: selectionState.coordinateSpace.value,
-      position: globalPosition,
-    };
-  }
-
   private getLayerEntry() {
     const { layer } = this.options;
     return layer.manager.root.selectionState.value?.layers.find(
@@ -298,13 +245,6 @@ export class SkeletonNodeSelection extends RefCounted {
       | undefined;
   }
 
-  private getKnownPosition(nodeId: bigint) {
-    const { knownPosition } = this;
-    return knownPosition?.nodeId === nodeId
-      ? knownPosition.position
-      : undefined;
-  }
-
   private getRenderLayerTransform() {
     const transform =
       this.options.skeletonNodeAccess.value?.displayState.transform.value;
@@ -315,9 +255,7 @@ export class SkeletonNodeSelection extends RefCounted {
   }
 
   private updateInspectedSegment() {
-    const segmentId = getSegmentIdFromLayerSelectionValue(
-      this.getLayerEntryState(),
-    );
+    const segmentId = this.getSegmentId(this.getLayerEntryState());
     const segmentChanged = segmentId !== this.latestSegmentId;
     this.latestSegmentId = segmentId;
     const { pin } = this.options.layer.manager.root.selectionState;
@@ -336,17 +274,12 @@ export class SkeletonNodeSelection extends RefCounted {
       this.selectedValue.value = undefined;
       return;
     }
-    const segmentId = getSegmentIdFromLayerSelectionValue(entryState);
-    const position = this.getKnownPosition(nodeId);
+    const segmentId = this.getSegmentId(entryState);
     const previous = this.selectedValue.value;
-    if (
-      previous?.nodeId === nodeId &&
-      previous.segmentId === segmentId &&
-      positionsEqual(previous.position, position)
-    ) {
+    if (previous?.nodeId === nodeId && previous.segmentId === segmentId) {
       return;
     }
-    this.selectedValue.value = { nodeId, segmentId, position };
+    this.selectedValue.value = { nodeId, segmentId };
   }
 }
 

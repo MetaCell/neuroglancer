@@ -22,6 +22,7 @@ export interface SkeletonSourceConnectionOptions {
   readonly skeletonNodeAccess: WatchableValueInterface<
     SkeletonNodeAccess | undefined
   >;
+  readonly getSkeletonSourceCount: () => number;
 }
 
 export class SkeletonSourceConnection extends RefCounted {
@@ -31,6 +32,9 @@ export class SkeletonSourceConnection extends RefCounted {
 
   getInspectionDisabledReason(): string | undefined {
     if (this.options.skeletonNodeAccess.value !== undefined) return undefined;
-    return "The active skeleton source does not support full skeleton inspection.";
+    const sourceCount = this.options.getSkeletonSourceCount();
+    return sourceCount > 1
+      ? `Skeleton nodes cannot be listed because this layer has ${sourceCount} skeleton sources. Keep only one enabled in the Source tab.`
+      : "This layer has no loaded skeleton source.";
   }
 }

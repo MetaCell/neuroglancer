@@ -20,6 +20,11 @@ import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
+import type {
+  RenderLayerTransform,
+  RenderLayerTransformOrError,
+} from "#src/render_coordinate_transform.js";
+import { PerspectiveViewSkeletonLayer } from "#src/skeleton/frontend.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { SkeletonNodeFilterType } from "#src/skeleton/node_attributes.js";
 import { WatchableValue } from "#src/trackable_value.js";
@@ -114,6 +119,90 @@ describe("Skeleton tab", () => {
     expect(tab.element.textContent).toContain("1 branch, 2 nodes");
   });
 
+  it("lists the new coordinates after the source transform changes", async () => {
+    const layer = makeSegmentationLayer();
+    const skeletonAccess = makeLoadedSkeletonAccess(3);
+    const makeTranslation = (offset: number) =>
+      ({
+        rank: 3,
+        modelToRenderLayerTransform: new Float32Array([
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          offset,
+          0,
+          0,
+          1,
+        ]),
+        globalToRenderLayerDimensions: [0, 1, 2],
+        localToRenderLayerDimensions: [],
+        layerDimensionNames: [],
+        error: undefined,
+      }) as unknown as RenderLayerTransform;
+    const transform = new WatchableValue<RenderLayerTransformOrError>(
+      makeTranslation(0),
+    );
+    vi.spyOn(layer.skeletonNodeAccess, "value", "get").mockReturnValue({
+      ...skeletonAccess,
+      displayState: { transform },
+    });
+    const tab = resources.registerDisposer(new SkeletonTab(layer));
+    tab.element.style.height = "400px";
+    document.body.appendChild(tab.element);
+    layer.selectSegment(7n, true);
+    const readFirstCoordinates = () =>
+      Array.from(
+        tab.element.querySelectorAll(
+          ".neuroglancer-skeleton-node-coordinates > :first-child",
+        ),
+        (element) => element.textContent,
+      );
+
+    await vi.waitFor(() => expect(readFirstCoordinates()).toEqual(["0", "2"]));
+
+    transform.value = makeTranslation(500);
+
+    await vi.waitFor(() =>
+      expect(readFirstCoordinates()).toEqual(["500", "502"]),
+    );
+  });
+
+  it("explains that it cannot list nodes when the layer has two skeleton sources", () => {
+    const layer = makeSegmentationLayer();
+    const addSkeletonSource = () => {
+      const renderLayer = Object.assign(
+        Object.create(PerspectiveViewSkeletonLayer.prototype),
+        {
+          base: { ...makeLoadedSkeletonAccess(3) },
+          layerChanged: new NullarySignal(),
+          dispose() {},
+        },
+      );
+      resources.registerDisposer(layer.addRenderLayer(renderLayer));
+    };
+    const tab = resources.registerDisposer(new SkeletonTab(layer));
+    const queryInput = tab.element.querySelector("input")!;
+
+    addSkeletonSource();
+    expect(queryInput.disabled).toBe(false);
+
+    addSkeletonSource();
+    expect(queryInput.disabled).toBe(true);
+    expect(layer.skeletonSourceConnection.getInspectionDisabledReason()).toBe(
+      "Skeleton nodes cannot be listed because this layer has 2 skeleton sources. Keep only one enabled in the Source tab.",
+    );
+    expect(layer.tabs.options.get("skeleton")!.hidden!.value).toBe(false);
+  });
+
   it("scrolls the row of a newly selected node to the middle of the list", async () => {
     const layer = makeSegmentationLayer();
     vi.spyOn(layer.skeletonNodeAccess, "value", "get").mockReturnValue(
@@ -126,7 +215,7 @@ describe("Skeleton tab", () => {
     document.body.appendChild(tab.element);
     layer.selectSegment(7n, true);
 
-    layer.skeletonNodeSelection.select(150n, true, { segmentId: 7n });
+    layer.skeletonNodeSelection.select(150n, { segmentId: 7n });
 
     await vi.waitFor(() => {
       const row = tab.element.querySelector("[data-selected=true]")!;

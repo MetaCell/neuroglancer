@@ -25,10 +25,14 @@ import type {
 import { TrackableDataSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import { SkeletonNodeSelection } from "#src/layer/segmentation/skeleton/node_selection.js";
+import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import { SharedDisjointUint64Sets } from "#src/shared_disjoint_sets.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
 import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { WatchableValue } from "#src/trackable_value.js";
 import { displaySkeletonNodeSelection } from "#src/ui/skeleton_selection_details.js";
+import { Uint64OrderedSet } from "#src/uint64_ordered_set.js";
+import { Uint64Set } from "#src/uint64_set.js";
 import { NullarySignal } from "#src/util/signal.js";
 import { DependentViewContext } from "#src/widget/dependent_view_widget.js";
 
@@ -44,6 +48,18 @@ function makeNode(
     position: new Float32Array([1, 2, 3]),
     parentNodeId: options.parentNodeId,
   };
+}
+
+function makeSegmentationGroupState() {
+  return {
+    visibleSegments: new Uint64Set(),
+    selectedSegments: new Uint64OrderedSet(),
+    segmentEquivalences: new SharedDisjointUint64Sets(),
+    temporaryVisibleSegments: new Uint64Set(),
+    temporarySegmentEquivalences: new SharedDisjointUint64Sets(),
+    useTemporaryVisibleSegments: new WatchableValue(false),
+    useTemporarySegmentEquivalences: new WatchableValue(false),
+  } as unknown as VisibleSegmentsState;
 }
 
 function makeDetailsLayer(
@@ -86,6 +102,7 @@ function makeDetailsLayer(
   const skeletonNodeSelection = new SkeletonNodeSelection({
     layer: userLayer,
     skeletonNodeAccess,
+    segmentationGroupState: new WatchableValue(makeSegmentationGroupState()),
   });
   return {
     skeletonNodeSelection,
