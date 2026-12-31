@@ -18,6 +18,7 @@
  * @file Tracks the selected skeleton node through the viewer's selection state.
  */
 
+import { debounce } from "lodash-es";
 import type { UserLayer, UserLayerSelectionState } from "#src/layer/index.js";
 import type { SegmentationLayerSelectionState } from "#src/layer/segmentation/index.js";
 import type { RenderLayerTransform } from "#src/render_coordinate_transform.js";
@@ -74,6 +75,9 @@ function positionsEqual(
   return true;
 }
 
+// Longer than the interval at which hover updates an unpinned selection.
+const HOVER_DWELL_MILLISECONDS = 200;
+
 export type SkeletonSelectionPin = boolean | "toggle" | "force-unpin";
 
 export interface SelectedSkeletonNodeInfo {
@@ -102,6 +106,22 @@ export class SkeletonNodeSelection extends RefCounted {
   readonly selected: Readonly<
     WatchableValueInterface<SelectedSkeletonNodeInfo | undefined>
   > = this.selectedValue;
+  private readonly inspectedSegmentIdValue = new WatchableValue<
+    bigint | undefined
+  >(undefined);
+  /**
+   * The selected segment, once the selection is pinned or hover stays on that segment.
+   * Work in proportion to the size of a skeleton follows this, not the selection.
+   */
+  readonly inspectedSegmentId: Readonly<
+    WatchableValueInterface<bigint | undefined>
+  > = this.inspectedSegmentIdValue;
+  private latestSegmentId: bigint | undefined;
+  private readonly inspectLatestSegmentAfterDwell = this.registerCancellable(
+    debounce(() => {
+      this.inspectedSegmentIdValue.value = this.latestSegmentId;
+    }, HOVER_DWELL_MILLISECONDS),
+  );
   private knownPosition:
     | { readonly nodeId: bigint; readonly position: Float32Array }
     | undefined;
@@ -111,11 +131,13 @@ export class SkeletonNodeSelection extends RefCounted {
     const { layer } = options;
     this.navigator = new SkeletonNavigator(options.skeletonNodeAccess);
     this.registerDisposer(
-      layer.manager.root.selectionState.changed.add(() =>
-        this.updateSelected(),
-      ),
+      layer.manager.root.selectionState.changed.add(() => {
+        this.updateSelected();
+        this.updateInspectedSegment();
+      }),
     );
     this.updateSelected();
+    this.updateInspectedSegment();
   }
 
   select(
@@ -290,6 +312,21 @@ export class SkeletonNodeSelection extends RefCounted {
       return undefined;
     }
     return transform;
+  }
+
+  private updateInspectedSegment() {
+    const segmentId = getSegmentIdFromLayerSelectionValue(
+      this.getLayerEntryState(),
+    );
+    const segmentChanged = segmentId !== this.latestSegmentId;
+    this.latestSegmentId = segmentId;
+    const { pin } = this.options.layer.manager.root.selectionState;
+    if (pin.value || segmentId === this.inspectedSegmentIdValue.value) {
+      this.inspectLatestSegmentAfterDwell.cancel();
+      this.inspectedSegmentIdValue.value = segmentId;
+    } else if (segmentChanged) {
+      this.inspectLatestSegmentAfterDwell();
+    }
   }
 
   private updateSelected() {

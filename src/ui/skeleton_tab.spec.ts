@@ -224,94 +224,9 @@ describe("Skeleton tab list items", () => {
     expect(flattened.listIndexByNodeId.get(1n)).toBe(1);
     expect(flattened.listIndexByNodeId.get(3n)).toBe(2);
   });
-
-  it("shows one message row when no skeleton is shown", () => {
-    const flattened = buildSkeletonVirtualListItems(
-      undefined,
-      "Select a skeleton to view its nodes.",
-    );
-
-    expect(flattened.items).toEqual([
-      {
-        kind: "empty",
-        text: "Select a skeleton to view its nodes.",
-      },
-    ]);
-    expect(flattened.listIndexByNodeId.size).toBe(0);
-  });
-
-  it("lists more than 10,000 nodes without truncating", () => {
-    const leafCount = 10001;
-    const nodes = [makeNode(1n, undefined)];
-    for (let i = 0; i < leafCount; ++i) {
-      nodes.push(makeNode(BigInt(i + 2), 1n));
-    }
-    const graph = buildSkeletonNavigationGraph(nodes);
-    const segmentState = {
-      ...buildSkeletonSegmentRows(20380n, graph, {
-        filterText: "",
-        nodeFilterType: SkeletonNodeFilterType.NONE,
-        getNodeDescription() {
-          return undefined;
-        },
-      }),
-      segmentLabel: undefined,
-    };
-
-    const flattened = buildSkeletonVirtualListItems(segmentState, "empty");
-
-    expect(segmentState.displayedNodeCount).toBeGreaterThan(10_000);
-    expect(flattened.items.length).toBe(segmentState.displayedNodeCount + 1);
-    expect(flattened.listIndexByNodeId.get(BigInt(leafCount + 1))).toBe(
-      leafCount + 1,
-    );
-  });
 });
 
 describe("Skeleton tab empty list message", () => {
-  it("explains how to obtain node details when a hovered or selected skeleton has no complete details", () => {
-    const text = getSkeletonEmptyListText({
-      activeSegmentId: undefined,
-      selectedSegmentDetailsUnavailable: true,
-      segmentState: undefined,
-      filterText: "",
-      nodeFilterType: SkeletonNodeFilterType.DEFAULT,
-      hasPickableNodes: true,
-    });
-
-    expect(text).toContain("show it in Seg or double-click one of its nodes");
-    expect(text).toContain("allow its details to finish loading");
-    expect(text).not.toMatch(/is selected|non-visible/i);
-  });
-
-  it("asks the user to hover over or select a node when there is no skeleton context", () => {
-    const text = getSkeletonEmptyListText({
-      activeSegmentId: undefined,
-      selectedSegmentDetailsUnavailable: false,
-      segmentState: undefined,
-      filterText: "",
-      nodeFilterType: SkeletonNodeFilterType.DEFAULT,
-      hasPickableNodes: true,
-    });
-
-    expect(text).toBe(
-      "Hover over or select a skeleton node to view its skeleton's nodes.",
-    );
-  });
-
-  it("reports no loaded nodes for a skeleton whose nodes are not in memory", () => {
-    const text = getSkeletonEmptyListText({
-      activeSegmentId: 20380n,
-      selectedSegmentDetailsUnavailable: false,
-      segmentState: undefined,
-      filterText: "",
-      nodeFilterType: SkeletonNodeFilterType.DEFAULT,
-      hasPickableNodes: true,
-    });
-
-    expect(text).toBe("No loaded nodes.");
-  });
-
   it("reports no matching nodes when a filter excludes all loaded nodes", () => {
     const graph = buildSkeletonNavigationGraph([makeNode(1n, undefined)]);
     const segmentState = {

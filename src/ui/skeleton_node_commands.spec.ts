@@ -69,6 +69,10 @@ describe("skeleton node commands", () => {
     managedLayers.push({ layer: makeSkeletonLayer(3n).layer, visible: true });
     layersChanged.dispatch();
     expect(goToParent.enabled).toBe(true);
+
+    managedLayers[0].visible = false;
+    layersChanged.dispatch();
+    expect(goToParent.enabled).toBe(false);
   });
 
   it("moves to the parent of the selected node", () => {
@@ -113,18 +117,5 @@ describe("skeleton node commands", () => {
     expect(second.skeletonNodeSelection.navigate).toHaveBeenCalledWith(
       SkeletonNavigation.ROOT,
     );
-  });
-
-  it("hides skeleton commands while the only skeleton layer is hidden", () => {
-    const { viewer, managedLayers, layersChanged } = makeViewer([
-      makeSkeletonLayer(3n).layer,
-    ]);
-    bindSkeletonNodeCommands(viewer as any);
-    const goToParent = viewer.commandRegistry.get("skeleton-go-parent")!;
-    expect(goToParent.enabled).toBe(true);
-
-    managedLayers[0].visible = false;
-    layersChanged.dispatch();
-    expect(goToParent.enabled).toBe(false);
   });
 });

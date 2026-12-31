@@ -870,10 +870,8 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
   layerChunkProgressInfo = new LayerChunkProgressInfo();
   redrawNeeded = new NullarySignal();
   private sharedObject: SegmentationLayerSharedObject;
-  private readonly chunkNodes = new WeakMap<
-    SkeletonChunk,
-    SkeletonChunkNodes
-  >();
+  // Replaced on each new skeleton, so the nodes of at most one stay in memory.
+  private lastChunkNodes = new WeakMap<SkeletonChunk, SkeletonChunkNodes>();
   vertexAttributes: VertexAttributeRenderInfo[];
 
   get visibility() {
@@ -943,10 +941,10 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
   ): SkeletonChunkNodes | undefined {
     const chunk = this.source.chunks.get(getObjectKey(segmentId));
     if (chunk === undefined) return undefined;
-    let chunkNodes = this.chunkNodes.get(chunk);
+    let chunkNodes = this.lastChunkNodes.get(chunk);
     if (chunkNodes === undefined) {
       chunkNodes = getSkeletonChunkNodes(segmentId, chunk);
-      this.chunkNodes.set(chunk, chunkNodes);
+      this.lastChunkNodes = new WeakMap([[chunk, chunkNodes]]);
     }
     return chunkNodes;
   }

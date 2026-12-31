@@ -675,7 +675,8 @@ const PICKABLE_NODES_NOT_LOADED_MESSAGE =
 
 export interface SkeletonNodeAccess {
   // Undefined until every node of the segment is in memory.
-  // Returns the same array while the nodes are unchanged.
+  // Repeated reads of one segment return the same array while its nodes are unchanged.
+  // A read of another segment can release that array.
   getSegmentNodes(segmentId: bigint): readonly SkeletonNode[] | undefined;
   // Edges that are not parent links.
   getSegmentLoopEdges?(segmentId: bigint): readonly SkeletonEdge[] | undefined;

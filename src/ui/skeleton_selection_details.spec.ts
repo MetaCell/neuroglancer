@@ -110,10 +110,10 @@ function showSelectedNode(
   return parent;
 }
 
-function getPropertyLabels(parent: HTMLElement) {
+function getPropertyRows(parent: HTMLElement) {
   return Array.from(
-    parent.querySelectorAll(".neuroglancer-annotation-property-label"),
-    (label) => label.textContent,
+    parent.querySelectorAll(".neuroglancer-annotation-property"),
+    (row) => Array.from(row.children, (cell) => cell.textContent),
   );
 }
 
@@ -126,9 +126,9 @@ describe("skeleton selection details", () => {
     const outlineLayer = makeDetailsLayer({
       loadedSegmentNodes: [makeNode(1n), makeNode(2n, { parentNodeId: 1n })],
     });
-    expect(getPropertyLabels(showSelectedNode(outlineLayer, 2n, 5n))).toEqual([
-      "Node ID",
-      "Node type",
+    expect(getPropertyRows(showSelectedNode(outlineLayer, 2n, 5n))).toEqual([
+      ["Node ID", "2"],
+      ["Node type", "Leaf"],
     ]);
   });
 

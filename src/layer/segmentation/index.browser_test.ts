@@ -14,14 +14,20 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DisplayContext } from "#src/display_context.js";
 import { makeLayer } from "#src/layer/index.js";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
 import "#layer/segmentation";
+import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
+import { SkeletonNodeFilterType } from "#src/skeleton/node_attributes.js";
+import { WatchableValue } from "#src/trackable_value.js";
+import { SkeletonTab } from "#src/ui/skeleton_tab.js";
 import { RefCounted } from "#src/util/disposable.js";
+import { NullarySignal } from "#src/util/signal.js";
 import { Viewer } from "#src/viewer.js";
+import { WatchableVisibilityPriority } from "#src/visibility_priority/frontend.js";
 
 let resources = new RefCounted();
 afterEach(() => {
@@ -40,33 +46,71 @@ function makeSegmentationLayer() {
   return managedLayer.layer as SegmentationUserLayer;
 }
 
-describe("segmentation layer skeleton node selection", () => {
-  it("a saved node selection keeps both the node and its skeleton", () => {
+function makeLoadedSkeletonAccess(nodeCount: number) {
+  const nodes = Array.from({ length: nodeCount }, (_, index) => ({
+    nodeId: BigInt(index),
+    segmentId: 7n,
+    position: new Float32Array([index, 0, 0]),
+    parentNodeId: index === 0 ? undefined : BigInt(index - 1),
+  }));
+  return {
+    getSegmentNodes: vi.fn(() => nodes),
+    parentsInferred: true,
+    nodesChanged: new NullarySignal(),
+    hasPickableNodes: false,
+    displayState: { transform: new WatchableValue({ error: "unavailable" }) },
+  } satisfies SkeletonNodeAccess;
+}
+
+describe("segmentation layer skeleton state", () => {
+  it("a saved node selection keeps the node and its skeleton, even a node id above double precision", () => {
     const layer = makeSegmentationLayer();
     const state: any = {};
     layer.initializeSelectionState(state);
 
-    layer.selectionStateFromJson(state, { nodeId: "23", value: "7" });
+    layer.selectionStateFromJson(state, {
+      nodeId: "1152921504606846977",
+      value: "7",
+    });
 
-    expect(state.nodeId).toBe(23n);
+    expect(state.nodeId).toBe(1152921504606846977n);
     expect(state.value).toBe(7n);
     expect(layer.selectionStateToJson(state, false)).toEqual({
-      nodeId: "23",
+      nodeId: "1152921504606846977",
       value: "7",
     });
   });
 
-  it("copying a selection keeps the node and its skeleton", () => {
+  it("a saved layer keeps the search text and filter of the Skeleton tab", () => {
     const layer = makeSegmentationLayer();
-    const state: any = {};
-    layer.initializeSelectionState(state);
-    layer.selectionStateFromJson(state, { nodeId: "23", value: "7" });
-    const copiedState: any = {};
-    layer.initializeSelectionState(copiedState);
+    expect(layer.toJSON().skeletonBrowse).toBeUndefined();
+    const skeletonBrowse = { nodeQuery: "soma", nodeFilter: "leaf" };
 
-    layer.copySelectionState(copiedState, state);
+    layer.restoreState({ ...layer.toJSON(), skeletonBrowse });
 
-    expect(copiedState.nodeId).toBe(23n);
-    expect(copiedState.value).toBe(7n);
+    const { nodeQuery, nodeFilter } = layer.displayState.skeletonBrowse;
+    expect(nodeQuery.value).toBe("soma");
+    expect(nodeFilter.value).toBe(SkeletonNodeFilterType.LEAF);
+    expect(layer.toJSON().skeletonBrowse).toEqual(skeletonBrowse);
+  });
+});
+
+describe("Skeleton tab", () => {
+  it("reads no skeleton while hidden, then lists the selected one when shown", () => {
+    const layer = makeSegmentationLayer();
+    const skeletonAccess = makeLoadedSkeletonAccess(3);
+    vi.spyOn(layer.skeletonNodeAccess, "value", "get").mockReturnValue(
+      skeletonAccess,
+    );
+    const tab = resources.registerDisposer(new SkeletonTab(layer));
+    tab.visibility.value = WatchableVisibilityPriority.IGNORED;
+
+    layer.selectSegment(7n, true);
+    layer.displayState.segmentColorHash.value += 1;
+    skeletonAccess.nodesChanged.dispatch();
+    expect(skeletonAccess.getSegmentNodes).not.toHaveBeenCalled();
+
+    tab.visibility.value = WatchableVisibilityPriority.VISIBLE;
+    expect(tab.element.textContent).toContain("1 branch, 2 nodes");
   });
 });

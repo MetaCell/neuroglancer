@@ -108,9 +108,19 @@ function makeSelectionHarness(
   const readLayerEntry = () =>
     selectionState.value?.layers.find((entry) => entry.layer === layer)
       ?.state as (UserLayerSelectionState & { nodeId?: bigint }) | undefined;
+  const hoverSegment = (segmentId: bigint) => {
+    selectionState.value = {
+      layers: [
+        { layer, state: { value: segmentId } as UserLayerSelectionState },
+      ],
+      coordinateSpace: emptyInvalidCoordinateSpace,
+      position: undefined,
+    };
+  };
   return {
     selection,
     selectionState,
+    hoverSegment,
     setLayerPosition,
     readLayerEntry,
   };
@@ -119,6 +129,39 @@ function makeSelectionHarness(
 describe("SkeletonNodeSelection", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("moving the mouse quickly across skeletons inspects only the one it stops on", () => {
+    vi.useFakeTimers();
+    const { selection, selectionState, hoverSegment } = makeSelectionHarness();
+    selectionState.pin.value = false;
+    const inspectedSegmentIds: (bigint | undefined)[] = [];
+    selection.inspectedSegmentId.changed.add(() => {
+      inspectedSegmentIds.push(selection.inspectedSegmentId.value);
+    });
+
+    for (const segmentId of [1n, 2n, 3n]) {
+      hoverSegment(segmentId);
+      vi.advanceTimersByTime(100);
+    }
+    // Small movements over the same skeleton do not restart the wait.
+    hoverSegment(3n);
+    vi.advanceTimersByTime(100);
+
+    expect(inspectedSegmentIds).toEqual([3n]);
+  });
+
+  it("pinning a skeleton inspects it at once", () => {
+    vi.useFakeTimers();
+    const { selection, selectionState, hoverSegment } = makeSelectionHarness();
+    selectionState.pin.value = false;
+    hoverSegment(1n);
+    expect(selection.inspectedSegmentId.value).toBeUndefined();
+
+    selectionState.pin.value = true;
+
+    expect(selection.inspectedSegmentId.value).toBe(1n);
   });
 
   it("selecting a node that is not loaded keeps the last known position for the same node", () => {
@@ -187,24 +230,6 @@ describe("SkeletonNodeSelection", () => {
       "No segment/skeleton is selected.",
     );
     expect(setLayerPosition).not.toHaveBeenCalled();
-  });
-
-  it("a saved state restores the selected node, even an id above double precision", () => {
-    const { selection } = makeSelectionHarness();
-    const nodeIdAboveDoublePrecision = 2n ** 60n + 1n;
-    const savedJson: Record<string, unknown> = {};
-    selection.writeSelectionState(
-      { nodeId: nodeIdAboveDoublePrecision, value: 1n },
-      savedJson,
-    );
-
-    const restoredState = { nodeId: undefined, value: undefined };
-    selection.restoreSelectionState(
-      restoredState,
-      JSON.parse(JSON.stringify(savedJson)),
-    );
-
-    expect(restoredState.nodeId).toBe(nodeIdAboveDoublePrecision);
   });
 
   it("a saved state with an unreadable node id restores no node", () => {

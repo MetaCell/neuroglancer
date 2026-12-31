@@ -27,7 +27,6 @@ import svg_chevrons_right from "ikonate/icons/chevrons-right.svg?raw";
 import svg_origin from "ikonate/icons/origin.svg?raw";
 import svg_retweet from "ikonate/icons/retweet.svg?raw";
 import type { SegmentationUserLayer } from "#src/layer/segmentation/index.js";
-import { getSegmentIdFromLayerSelectionValue } from "#src/layer/segmentation/skeleton_node_selection.js";
 import { getSegmentEquivalences } from "#src/segmentation_display_state/base.js";
 import { getBaseObjectColor } from "#src/segmentation_display_state/frontend.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
@@ -163,6 +162,7 @@ export class SkeletonTab extends Tab {
     let selectedSegmentDetailsUnavailable = false;
     let nodesBySegment = new Map<bigint, readonly SkeletonNode[]>();
     let inspectionAllowed = false;
+    let refreshWhenShown = false;
     let pendingScrollToSelectedNode = false;
     const MAX_SCROLL_RETRY_FRAMES = 6;
     const SCROLL_CENTER_EPSILON = 2;
@@ -317,14 +317,6 @@ export class SkeletonTab extends Tab {
 
     const getNodeDescriptionText = (node: SkeletonNode) =>
       node.description?.length ? node.description : undefined;
-
-    const getSelectedSegmentId = () => {
-      const layerSelectionState =
-        layer.manager.root.selectionState.value?.layers.find(
-          (entry) => entry.layer === layer,
-        )?.state;
-      return getSegmentIdFromLayerSelectionValue(layerSelectionState);
-    };
 
     const cancelScrollRetry = () => {
       if (scrollRetryHandle !== undefined) {
@@ -881,6 +873,10 @@ export class SkeletonTab extends Tab {
     };
 
     const updateDisplay = (summarySuffix = loadedNodeSummarySuffix) => {
+      if (!this.visible) {
+        refreshWhenShown = true;
+        return;
+      }
       const segmentState = buildSegmentDisplayState();
       summarizeNodeState(segmentState, summarySuffix);
       updateList(segmentState);
@@ -896,7 +892,13 @@ export class SkeletonTab extends Tab {
     };
 
     const refreshNodes = () => {
-      const selectedSegmentId = getSelectedSegmentId();
+      if (!this.visible) {
+        refreshWhenShown = true;
+        return;
+      }
+      refreshWhenShown = false;
+      const selectedSegmentId =
+        layer.skeletonNodeSelection.inspectedSegmentId.value;
       const cachedSelectedSegmentNodes =
         selectedSegmentId === undefined
           ? undefined
@@ -971,14 +973,25 @@ export class SkeletonTab extends Tab {
     );
     this.registerDisposer(
       layer.manager.root.selectionState.changed.add(() => {
-        const nextActiveSegmentId = getSelectedSegmentId();
-        if (nextActiveSegmentId !== activeSegmentId) {
+        applyRowInteractionState();
+        updateGateStatus();
+      }),
+    );
+    this.registerDisposer(
+      layer.skeletonNodeSelection.inspectedSegmentId.changed.add(() => {
+        refreshNodes();
+      }),
+    );
+    this.registerDisposer(
+      this.visibility.changed.add(() => {
+        if (!this.visible) return;
+        if (refreshWhenShown) {
           refreshNodes();
         } else {
-          // The rows do not depend on the selection.
-          applyRowInteractionState();
+          applyRowInteractionState({
+            scrollSelectedIntoView: pendingScrollToSelectedNode,
+          });
         }
-        updateGateStatus();
       }),
     );
     this.registerDisposer(
@@ -1004,6 +1017,7 @@ export class SkeletonTab extends Tab {
     this.registerDisposer(
       layer.skeletonNodeSelection.selected.changed.add(() => {
         pendingScrollToSelectedNode = true;
+        if (!this.visible) return;
         applyRowInteractionState({ scrollSelectedIntoView: true });
       }),
     );
@@ -1022,7 +1036,12 @@ export class SkeletonTab extends Tab {
         if (nodeAccess === undefined) return;
         context.registerDisposer(
           nodeAccess.nodesChanged.add(() => {
-            const selectedSegmentId = getSelectedSegmentId();
+            if (!this.visible) {
+              refreshWhenShown = true;
+              return;
+            }
+            const selectedSegmentId =
+              layer.skeletonNodeSelection.inspectedSegmentId.value;
             const selectedSegmentNodes =
               selectedSegmentId === undefined
                 ? undefined

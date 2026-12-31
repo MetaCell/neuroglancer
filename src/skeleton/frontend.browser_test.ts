@@ -49,7 +49,7 @@ function makeSkeletonLayer() {
   });
   const layer = Object.assign(Object.create(SkeletonLayer.prototype), {
     source,
-    chunkNodes: new WeakMap(),
+    lastChunkNodes: new WeakMap(),
   });
   return { source, layer };
 }
