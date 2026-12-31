@@ -229,53 +229,59 @@ describe("skeleton navigator", () => {
     random.mockRestore();
   });
 
-  it("cycles through collapsed-level nodes and skips regular nodes", () => {
-    const nodes = [
-      makeNode(1n, undefined),
-      makeNode(2n, 1n),
-      makeNode(3n, 2n),
-      makeNode(4n, 1n),
-      makeNode(5n, 1n),
-      makeNode(6n, 4n),
-      makeNode(7n, 4n),
-    ];
-
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 1n)).toBe(
-      1n,
-    );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 2n)).toBe(
-      2n,
-    );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 5n)).toBe(
-      4n,
-    );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 4n)).toBe(
-      3n,
-    );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 3n)).toBe(
-      5n,
-    );
-  });
-
-  it("cycles collapsed-level nodes in the collapsed list order", () => {
+  it("cycles through the ends of the branches that share the nearest branch point", () => {
     const nodes = [
       makeNode(1n, undefined),
       makeNode(2n, 1n),
       makeNode(3n, 2n),
       makeNode(4n, 3n),
-      makeNode(5n, 3n),
-      makeNode(6n, 2n),
+      makeNode(5n, 4n),
+      makeNode(6n, 3n),
       makeNode(7n, 6n),
+      makeNode(8n, 3n),
+      makeNode(9n, 1n),
+      makeNode(10n, 9n),
+      makeNode(11n, 9n),
+    ];
+    const nextBranchEnd = (nodeId: bigint) =>
+      navigateFrom(nodes, SkeletonNavigation.NEXT_BRANCH_END, nodeId);
+
+    expect(nextBranchEnd(5n)).toBe(7n);
+    expect(nextBranchEnd(7n)).toBe(8n);
+    expect(nextBranchEnd(8n)).toBe(5n);
+    // From the branch points themselves.
+    expect(nextBranchEnd(3n)).toBe(9n);
+    expect(nextBranchEnd(9n)).toBe(3n);
+  });
+
+  it("goes to the end of the next branch from the middle of a branch", () => {
+    const nodes = [
+      makeNode(1n, undefined),
+      makeNode(2n, 1n),
+      makeNode(3n, 2n),
+      makeNode(4n, 3n),
+      makeNode(5n, 1n),
+      makeNode(6n, 5n),
     ];
 
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 6n)).toBe(
+    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_BRANCH_END, 3n)).toBe(
       6n,
     );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 7n)).toBe(
-      3n,
+  });
+
+  it("finds no next branch when no branch point is above the selected node", () => {
+    const nodes = [
+      makeNode(1n, undefined),
+      makeNode(2n, 1n),
+      makeNode(3n, 2n),
+      makeNode(4n, 2n),
+    ];
+
+    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_BRANCH_END, 1n)).toBe(
+      SkeletonNavigationFailure.NO_TARGET,
     );
-    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_LEVEL_NODE, 3n)).toBe(
-      7n,
+    expect(navigateFrom(nodes, SkeletonNavigation.NEXT_BRANCH_END, 2n)).toBe(
+      SkeletonNavigationFailure.NO_TARGET,
     );
   });
 

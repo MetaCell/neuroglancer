@@ -175,6 +175,16 @@ describe("skeleton navigation graph", () => {
     expect(graph.getBranchStart(1n).nodeId).toBe(2n);
   });
 
+  it("finds no next branch on a skeleton whose parents form one unbranched cycle", () => {
+    const graph = new SkeletonNavigationGraph([
+      makeNode(1n, 3n),
+      makeNode(2n, 1n),
+      makeNode(3n, 2n),
+    ]);
+
+    expect(graph.getNextBranchEnd(1n)).toBeUndefined();
+  });
+
   it("finds no node for an id outside a skeleton numbered from zero", () => {
     const graph = new SkeletonNavigationGraph([
       makeNode(0n, undefined),

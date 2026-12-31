@@ -97,8 +97,8 @@ const COMMAND_DEFINITIONS: readonly SkeletonNodeCommandDefinition[] = [
   ),
   defineNavigation(
     "skeleton-cycle-branches",
-    "Skeleton: Cycle Through Level Nodes",
-    SkeletonNavigation.NEXT_LEVEL_NODE,
+    "Skeleton: Cycle Branch",
+    SkeletonNavigation.NEXT_BRANCH_END,
   ),
   defineNavigation(
     "skeleton-go-unfinished-branch",

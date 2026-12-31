@@ -138,10 +138,7 @@ export class SkeletonNavigationGraph {
   getBranchEnd(nodeId: bigint): SkeletonNode {
     const startIndex = this.getIndex(nodeId);
     const endIndices = this.getChildren(startIndex).map((childIndex) =>
-      this.followOnlyChildren(
-        childIndex,
-        (index) => this.countChildren(index) === 1,
-      ),
+      this.findBranchEnd(childIndex),
     );
     const forkIndices = endIndices.filter(
       (index) => this.countChildren(index) > 1,
@@ -152,27 +149,20 @@ export class SkeletonNavigationGraph {
     return this.nodes[endIndex ?? startIndex];
   }
 
-  getNextLevelNode(nodeId: bigint): SkeletonNode {
+  /** Undefined if no branch point is above the node. */
+  getNextBranchEnd(nodeId: bigint): SkeletonNode | undefined {
     const startIndex = this.getIndex(nodeId);
-    const startNode = this.nodes[startIndex];
-    if (
-      this.parentIndexByNode[startIndex] === -1 ||
-      this.isUnbranched(startIndex)
-    ) {
-      return startNode;
+    let branchIndex = startIndex;
+    let forkIndex = this.parentIndexByNode[branchIndex];
+    while (forkIndex !== -1 && this.countChildren(forkIndex) === 1) {
+      if (forkIndex === startIndex) return undefined;
+      branchIndex = forkIndex;
+      forkIndex = this.parentIndexByNode[branchIndex];
     }
-    const levelByNode = this.computeLevels();
-    const level = levelByNode[startIndex];
-    if (level === -1) return startNode;
-    let firstNode: SkeletonNode | undefined;
-    let passedStart = false;
-    for (const index of this.getListOrder()) {
-      if (levelByNode[index] !== level || !this.endsLevel(index)) continue;
-      if (passedStart) return this.nodes[index];
-      firstNode ??= this.nodes[index];
-      passedStart = index === startIndex;
-    }
-    return firstNode ?? startNode;
+    if (forkIndex === -1) return undefined;
+    const branches = this.getBranchesInListOrder(forkIndex);
+    const nextPosition = (branches.indexOf(branchIndex) + 1) % branches.length;
+    return this.nodes[this.findBranchEnd(branches[nextPosition])];
   }
 
   /** Nearest first. */
@@ -362,6 +352,13 @@ export class SkeletonNavigationGraph {
     return index;
   }
 
+  private findBranchEnd(startIndex: number) {
+    return this.followOnlyChildren(
+      startIndex,
+      (index) => this.countChildren(index) === 1,
+    );
+  }
+
   private compareNodeIds(a: number, b: number) {
     return bigintCompare(this.nodes[a].nodeId, this.nodes[b].nodeId);
   }
@@ -440,26 +437,5 @@ export class SkeletonNavigationGraph {
         .forEach(listFrom);
     }
     return listOrder;
-  }
-
-  private endsLevel(index: number) {
-    // A root can be unbranched only if every node has a parent.
-    return !this.isUnbranched(index) || index === this.rootIndices[0];
-  }
-
-  // Unbranched nodes have the level of the node that ends their branch.
-  private computeLevels(): Int32Array {
-    const { parentIndexByNode } = this;
-    // -1 remains for a node that no root reaches.
-    const levelByNode = new Int32Array(this.nodes.length).fill(-1);
-    for (const index of this.rootIndices) levelByNode[index] = 0;
-    for (const index of this.getListOrder()) {
-      const parentIndex = parentIndexByNode[index];
-      if (levelByNode[index] !== -1 || parentIndex === -1) continue;
-      const parentLevel = levelByNode[parentIndex];
-      if (parentLevel === -1) continue;
-      levelByNode[index] = parentLevel + (this.endsLevel(parentIndex) ? 1 : 0);
-    }
-    return levelByNode;
   }
 }

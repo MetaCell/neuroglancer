@@ -53,7 +53,7 @@ export enum SkeletonNavigation {
   CHILD,
   BRANCH_START,
   BRANCH_END,
-  NEXT_LEVEL_NODE,
+  NEXT_BRANCH_END,
   NEAREST_OPEN_LEAF,
 }
 
@@ -69,6 +69,7 @@ export type SkeletonNavigationResult = SkeletonNode | SkeletonNavigationFailure;
 const NO_TARGET_MESSAGES: Partial<Record<SkeletonNavigation, string>> = {
   [SkeletonNavigation.PARENT]: "Selected node has no parent.",
   [SkeletonNavigation.CHILD]: "Selected node has no child.",
+  [SkeletonNavigation.NEXT_BRANCH_END]: "Selected node has no sibling branch.",
   [SkeletonNavigation.NEAREST_OPEN_LEAF]:
     "No unfinished branch was found in the current skeleton.",
 };
@@ -91,8 +92,8 @@ const TARGET_FINDERS: Record<
     graph.getBranchStart(nodeId),
   [SkeletonNavigation.BRANCH_END]: (graph, nodeId) =>
     graph.getBranchEnd(nodeId),
-  [SkeletonNavigation.NEXT_LEVEL_NODE]: (graph, nodeId) =>
-    graph.getNextLevelNode(nodeId),
+  [SkeletonNavigation.NEXT_BRANCH_END]: (graph, nodeId) =>
+    graph.getNextBranchEnd(nodeId),
 };
 
 export class SkeletonNavigator {

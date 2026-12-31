@@ -129,8 +129,8 @@ const NAVIGATION_BUTTONS: readonly NavigationButtonDefinition[] = [
   },
   {
     svg: svg_retweet,
-    title: "Cycle through level nodes",
-    navigation: SkeletonNavigation.NEXT_LEVEL_NODE,
+    title: "Cycle branch: go to the end of the next branch",
+    navigation: SkeletonNavigation.NEXT_BRANCH_END,
   },
   {
     svg: svg_arrow_left,
