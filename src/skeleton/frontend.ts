@@ -21,6 +21,7 @@ import type { LayerView, VisibleLayerInfo } from "#src/layer/index.js";
 import type { PerspectivePanel } from "#src/perspective_view/panel.js";
 import type { PerspectiveViewRenderContext } from "#src/perspective_view/render_layer.js";
 import { PerspectiveViewRenderLayer } from "#src/perspective_view/render_layer.js";
+import type { ProjectionParameters } from "#src/projection_parameters.js";
 import type {
   RenderLayer,
   ThreeDimensionalRenderLayerAttachmentState,
@@ -108,6 +109,7 @@ import type {
   ShaderProgram,
   ShaderSamplerType,
 } from "#src/webgl/shader.js";
+import type { ViewBinding } from "#src/webgl/shader_control_reachability.js";
 import { glsl_string } from "#src/webgl/shader_lib.js";
 import type { ShaderControlsBuilderState } from "#src/webgl/shader_ui_controls.js";
 import {
@@ -140,12 +142,49 @@ const DEFAULT_FRAGMENT_MAIN = `void main() {
 }
 `;
 
-const glsl_raycastSkeletonEmit = `
+const glsl_derivedEmitters = `
+void emitRGB(vec3 color) {
+  emitRGBA(vec4(color, 1.0));
+}
+void emitDefault() {
+  emitRGBA(segmentColor());
+}
+`;
+
+// Colours stay straight-alpha until `premultiplyAlpha` at emission.
+const glsl_lineEmitter = `
+void emitRGBA(vec4 color) {
+  color.a *= uAlpha * getLineAlpha() * getCrossSectionFade();
+  emit(premultiplyAlpha(color), uPickID);
+}
+`;
+
+const glsl_circleEmitter = `
+void emitRGBA(vec4 color) {
+  color.a *= uAlpha;
+  // Keep the circle color in a local to avoid an ANGLE D3D11 compiler error.
+  vec4 nodeColor = getCircleColor(color, color);
+  emit(premultiplyAlpha(nodeColor), uPickID);
+}
+`;
+
+// A raycast silhouette has a sharp edge, so it needs no coverage alpha.
+const glsl_raycastEmitter = `
 void emitRGBA(vec4 color) {
   color.a *= uAlpha;
   emit(premultiplyAlpha(vec4(color.rgb * raycastLightingFactor, color.a)),
        raycastSurfaceDepth, uPickID);
 }
+`;
+
+const glsl_edgeVertexSetup = `
+highp vec3 vertexA = readAttribute0(aVertexIndex.x);
+highp vec3 vertexB = readAttribute0(aVertexIndex.y);
+`;
+
+const glsl_nodeVertexSetup = `
+highp uint vertexIndex = uint(gl_InstanceID);
+highp vec3 vertexPosition = readAttribute0(vertexIndex);
 `;
 
 export enum SkeletonRenderMode3d {
@@ -176,10 +215,46 @@ function hasEnlargedNodes(mode: SkeletonRenderMode) {
   );
 }
 
-interface VisibleSkeletonToDraw {
-  readonly skeleton: SkeletonChunk;
-  readonly pickIndex: number;
-  readonly colorObjectId: bigint;
+function getSkeletonNodeDiameter(mode: SkeletonRenderMode, lineWidth: number) {
+  return hasEnlargedNodes(mode) ? Math.max(5, lineWidth * 2) : lineWidth;
+}
+
+export interface SkeletonShaderContext {
+  readonly vertexAttributes: VertexAttributeRenderInfo[];
+  readonly gl: GL;
+  readonly displayState: Pick<
+    SkeletonLayerDisplayState,
+    | "objectAlpha"
+    | "segmentColorShaderControlState"
+    | "segmentationColorUserShader"
+    | "skeletonRenderingOptions"
+  >;
+}
+
+export interface SkeletonGPUGeometry {
+  vertexAttributeTextures: (WebGLTexture | null)[];
+  indexBuffer: GLBuffer;
+  numIndices: number;
+  numVertices: number;
+}
+
+export interface PackedSkeletonGeometry {
+  vertexAttributes: Uint8Array;
+  indices: Uint32Array;
+  numVertices: number;
+  vertexAttributeOffsets: Uint32Array;
+}
+
+export interface SkeletonDrawOptions {
+  readonly modelMatrix: mat4;
+  // Holds the shader controls that the draw uses.
+  readonly binding: ViewBinding;
+}
+
+export interface SkeletonToDraw {
+  readonly geometry: SkeletonGPUGeometry;
+  readonly colorSegmentId: bigint;
+  readonly pickId?: number;
 }
 
 interface SkeletonShaderParameters {
@@ -189,20 +264,32 @@ interface SkeletonShaderParameters {
   skeletonShaderBuilderState: ShaderControlsBuilderState;
 }
 
-// Decides how a vertex attribute reaches the fragment shader.
-enum SkeletonShaderGeometry {
-  // A quad whose two ends are the edge's endpoints, so the rasteriser interpolates.
-  LINE_QUAD = 0,
-  // One quad per node, reading that node's attribute.
-  CIRCLE_QUAD = 1,
-  // Corners, not endpoints, so the fragment shader mixes two flat varyings per
-  // attribute.
-  RAYCAST_CONE = 2,
-  // One bounding quad per node, as CIRCLE_QUAD.
-  RAYCAST_SPHERE = 3,
+type SkeletonShaderResult = ParameterizedShaderGetterResult<
+  SkeletonShaderParameters,
+  boolean
+>;
+
+type SkeletonPass = SkeletonShaderResult & { readonly shader: ShaderProgram };
+
+function hasShader(result: SkeletonShaderResult): result is SkeletonPass {
+  return result.shader !== null;
 }
 
-interface VertexAttributeRenderInfo extends VertexAttributeInfo {
+// How a user vertex attribute reaches the fragment shader.
+enum SkeletonAttributeAccess {
+  // A varying read at `vertexIndex`, which the rasteriser interpolates.
+  VERTEX_INDEX,
+  // Mixed along the cone in the fragment shader, since quad corners are not endpoints.
+  CONE_ENDPOINTS,
+}
+
+interface SkeletonGeometry {
+  readonly vertexMain: string;
+  readonly fragmentSetup: string;
+  readonly attributeAccess: SkeletonAttributeAccess;
+}
+
+export interface VertexAttributeRenderInfo extends VertexAttributeInfo {
   name: string;
   webglDataType: number;
   glslDataType: string;
@@ -216,7 +303,7 @@ const vertexPositionTextureFormat = computeTextureFormat(
   3,
 );
 
-class RenderHelper extends RefCounted {
+export class RenderHelper extends RefCounted {
   private textureAccessHelper = new OneDimensionalTextureAccessHelper(
     "vertexData",
   );
@@ -225,7 +312,7 @@ class RenderHelper extends RefCounted {
     return this.base.vertexAttributes;
   }
 
-  defineCommonShader(
+  private defineCommonShader(
     builder: ShaderBuilder,
     {
       segmentColorParameters,
@@ -240,23 +327,24 @@ class RenderHelper extends RefCounted {
     );
     defineVertexId(builder);
     builder.require(projectionMatrixShaderModule);
-    // Skeleton shaders use straight-alpha colors until the final emission.
     builder.addUniform("highp float", "uAlpha");
     builder.addUniform("highp uint", "uPickID");
-    builder.addUniform("highp uvec2", "uID");
+    builder.addUniform("highp uvec2", "uSegmentId");
     this.defineAttributeAccess(builder);
     builder.addFragmentCode(`
-// Layer opacity is applied by emitRGBA.
 vec4 segmentColor() {
-  return segmentColorUserShader(uint64_t(uID));
+  return segmentColorUserShader(uint64_t(uSegmentId));
 }
 vec4 premultiplyAlpha(vec4 color) {
   return ${this.targetIsSliceView ? "color" : "vec4(color.rgb * color.a, color.a)"};
 }
+float getCrossSectionFade() {
+  return ${this.getCrossSectionFadeFactor()};
+}
 `);
   }
 
-  get featherWidthInPixels() {
+  private get featherWidthInPixels() {
     return this.targetIsSliceView ? 1.0 : 0.0;
   }
 
@@ -268,9 +356,9 @@ vec4 premultiplyAlpha(vec4 color) {
   }
 
   constructor(
-    public base: SkeletonLayer,
+    public base: SkeletonShaderContext,
     public targetIsSliceView: boolean,
-    renderOptions: ViewSpecificSkeletonRenderingOptions,
+    private readonly renderOptions: ViewSpecificSkeletonRenderingOptions,
   ) {
     super();
 
@@ -353,48 +441,55 @@ vec4 premultiplyAlpha(vec4 color) {
     this.defineCommonShader(builder, parameters);
     builder.addAttribute("highp uvec2", "aVertexIndex");
     builder.addUniform("highp float", "uNodeClipPixelRadius");
-    let vertexMain = `
-highp vec3 vertexA = readAttribute0(aVertexIndex.x);
-highp vec3 vertexB = readAttribute0(aVertexIndex.y);
-`;
-    if (useRaycast) {
-      defineRaycastConeShader(builder);
-      builder.addUniform("highp float", "uEdgePixelRadius");
-      builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
-      vertexMain += `
-highp vec3 canonicalVertexA = (uModelToCanonicalVoxel * vec4(vertexA, 1.0)).xyz;
-highp vec3 canonicalVertexB = (uModelToCanonicalVoxel * vec4(vertexB, 1.0)).xyz;
-highp vec2 edgeRadii = getRaycastSegmentRadiiForPixels(
-    canonicalVertexA, canonicalVertexB, uEdgePixelRadius);
-emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
-                    getRaycastRadiusForPixels(canonicalVertexA, uNodeClipPixelRadius),
-                    getRaycastRadiusForPixels(canonicalVertexB, uNodeClipPixelRadius));
-`;
-      builder.addFragmentCode(glsl_raycastSkeletonEmit);
-    } else {
-      defineLineShader(builder, { endpointClipping: true });
-      builder.addUniform("highp float", "uLineWidth");
-      vertexMain += `
+    this.finalizeShaderBuilder(
+      builder,
+      parameters.skeletonShaderBuilderState,
+      useRaycast
+        ? this.defineEdgeConeGeometry(builder)
+        : this.defineEdgeLineGeometry(builder),
+    );
+  }
+
+  private defineEdgeLineGeometry(builder: ShaderBuilder): SkeletonGeometry {
+    defineLineShader(builder, { endpointClipping: true });
+    builder.addUniform("highp float", "uLineWidth");
+    builder.addFragmentCode(glsl_lineEmitter);
+    const vertexMain =
+      glsl_edgeVertexSetup +
+      `
 emitLine(uProjection, vertexA, vertexB, uLineWidth,
          uNodeClipPixelRadius, uNodeClipPixelRadius);
 highp uint lineEndpointIndex = getLineEndpointIndex();
 highp uint vertexIndex = aVertexIndex.x * (1u - lineEndpointIndex) + aVertexIndex.y * lineEndpointIndex;
 `;
-      builder.addFragmentCode(`
-void emitRGBA(vec4 color) {
-  color.a *= uAlpha * getLineAlpha() * ${this.getCrossSectionFadeFactor()};
-  emit(premultiplyAlpha(color), uPickID);
-}
-`);
-    }
-    this.finalizeShaderBuilder(
-      builder,
-      parameters.skeletonShaderBuilderState,
+    return {
       vertexMain,
-      useRaycast
-        ? SkeletonShaderGeometry.RAYCAST_CONE
-        : SkeletonShaderGeometry.LINE_QUAD,
-    );
+      fragmentSetup: "",
+      attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
+    };
+  }
+
+  private defineEdgeConeGeometry(builder: ShaderBuilder): SkeletonGeometry {
+    defineRaycastConeShader(builder);
+    builder.addUniform("highp float", "uEdgePixelRadius");
+    builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
+    builder.addFragmentCode(glsl_raycastEmitter);
+    const vertexMain =
+      glsl_edgeVertexSetup +
+      `
+highp vec3 canonicalVertexA = (uModelToCanonicalVoxel * vec4(vertexA, 1.0)).xyz;
+highp vec3 canonicalVertexB = (uModelToCanonicalVoxel * vec4(vertexB, 1.0)).xyz;
+highp vec2 edgeRadii = getRaycastSegmentRadiiForPixels(
+    canonicalVertexA, canonicalVertexB, uEdgePixelRadius);
+emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
+                getRaycastRadiusForPixels(canonicalVertexA, uNodeClipPixelRadius),
+                getRaycastRadiusForPixels(canonicalVertexB, uNodeClipPixelRadius));
+`;
+    return {
+      vertexMain,
+      fragmentSetup: glsl_raycastFragmentSetup,
+      attributeAccess: SkeletonAttributeAccess.CONE_ENDPOINTS,
+    };
   }
 
   private defineNodeShader(
@@ -403,72 +498,64 @@ void emitRGBA(vec4 color) {
     useRaycast: boolean,
   ) {
     this.defineCommonShader(builder, parameters);
-    let vertexMain = `
-highp uint vertexIndex = uint(gl_InstanceID);
-highp vec3 vertexPosition = readAttribute0(vertexIndex);
-`;
-    if (useRaycast) {
-      defineRaycastSphereShader(builder);
-      builder.addUniform("highp float", "uNodePixelRadius");
-      builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
-      vertexMain += `
+    this.finalizeShaderBuilder(
+      builder,
+      parameters.skeletonShaderBuilderState,
+      useRaycast
+        ? this.defineNodeSphereGeometry(builder)
+        : this.defineNodeCircleGeometry(builder),
+    );
+  }
+
+  private defineNodeCircleGeometry(builder: ShaderBuilder): SkeletonGeometry {
+    defineCircleShader(builder, /*crossSectionFade=*/ this.targetIsSliceView);
+    builder.addUniform("highp float", "uNodeDiameter");
+    builder.addFragmentCode(glsl_circleEmitter);
+    const vertexMain =
+      glsl_nodeVertexSetup +
+      `emitCircle(uProjection * vec4(vertexPosition, 1.0), uNodeDiameter, 0.0);\n`;
+    return {
+      vertexMain,
+      fragmentSetup: "",
+      attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
+    };
+  }
+
+  private defineNodeSphereGeometry(builder: ShaderBuilder): SkeletonGeometry {
+    defineRaycastSphereShader(builder);
+    builder.addUniform("highp float", "uNodePixelRadius");
+    builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
+    builder.addFragmentCode(glsl_raycastEmitter);
+    const vertexMain =
+      glsl_nodeVertexSetup +
+      `
 highp vec3 canonicalPosition = (uModelToCanonicalVoxel * vec4(vertexPosition, 1.0)).xyz;
 emitRaycastSphere(
     canonicalPosition,
     getRaycastRadiusForPixels(canonicalPosition, uNodePixelRadius));
 `;
-      builder.addFragmentCode(glsl_raycastSkeletonEmit);
-    } else {
-      defineCircleShader(builder, /*crossSectionFade=*/ this.targetIsSliceView);
-      builder.addUniform("highp float", "uNodeDiameter");
-      vertexMain += `emitCircle(uProjection * vec4(vertexPosition, 1.0), uNodeDiameter, 0.0);\n`;
-      builder.addFragmentCode(`
-void emitRGBA(vec4 color) {
-  color.a *= uAlpha;
-  vec4 borderColor = color;
-  vec4 circleColor = getCircleColor(color, borderColor);
-  emit(premultiplyAlpha(circleColor), uPickID);
-}
-`);
-    }
-    this.finalizeShaderBuilder(
-      builder,
-      parameters.skeletonShaderBuilderState,
+    return {
       vertexMain,
-      useRaycast
-        ? SkeletonShaderGeometry.RAYCAST_SPHERE
-        : SkeletonShaderGeometry.CIRCLE_QUAD,
-    );
+      fragmentSetup: glsl_raycastFragmentSetup,
+      attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
+    };
   }
 
   private finalizeShaderBuilder(
     builder: ShaderBuilder,
     shaderBuilderState: ShaderControlsBuilderState,
-    vertexMain: string,
-    geometry: SkeletonShaderGeometry,
+    { vertexMain, fragmentSetup, attributeAccess }: SkeletonGeometry,
   ) {
     if (shaderBuilderState.parseResult.errors.length !== 0) {
       throw new Error("Invalid UI control specification");
     }
-    const useRaycast =
-      geometry === SkeletonShaderGeometry.RAYCAST_CONE ||
-      geometry === SkeletonShaderGeometry.RAYCAST_SPHERE;
-    const interpolateInFragment =
-      geometry === SkeletonShaderGeometry.RAYCAST_CONE;
-    builder.addFragmentCode(`
-void emitRGB(vec3 color) {
-  emitRGBA(vec4(color, 1.0));
-}
-void emitDefault() {
-  emitRGBA(segmentColor());
-}
-`);
+    builder.addFragmentCode(glsl_derivedEmitters);
     builder.addFragmentCode(glsl_COLORMAPS);
     const { vertexAttributes } = this;
     for (let i = 1; i < vertexAttributes.length; ++i) {
       const info = vertexAttributes[i];
       let attributeExpression: string;
-      if (!interpolateInFragment) {
+      if (attributeAccess === SkeletonAttributeAccess.VERTEX_INDEX) {
         builder.addVarying(`highp ${info.glslDataType}`, `vCustom${i}`);
         vertexMain += `vCustom${i} = readAttribute${i}(vertexIndex);\n`;
         attributeExpression = `vCustom${i}`;
@@ -499,9 +586,7 @@ void emitDefault() {
     builder.addFragmentCode(
       wrapUserShaderMain(shaderBuilderState.parseResult.code),
     );
-    builder.setFragmentMain(
-      (useRaycast ? glsl_raycastFragmentSetup : "") + "userMain();",
-    );
+    builder.setFragmentMain(fragmentSetup + "userMain();");
   }
 
   defineAttributeAccess(builder: ShaderBuilder) {
@@ -537,33 +622,6 @@ void emitDefault() {
       return "(clamp(1.0 - 2.0 * abs(0.5 - gl_FragCoord.z), 0.0, 1.0))";
     }
     return "(1.0)";
-  }
-
-  beginLayer(
-    gl: GL,
-    shader: ShaderProgram,
-    raycastEnabled: boolean,
-    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
-    modelMatrix: mat4,
-  ) {
-    if (raycastEnabled) {
-      this.setRaycastUniforms(gl, shader, renderContext, modelMatrix);
-    } else {
-      gl.uniformMatrix4fv(
-        shader.uniform("uProjection"),
-        false,
-        mat4.multiply(
-          tempModelClip,
-          renderContext.projectionParameters.viewProjectionMat,
-          modelMatrix,
-        ),
-      );
-    }
-    gl.uniform1f(
-      shader.uniform("uAlpha"),
-      this.base.displayState.objectAlpha.value,
-    );
-    this.vertexIdHelper.enable();
   }
 
   // Canonical voxels have no anisotropic scale, so a node never draws as an
@@ -629,72 +687,172 @@ void emitDefault() {
     );
   }
 
-  setEdgeSizeUniforms(
-    gl: GL,
-    shader: ShaderProgram,
-    raycastEnabled: boolean,
-    projectionParameters: { width: number; height: number },
-    lineWidth: number,
-    nodeDiameter: number,
+  draw(
+    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
+    options: SkeletonDrawOptions,
+    collectSkeletons: () => readonly SkeletonToDraw[],
   ) {
-    gl.uniform1f(
-      shader.uniform("uNodeClipPixelRadius"),
-      nodeDiameter / 2 + this.featherWidthInPixels,
-    );
-    if (raycastEnabled) {
-      gl.uniform1f(shader.uniform("uEdgePixelRadius"), lineWidth / 2);
-    } else {
-      initializeLineShader(
-        shader,
-        projectionParameters,
-        this.featherWidthInPixels,
-      );
-      gl.uniform1f(shader.uniform("uLineWidth"), lineWidth);
+    const edgeShaderResult = this.edgeShaderGetter(renderContext.emitter);
+    const nodeShaderResult = this.nodeShaderGetter(renderContext.emitter);
+    const hasEdgeShader = hasShader(edgeShaderResult);
+    const hasNodeShader = hasShader(nodeShaderResult);
+    if (!hasEdgeShader && !hasNodeShader) return;
+    const skeletons = collectSkeletons();
+    this.vertexIdHelper.enable();
+    // All edges, then all nodes, so that each shader is bound once per draw.
+    if (hasEdgeShader) {
+      this.beginPass(edgeShaderResult, renderContext, options);
+      this.drawEdges(edgeShaderResult, renderContext, skeletons);
+      this.endPass(edgeShaderResult);
     }
+    if (hasNodeShader) {
+      this.beginPass(nodeShaderResult, renderContext, options);
+      this.drawNodes(nodeShaderResult, renderContext, skeletons);
+      this.endPass(nodeShaderResult);
+    }
+    this.vertexIdHelper.disable();
   }
 
-  setNodeSizeUniforms(
-    gl: GL,
-    shader: ShaderProgram,
-    raycastEnabled: boolean,
-    projectionParameters: { width: number; height: number },
-    nodeDiameter: number,
+  // The two shaders can assign one texture unit to different textures, so each
+  // pass binds its own just before it draws.
+  private beginPass(
+    pass: SkeletonPass,
+    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
+    { modelMatrix, binding }: SkeletonDrawOptions,
   ) {
-    if (raycastEnabled) {
+    const { gl } = this;
+    const { displayState } = this.base;
+    const { shaderControlState } = displayState.skeletonRenderingOptions;
+    const { shader, parameters, fallback, extraParameters: useRaycast } = pass;
+    shader.bind();
+    if (useRaycast) {
+      this.setRaycastUniforms(gl, shader, renderContext, modelMatrix);
+    } else {
+      gl.uniformMatrix4fv(
+        shader.uniform("uProjection"),
+        false,
+        mat4.multiply(
+          tempModelClip,
+          renderContext.projectionParameters.viewProjectionMat,
+          modelMatrix,
+        ),
+      );
+    }
+    gl.uniform1f(shader.uniform("uAlpha"), displayState.objectAlpha.value);
+    shaderControlState.activeControls.trackShader(
+      { ...pass, parameters: parameters.skeletonShaderBuilderState },
+      binding,
+    );
+    setControlsInShader(
+      gl,
+      shader,
+      shaderControlState,
+      parameters.skeletonShaderBuilderState.parseResult,
+    );
+    displayState.segmentationColorUserShader.enable(
+      gl,
+      shader,
+      parameters.segmentColorShaderBuilderState,
+      { fallback, binding },
+      parameters.segmentColorParameters,
+    );
+  }
+
+  private endPass({ shader, parameters }: SkeletonPass) {
+    const { gl } = this;
+    for (let i = 0; i < this.vertexAttributes.length; ++i) {
+      gl.activeTexture(
+        WebGL2RenderingContext.TEXTURE0 +
+          shader.textureUnit(vertexAttributeSamplerSymbols[i])!,
+      );
+      gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
+    }
+    this.base.displayState.segmentationColorUserShader.disable(
+      gl,
+      shader,
+      parameters.segmentColorParameters,
+    );
+  }
+
+  private drawEdges(
+    { shader, extraParameters: useRaycast }: SkeletonPass,
+    { projectionParameters }: { projectionParameters: ProjectionParameters },
+    skeletons: readonly SkeletonToDraw[],
+  ) {
+    const { gl, featherWidthInPixels } = this;
+    const { mode, lineWidth } = this.renderOptions;
+    gl.uniform1f(
+      shader.uniform("uNodeClipPixelRadius"),
+      getSkeletonNodeDiameter(mode.value, lineWidth.value) / 2 +
+        featherWidthInPixels,
+    );
+    if (useRaycast) {
+      gl.uniform1f(shader.uniform("uEdgePixelRadius"), lineWidth.value / 2);
+    } else {
+      initializeLineShader(shader, projectionParameters, featherWidthInPixels);
+      gl.uniform1f(shader.uniform("uLineWidth"), lineWidth.value);
+    }
+    const vertexIndexAttribute = shader.attribute("aVertexIndex");
+    gl.vertexAttribDivisor(vertexIndexAttribute, 1);
+    for (const skeleton of skeletons) {
+      const { geometry } = skeleton;
+      this.bindGeometryTextures(shader, geometry);
+      this.setSkeletonUniforms(shader, skeleton);
+      geometry.indexBuffer.bindToVertexAttribI(
+        vertexIndexAttribute,
+        2,
+        WebGL2RenderingContext.UNSIGNED_INT,
+      );
+      const numEdges = geometry.numIndices / 2;
+      if (useRaycast) {
+        drawQuads(gl, 1, numEdges);
+      } else {
+        drawLines(gl, 1, numEdges);
+      }
+    }
+    gl.vertexAttribDivisor(vertexIndexAttribute, 0);
+    gl.disableVertexAttribArray(vertexIndexAttribute);
+  }
+
+  // Every render mode draws nodes, so that no gap shows between edges.
+  private drawNodes(
+    { shader, extraParameters: useRaycast }: SkeletonPass,
+    { projectionParameters }: { projectionParameters: ProjectionParameters },
+    skeletons: readonly SkeletonToDraw[],
+  ) {
+    const { gl, featherWidthInPixels } = this;
+    const { mode, lineWidth } = this.renderOptions;
+    const nodeDiameter = getSkeletonNodeDiameter(mode.value, lineWidth.value);
+    if (useRaycast) {
       gl.uniform1f(shader.uniform("uNodePixelRadius"), nodeDiameter / 2);
     } else {
       initializeCircleShader(shader, projectionParameters, {
-        featherWidthInPixels: this.featherWidthInPixels,
+        featherWidthInPixels,
       });
       gl.uniform1f(shader.uniform("uNodeDiameter"), nodeDiameter);
     }
+    for (const skeleton of skeletons) {
+      const { geometry } = skeleton;
+      this.bindGeometryTextures(shader, geometry);
+      this.setSkeletonUniforms(shader, skeleton);
+      if (useRaycast) {
+        drawQuads(gl, 1, geometry.numVertices);
+      } else {
+        drawCircles(gl, 1, geometry.numVertices);
+      }
+    }
   }
 
-  setPickID(gl: GL, shader: ShaderProgram, pickID: number) {
-    gl.uniform1ui(shader.uniform("uPickID"), pickID);
-  }
-
-  setID(gl: GL, shader: ShaderProgram, id: bigint) {
-    gl.uniform2ui(
-      shader.uniform("uID"),
-      Number(id & 0xffffffffn),
-      Number(id >> 32n),
-    );
-  }
-
-  private bindVertexAttributeTextures(
-    gl: GL,
+  private bindGeometryTextures(
     shader: ShaderProgram,
-    skeletonChunk: SkeletonChunk,
+    { vertexAttributeTextures }: SkeletonGPUGeometry,
   ) {
-    const { vertexAttributes } = this;
-    const numAttributes = vertexAttributes.length;
-    const { vertexAttributeTextures } = skeletonChunk;
-    for (let i = 0; i < numAttributes; ++i) {
-      const textureUnit =
+    const { gl } = this;
+    for (let i = 0; i < this.vertexAttributes.length; ++i) {
+      gl.activeTexture(
         WebGL2RenderingContext.TEXTURE0 +
-        shader.textureUnit(vertexAttributeSamplerSymbols[i])!;
-      gl.activeTexture(textureUnit);
+          shader.textureUnit(vertexAttributeSamplerSymbols[i])!,
+      );
       gl.bindTexture(
         WebGL2RenderingContext.TEXTURE_2D,
         vertexAttributeTextures[i],
@@ -702,74 +860,19 @@ void emitDefault() {
     }
   }
 
-  beginEdges(gl: GL, shader: ShaderProgram) {
-    gl.vertexAttribDivisor(shader.attribute("aVertexIndex"), 1);
-  }
-
-  drawEdges(
-    gl: GL,
+  private setSkeletonUniforms(
     shader: ShaderProgram,
-    raycastEnabled: boolean,
-    skeletonChunk: SkeletonChunk,
+    { colorSegmentId, pickId }: SkeletonToDraw,
   ) {
-    this.bindVertexAttributeTextures(gl, shader, skeletonChunk);
-    skeletonChunk.indexBuffer.bindToVertexAttribI(
-      shader.attribute("aVertexIndex"),
-      2,
-      WebGL2RenderingContext.UNSIGNED_INT,
+    const { gl } = this;
+    gl.uniform2ui(
+      shader.uniform("uSegmentId"),
+      Number(colorSegmentId & 0xffffffffn),
+      Number(colorSegmentId >> 32n),
     );
-    const numEdges = skeletonChunk.numIndices / 2;
-    if (raycastEnabled) {
-      drawQuads(gl, 1, numEdges);
-    } else {
-      drawLines(gl, 1, numEdges);
+    if (pickId !== undefined) {
+      gl.uniform1ui(shader.uniform("uPickID"), pickId);
     }
-  }
-
-  endEdges(gl: GL, shader: ShaderProgram) {
-    const edgeAttributeIndex = shader.attribute("aVertexIndex");
-    gl.vertexAttribDivisor(edgeAttributeIndex, 0);
-    gl.disableVertexAttribArray(edgeAttributeIndex);
-  }
-
-  // Every render mode draws nodes, so that no gap shows between edges.
-  drawNodes(
-    gl: GL,
-    shader: ShaderProgram,
-    raycastEnabled: boolean,
-    skeletonChunk: SkeletonChunk,
-  ) {
-    this.bindVertexAttributeTextures(gl, shader, skeletonChunk);
-    if (raycastEnabled) {
-      drawQuads(gl, 1, skeletonChunk.numVertices);
-    } else {
-      drawCircles(gl, 1, skeletonChunk.numVertices);
-    }
-  }
-
-  endLayer(
-    gl: GL,
-    ...shaderResults: ParameterizedShaderGetterResult<SkeletonShaderParameters>[]
-  ) {
-    const { vertexAttributes } = this;
-    const { segmentationColorUserShader } = this.base.displayState;
-    const numAttributes = vertexAttributes.length;
-    for (const { shader, parameters } of shaderResults) {
-      if (shader === null) continue;
-      for (let i = 0; i < numAttributes; ++i) {
-        const textureUnit =
-          shader.textureUnit(vertexAttributeSamplerSymbols[i])! +
-          WebGL2RenderingContext.TEXTURE0;
-        gl.activeTexture(textureUnit);
-        gl.bindTexture(gl.TEXTURE_2D, null);
-      }
-      segmentationColorUserShader.disable(
-        gl,
-        shader,
-        parameters.segmentColorParameters,
-      );
-    }
-    this.vertexIdHelper.disable();
   }
 }
 
@@ -866,7 +969,10 @@ export interface SkeletonLayerDisplayState extends SegmentationDisplayState3D {
   skeletonRenderingOptions: SkeletonRenderingOptions;
 }
 
-export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
+export class SkeletonLayer
+  extends RefCounted
+  implements SkeletonShaderContext, SkeletonNodeAccess
+{
   layerChunkProgressInfo = new LayerChunkProgressInfo();
   redrawNeeded = new NullarySignal();
   private sharedObject: SegmentationLayerSharedObject;
@@ -963,14 +1069,12 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
     renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
     layer: RenderLayer,
     renderHelper: RenderHelper,
-    renderOptions: ViewSpecificSkeletonRenderingOptions,
     attachment: VisibleLayerInfo<
       LayerView,
       ThreeDimensionalRenderLayerAttachmentState
     >,
   ) {
-    const lineWidth = renderOptions.lineWidth.value;
-    const { gl, displayState } = this;
+    const { displayState } = this;
     if (displayState.objectAlpha.value <= 0.0) {
       // Skip drawing.
       return;
@@ -981,113 +1085,8 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
       attachment,
     );
     if (modelMatrix === undefined) return;
-    const nodeDiameter = hasEnlargedNodes(renderOptions.mode.value)
-      ? Math.max(5, lineWidth * 2)
-      : lineWidth;
-
-    const edgeShaderResult = renderHelper.edgeShaderGetter(
-      renderContext.emitter,
-    );
-    const nodeShaderResult = renderHelper.nodeShaderGetter(
-      renderContext.emitter,
-    );
-    const { shader: edgeShader, extraParameters: edgeRaycastEnabled } =
-      edgeShaderResult;
-    const { shader: nodeShader, extraParameters: nodeRaycastEnabled } =
-      nodeShaderResult;
-    if (edgeShader === null && nodeShader === null) return;
-
-    const { projectionParameters } = renderContext;
-
-    const visibleSkeletons = this.collectVisibleSkeletons(layer, renderContext);
-
-    if (edgeShader !== null) {
-      edgeShader.bind();
-      renderHelper.beginLayer(
-        gl,
-        edgeShader,
-        edgeRaycastEnabled,
-        renderContext,
-        modelMatrix,
-      );
-      this.enableShaderControls(edgeShader, edgeShaderResult, attachment);
-      renderHelper.setEdgeSizeUniforms(
-        gl,
-        edgeShader,
-        edgeRaycastEnabled,
-        projectionParameters,
-        lineWidth,
-        nodeDiameter,
-      );
-      renderHelper.beginEdges(gl, edgeShader);
-      this.drawPass(
-        renderContext,
-        visibleSkeletons,
-        renderHelper,
-        edgeShader,
-        (skeleton) =>
-          renderHelper.drawEdges(gl, edgeShader, edgeRaycastEnabled, skeleton),
-      );
-      renderHelper.endEdges(gl, edgeShader);
-    }
-
-    if (nodeShader !== null) {
-      nodeShader.bind();
-      renderHelper.beginLayer(
-        gl,
-        nodeShader,
-        nodeRaycastEnabled,
-        renderContext,
-        modelMatrix,
-      );
-      renderHelper.setNodeSizeUniforms(
-        gl,
-        nodeShader,
-        nodeRaycastEnabled,
-        projectionParameters,
-        nodeDiameter,
-      );
-      this.enableShaderControls(nodeShader, nodeShaderResult, attachment);
-      this.drawPass(
-        renderContext,
-        visibleSkeletons,
-        renderHelper,
-        nodeShader,
-        (skeleton) =>
-          renderHelper.drawNodes(gl, nodeShader, nodeRaycastEnabled, skeleton),
-      );
-    }
-
-    renderHelper.endLayer(gl, edgeShaderResult, nodeShaderResult);
-  }
-
-  private enableShaderControls(
-    shader: ShaderProgram,
-    shaderResult: ParameterizedShaderGetterResult<SkeletonShaderParameters>,
-    attachment: VisibleLayerInfo<
-      LayerView,
-      ThreeDimensionalRenderLayerAttachmentState
-    >,
-  ) {
-    const { gl, displayState } = this;
-    const { shaderControlState } = displayState.skeletonRenderingOptions;
-    const { parameters, fallback } = shaderResult;
-    shaderControlState.activeControls.trackShader(
-      { ...shaderResult, parameters: parameters.skeletonShaderBuilderState },
-      attachment,
-    );
-    setControlsInShader(
-      gl,
-      shader,
-      shaderControlState,
-      parameters.skeletonShaderBuilderState.parseResult,
-    );
-    displayState.segmentationColorUserShader.enable(
-      gl,
-      shader,
-      parameters.segmentColorShaderBuilderState,
-      { fallback, binding: attachment },
-      parameters.segmentColorParameters,
+    renderHelper.draw(renderContext, { modelMatrix, binding: attachment }, () =>
+      this.collectVisibleSkeletons(layer, renderContext),
     );
   }
 
@@ -1098,12 +1097,12 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
   ) {
     const { displayState } = this;
     const skeletons = this.source.chunks;
-    const visibleSkeletons: VisibleSkeletonToDraw[] = [];
+    const visibleSkeletons: SkeletonToDraw[] = [];
     forEachVisibleSegmentToDraw(
       displayState,
       layer,
       renderContext.emitPickID ? renderContext.pickIDs : undefined,
-      (objectId, pickIndex, colorObjectId) => {
+      (objectId, pickId, colorSegmentId) => {
         const skeleton = skeletons.get(getObjectKey(objectId));
         if (
           skeleton === undefined ||
@@ -1112,29 +1111,13 @@ export class SkeletonLayer extends RefCounted implements SkeletonNodeAccess {
           return;
         }
         visibleSkeletons.push({
-          skeleton,
-          pickIndex: pickIndex ?? 0,
-          colorObjectId,
+          geometry: skeleton,
+          colorSegmentId,
+          pickId,
         });
       },
     );
     return visibleSkeletons;
-  }
-
-  private drawPass(
-    renderContext: SliceViewPanelRenderContext | PerspectiveViewRenderContext,
-    visibleSkeletons: readonly VisibleSkeletonToDraw[],
-    renderHelper: RenderHelper,
-    shader: ShaderProgram,
-    drawCallback: (skeleton: SkeletonChunk) => void,
-  ) {
-    const { gl } = this;
-    const { emitPickID } = renderContext;
-    for (const { skeleton, pickIndex, colorObjectId } of visibleSkeletons) {
-      renderHelper.setID(gl, shader, colorObjectId);
-      if (emitPickID) renderHelper.setPickID(gl, shader, pickIndex);
-      drawCallback(skeleton);
-    }
   }
 
   isReady() {
@@ -1214,13 +1197,7 @@ export class PerspectiveViewSkeletonLayer extends PerspectiveViewRenderLayer {
       // No need for a separate pick ID pass.
       return;
     }
-    this.base.draw(
-      renderContext,
-      this,
-      this.renderHelper,
-      this.renderOptions,
-      attachment,
-    );
+    this.base.draw(renderContext, this, this.renderHelper, attachment);
   }
 
   isReady() {
@@ -1260,13 +1237,7 @@ export class SliceViewPanelSkeletonLayer extends SliceViewPanelRenderLayer {
       ThreeDimensionalRenderLayerAttachmentState
     >,
   ) {
-    this.base.draw(
-      renderContext,
-      this,
-      this.renderHelper,
-      this.renderOptions,
-      attachment,
-    );
+    this.base.draw(renderContext, this, this.renderHelper, attachment);
   }
 
   isReady() {
@@ -1285,7 +1256,7 @@ function getWebglDataType(dataType: DataType) {
   }
 }
 
-const vertexPositionAttribute: VertexAttributeRenderInfo = {
+export const vertexPositionAttribute: VertexAttributeRenderInfo = {
   dataType: DataType.FLOAT32,
   numComponents: 3,
   name: "",
@@ -1293,7 +1264,56 @@ const vertexPositionAttribute: VertexAttributeRenderInfo = {
   glslDataType: "vec3",
 };
 
-export class SkeletonChunk extends Chunk {
+export interface SkeletonChunkBase extends SkeletonGPUGeometry {
+  vertexAttributes: Uint8Array;
+  vertexAttributeOffsets: Uint32Array;
+  indices: Uint32Array;
+  source: { attributeTextureFormats: TextureFormat[] };
+}
+
+export function uploadSkeletonChunkToGPU(gl: GL, chunk: SkeletonChunkBase) {
+  const { attributeTextureFormats } = chunk.source;
+  const { vertexAttributes, vertexAttributeOffsets } = chunk;
+  const vertexAttributeTextures: (WebGLTexture | null)[] =
+    (chunk.vertexAttributeTextures = []);
+  for (
+    let i = 0, numAttributes = vertexAttributeOffsets.length;
+    i < numAttributes;
+    ++i
+  ) {
+    const texture = gl.createTexture();
+    gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, texture);
+    setOneDimensionalTextureData(
+      gl,
+      attributeTextureFormats[i],
+      vertexAttributes.subarray(
+        vertexAttributeOffsets[i],
+        i + 1 !== numAttributes
+          ? vertexAttributeOffsets[i + 1]
+          : vertexAttributes.length,
+      ),
+    );
+    vertexAttributeTextures[i] = texture;
+  }
+  gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
+  chunk.indexBuffer = GLBuffer.fromData(
+    gl,
+    chunk.indices,
+    WebGL2RenderingContext.ARRAY_BUFFER,
+    WebGL2RenderingContext.STATIC_DRAW,
+  );
+}
+
+export function freeSkeletonChunkGPUMemory(gl: GL, chunk: SkeletonChunkBase) {
+  const { vertexAttributeTextures } = chunk;
+  for (const texture of vertexAttributeTextures) {
+    gl.deleteTexture(texture);
+  }
+  vertexAttributeTextures.length = 0;
+  chunk.indexBuffer.dispose();
+}
+
+export class SkeletonChunk extends Chunk implements SkeletonChunkBase {
   declare source: SkeletonSource;
   vertexAttributes: Uint8Array;
   indices: Uint32Array;
@@ -1303,7 +1323,7 @@ export class SkeletonChunk extends Chunk {
   vertexAttributeOffsets: Uint32Array;
   vertexAttributeTextures: (WebGLTexture | null)[];
 
-  constructor(source: SkeletonSource, x: any) {
+  constructor(source: SkeletonSource, x: PackedSkeletonGeometry) {
     super(source);
     this.vertexAttributes = x.vertexAttributes;
     const indices = (this.indices = x.indices);
@@ -1314,46 +1334,12 @@ export class SkeletonChunk extends Chunk {
 
   copyToGPU(gl: GL) {
     super.copyToGPU(gl);
-    const { attributeTextureFormats } = this.source;
-    const { vertexAttributes, vertexAttributeOffsets } = this;
-    const vertexAttributeTextures: (WebGLTexture | null)[] =
-      (this.vertexAttributeTextures = []);
-    for (
-      let i = 0, numAttributes = vertexAttributeOffsets.length;
-      i < numAttributes;
-      ++i
-    ) {
-      const texture = gl.createTexture();
-      gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, texture);
-      setOneDimensionalTextureData(
-        gl,
-        attributeTextureFormats[i],
-        vertexAttributes.subarray(
-          vertexAttributeOffsets[i],
-          i + 1 !== numAttributes
-            ? vertexAttributeOffsets[i + 1]
-            : vertexAttributes.length,
-        ),
-      );
-      vertexAttributeTextures[i] = texture;
-    }
-    gl.bindTexture(WebGL2RenderingContext.TEXTURE_2D, null);
-    this.indexBuffer = GLBuffer.fromData(
-      gl,
-      this.indices,
-      WebGL2RenderingContext.ARRAY_BUFFER,
-      WebGL2RenderingContext.STATIC_DRAW,
-    );
+    uploadSkeletonChunkToGPU(gl, this);
   }
 
   freeGPUMemory(gl: GL) {
     super.freeGPUMemory(gl);
-    const { vertexAttributeTextures } = this;
-    for (const texture of vertexAttributeTextures) {
-      gl.deleteTexture(texture);
-    }
-    vertexAttributeTextures.length = 0;
-    this.indexBuffer.dispose();
+    freeSkeletonChunkGPUMemory(gl, this);
   }
 }
 
@@ -1394,7 +1380,7 @@ export class SkeletonSource extends ChunkSource {
   declare chunks: Map<string, SkeletonChunk>;
   readonly chunksChanged = new NullarySignal();
 
-  getChunk(x: any) {
+  getChunk(x: PackedSkeletonGeometry) {
     return new SkeletonChunk(this, x);
   }
 
