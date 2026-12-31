@@ -72,7 +72,6 @@ interface NavigationGraphDerivedState {
     readonly CollapsedChildPath[]
   >;
   flatListNodeIds?: readonly bigint[];
-  collapsedFlatListNodeIds?: readonly bigint[];
   collapsedLevelContext?: CollapsedLevelContext;
 }
 
@@ -218,65 +217,6 @@ function compareFlatListNodeIds(
   return priorityDelta !== 0 ? priorityDelta : bigintCompare(a, b);
 }
 
-export function getFlatListNodeIds(
-  graph: SkeletonNavigationGraph,
-  options: { collapseRegularNodesForOrdering?: boolean } = {},
-) {
-  if (options.collapseRegularNodesForOrdering ?? false) {
-    return getCollapsedOrderedFlatListNodeIds(graph);
-  }
-  const derivedState = getNavigationGraphDerivedState(graph);
-  if (derivedState.flatListNodeIds !== undefined) {
-    return derivedState.flatListNodeIds;
-  }
-
-  const orderedNodeIds: bigint[] = [];
-  const visited = new Set<bigint>();
-
-  const appendLeafFirstPreOrder = (startNodeIds: readonly bigint[]) => {
-    const stack = [...startNodeIds]
-      .sort((a, b) => compareFlatListNodeIds(graph, a, b))
-      .reverse();
-    while (stack.length > 0) {
-      const nodeId = stack.pop()!;
-      if (visited.has(nodeId)) continue;
-      visited.add(nodeId);
-      orderedNodeIds.push(nodeId);
-      const childNodeIds = [...getChildNodeIds(graph, nodeId)].sort((a, b) =>
-        compareFlatListNodeIds(graph, a, b),
-      );
-      for (
-        let childIndex = childNodeIds.length - 1;
-        childIndex >= 0;
-        --childIndex
-      ) {
-        const childNodeId = childNodeIds[childIndex];
-        if (!visited.has(childNodeId)) {
-          stack.push(childNodeId);
-        }
-      }
-    }
-  };
-
-  appendLeafFirstPreOrder(graph.rootNodeIds);
-  if (visited.size === graph.nodeById.size) {
-    derivedState.flatListNodeIds = orderedNodeIds;
-    return orderedNodeIds;
-  }
-
-  const remainingNodeIds = [...graph.nodeById.keys()].sort((a, b) =>
-    compareFlatListNodeIds(graph, a, b),
-  );
-  for (const nodeId of remainingNodeIds) {
-    if (!visited.has(nodeId)) {
-      appendLeafFirstPreOrder([nodeId]);
-    }
-  }
-
-  derivedState.flatListNodeIds = orderedNodeIds;
-  return orderedNodeIds;
-}
-
 function getNodeOrThrow(graph: SkeletonNavigationGraph, nodeId: bigint) {
   const node = graph.nodeById.get(nodeId);
   if (node === undefined) {
@@ -401,10 +341,10 @@ function getCollapsedChildNodeIds(
   );
 }
 
-function getCollapsedOrderedFlatListNodeIds(graph: SkeletonNavigationGraph) {
+export function getFlatListNodeIds(graph: SkeletonNavigationGraph) {
   const derivedState = getNavigationGraphDerivedState(graph);
-  if (derivedState.collapsedFlatListNodeIds !== undefined) {
-    return derivedState.collapsedFlatListNodeIds;
+  if (derivedState.flatListNodeIds !== undefined) {
+    return derivedState.flatListNodeIds;
   }
   const orderedNodeIds: bigint[] = [];
   const visited = new Set<bigint>();
@@ -446,7 +386,7 @@ function getCollapsedOrderedFlatListNodeIds(graph: SkeletonNavigationGraph) {
 
   appendLeafFirstPreOrder(graph.rootNodeIds.map((nodeId) => [nodeId]));
   if (visited.size === graph.nodeById.size) {
-    derivedState.collapsedFlatListNodeIds = orderedNodeIds;
+    derivedState.flatListNodeIds = orderedNodeIds;
     return orderedNodeIds;
   }
 
@@ -459,7 +399,7 @@ function getCollapsedOrderedFlatListNodeIds(graph: SkeletonNavigationGraph) {
     }
   }
 
-  derivedState.collapsedFlatListNodeIds = orderedNodeIds;
+  derivedState.flatListNodeIds = orderedNodeIds;
   return orderedNodeIds;
 }
 

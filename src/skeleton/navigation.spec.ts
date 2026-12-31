@@ -52,7 +52,7 @@ function makeNode(
 }
 
 describe("skeleton list order", () => {
-  it("orders flat-list rows in leaf-first pre-order", () => {
+  it("lists branches that end, at a true end too, before branches that split", () => {
     const listGraph = buildSkeletonNavigationGraph([
       makeNode(1n, undefined),
       makeNode(2n, 1n),
@@ -68,13 +68,13 @@ describe("skeleton list order", () => {
     expect(getFlatListNodeIds(listGraph)).toEqual([
       1n,
       3n,
+      2n,
+      5n,
       8n,
       9n,
       4n,
       6n,
       7n,
-      2n,
-      5n,
     ]);
   });
 
@@ -89,11 +89,7 @@ describe("skeleton list order", () => {
       makeNode(7n, 6n),
     ]);
 
-    expect(
-      getFlatListNodeIds(listGraph, {
-        collapseRegularNodesForOrdering: true,
-      }),
-    ).toEqual([1n, 2n, 6n, 7n, 3n, 4n, 5n]);
+    expect(getFlatListNodeIds(listGraph)).toEqual([1n, 2n, 6n, 7n, 3n, 4n, 5n]);
   });
 
   it("keeps a branch adjacent to its own leaf-first descendants", () => {
@@ -107,11 +103,7 @@ describe("skeleton list order", () => {
       makeNode(7n, 3n),
     ]);
 
-    expect(
-      getFlatListNodeIds(listGraph, {
-        collapseRegularNodesForOrdering: true,
-      }),
-    ).toEqual([1n, 2n, 4n, 5n, 3n, 6n, 7n]);
+    expect(getFlatListNodeIds(listGraph)).toEqual([1n, 2n, 4n, 5n, 3n, 6n, 7n]);
   });
 });
 

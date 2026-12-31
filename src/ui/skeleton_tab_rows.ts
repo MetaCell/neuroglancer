@@ -126,9 +126,7 @@ export function buildSkeletonSegmentRows(
     );
   };
 
-  const matchedNodeIds = getFlatListNodeIds(graph, {
-    collapseRegularNodesForOrdering: true,
-  }).filter(matchesSearchFilter);
+  const matchedNodeIds = getFlatListNodeIds(graph).filter(matchesSearchFilter);
   const matchedNodeIdSet = new Set<bigint>(matchedNodeIds);
 
   // Collapsed nodes count too, so branches follow the topology.
