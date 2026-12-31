@@ -234,6 +234,34 @@ describe("skeleton selection details", () => {
     ]);
   });
 
+  it("calls a node whose parent is missing a root, as the Skeleton tab does", () => {
+    const layer = makeDetailsLayer();
+    layer.skeletonStore.replaceSegmentNodes([
+      [
+        5n,
+        [
+          makeNode(2n, { parentNodeId: 1n }),
+          makeNode(3n, { parentNodeId: 2n }),
+        ],
+      ],
+    ]);
+    expect(getPropertyRows(showSelectedNode(layer, 2n))).toContainEqual([
+      "Node type",
+      "Root",
+    ]);
+  });
+
+  it("shows no node type when several skeleton sources prevent node inspection", () => {
+    const layer = makeDetailsLayer();
+    layer.skeletonStore.replaceSegmentNodes([
+      [5n, [makeNode(1n), makeNode(2n, { parentNodeId: 1n })]],
+    ]);
+    layer.skeletonNodeAccess.value = undefined;
+    expect(getPropertyRows(showSelectedNode(layer, 2n))).toEqual([
+      ["Node ID", "2"],
+    ]);
+  });
+
   it("explains when the selected node is not in loaded or cached skeleton data", () => {
     const layer = makeDetailsLayer();
     const parent = showSelectedNode(layer, 9n);

@@ -150,39 +150,37 @@ function readSkeletonNodeDetails(
   const skeletonLayer = connection.getSpatiallyIndexedSkeletonLayer();
   const cachedNode = skeletonStore.getNode(nodeId);
   const node = skeletonLayer?.getNode(nodeId) ?? cachedNode;
+  const selected = selection.selected.value;
+  const segmentId =
+    node?.segmentId ??
+    (selected?.nodeId === nodeId ? selected.segmentId : undefined) ??
+    selectedSegmentId;
+  if (segmentId === undefined) {
+    return { kind: SkeletonNodeDetailsKind.MISSING };
+  }
+  const graph = selection.navigator.getGraph(segmentId);
+  const graphNode = graph?.getNode(nodeId);
+  if (graph === undefined || graphNode === undefined) {
+    return { kind: SkeletonNodeDetailsKind.OUTLINE, nodeTypeLabel: undefined };
+  }
+  const nodeType = classifySkeletonDisplayNodeType(
+    graphNode,
+    graph.getChildCount(nodeId),
+    graph.getParent(nodeId) !== undefined,
+  );
   if (node === undefined) {
-    const selected = selection.selected.value;
-    const segmentId =
-      (selected?.nodeId === nodeId ? selected.segmentId : undefined) ??
-      selectedSegmentId;
-    if (segmentId === undefined) {
-      return { kind: SkeletonNodeDetailsKind.MISSING };
-    }
-    const graph = selection.navigator.getGraph(segmentId);
-    const graphNode = graph?.getNode(nodeId);
     return {
       kind: SkeletonNodeDetailsKind.OUTLINE,
-      nodeTypeLabel:
-        graphNode === undefined
-          ? undefined
-          : getSkeletonNodeTypeLabel(
-              classifySkeletonDisplayNodeType(
-                graphNode,
-                graph!.getChildCount(nodeId),
-              ),
-              isSkeletonNodeTrueEnd(graphNode),
-            ),
+      nodeTypeLabel: getSkeletonNodeTypeLabel(
+        nodeType,
+        isSkeletonNodeTrueEnd(graphNode),
+      ),
     };
   }
-  const graph = selection.navigator.getGraph(node.segmentId);
-  const childCount =
-    graph?.getNode(nodeId) === undefined
-      ? undefined
-      : graph.getChildCount(nodeId);
   return {
     kind: SkeletonNodeDetailsKind.COMPLETE,
     node,
-    nodeType: classifySkeletonDisplayNodeType(node, childCount),
+    nodeType,
     nodeIsTrueEnd: isSkeletonNodeTrueEnd(node),
     position: formatSkeletonNodePosition(node.position, transform),
   };
