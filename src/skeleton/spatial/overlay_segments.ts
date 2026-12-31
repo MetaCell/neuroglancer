@@ -21,10 +21,15 @@
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
 import { getVisibleSegments } from "#src/segmentation_display_state/base.js";
 import type { SkeletonNode } from "#src/skeleton/api.js";
-import type { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
+import {
+  type CompleteSkeletonStore,
+  MAX_CONCURRENT_FULL_SEGMENT_NODE_FETCHES,
+} from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { SpatiallyIndexedSkeletonLayer } from "#src/skeleton/spatial/skeleton_render_layer.js";
 import type { WatchableValueInterface } from "#src/trackable_value.js";
+import { WatchableValue } from "#src/trackable_value.js";
 import { Uint64Set } from "#src/uint64_set.js";
+import { arraysEqual } from "#src/util/array.js";
 import { bigintCompare } from "#src/util/bigint.js";
 import { RefCounted } from "#src/util/disposable.js";
 import { NullarySignal } from "#src/util/signal.js";
@@ -101,6 +106,9 @@ export function buildSpatiallyIndexedSkeletonOverlayGeometry(
 
 const MAX_RETAINED_OVERLAY_SEGMENTS = 24;
 
+// A node costs about 400 bytes, so this is about 400 MB.
+export const COMPLETE_SKELETON_NODE_LIMIT = 1_000_000;
+
 function mergeSpatiallyIndexedSkeletonOverlaySegmentIds(
   activeSegmentIds: readonly bigint[],
   retainedSegmentIds: readonly bigint[],
@@ -127,6 +135,8 @@ export interface SkeletonOverlaySegmentsOptions {
   /** Stays downloaded even when it is not drawn. */
   readonly inspectedSegmentId: WatchableValueInterface<bigint | undefined>;
   readonly skeletonStore: SkeletonOverlaySegmentsStore;
+  /** No further skeleton loads once the loaded ones reach this, except inspected and retained ones. */
+  readonly nodeLimit: number;
 }
 
 interface OverlaySegmentEntry {
@@ -136,12 +146,20 @@ interface OverlaySegmentEntry {
 export class SkeletonOverlaySegments extends RefCounted {
   readonly changed = new NullarySignal();
   readonly browseExcludedSegments = this.registerDisposer(new Uint64Set());
+  private readonly segmentsOverNodeLimitValue = new WatchableValue<
+    readonly bigint[]
+  >([]);
+  /** Drawn from spatial index chunks, because the node limit is reached. */
+  readonly segmentsOverNodeLimit: Readonly<
+    WatchableValueInterface<readonly bigint[]>
+  > = this.segmentsOverNodeLimitValue;
   // Least recently retained first.
   private readonly retainedSegments = new Set<bigint>();
   private readonly temporaryBrowseExclusions = new Set<{ segmentId: bigint }>();
   private readonly pendingLoads = new Set<bigint>();
   /** The store generation of each skeleton whose load failed. A new generation loads it again. */
   private readonly failedLoads = new Map<bigint, number>();
+  // Least recently loaded or inspected first.
   private readonly entries = new Map<bigint, OverlaySegmentEntry>();
   private readonly geometries = new Map<
     bigint,
@@ -191,6 +209,7 @@ export class SkeletonOverlaySegments extends RefCounted {
     this.entries.clear();
     this.geometries.clear();
     this.geometriesFrameNumber = -1;
+    this.segmentsOverNodeLimitValue.value = [];
     this.markMembershipChanged();
   }
 
@@ -222,8 +241,9 @@ export class SkeletonOverlaySegments extends RefCounted {
     if (frameNumber === this.geometriesFrameNumber) return this.geometries;
     this.geometriesFrameNumber = frameNumber;
     const { skeletonStore } = this.options;
-    const segmentIds = this.getRenderSegmentIds();
     const inspectedSegmentId = this.options.inspectedSegmentId.value;
+    this.markRecentlyUsed(inspectedSegmentId);
+    const segmentIds = this.applyNodeLimit(this.getRenderSegmentIds());
     skeletonStore.evictInactive(
       inspectedSegmentId === undefined
         ? segmentIds
@@ -243,7 +263,12 @@ export class SkeletonOverlaySegments extends RefCounted {
       const nodes = skeletonStore.getSegmentNodes(segmentId);
       if (nodes === undefined) {
         // The last geometry stays drawn while refreshed nodes load.
-        this.requestLoad(skeletonLayer, segmentId);
+        if (
+          segmentId === inspectedSegmentId ||
+          this.pendingLoads.size < MAX_CONCURRENT_FULL_SEGMENT_NODE_FETCHES
+        ) {
+          this.requestLoad(skeletonLayer, segmentId);
+        }
         continue;
       }
       const entry = this.entries.get(segmentId);
@@ -258,6 +283,67 @@ export class SkeletonOverlaySegments extends RefCounted {
       );
     }
     return this.geometries;
+  }
+
+  private markRecentlyUsed(segmentId: bigint | undefined) {
+    if (segmentId === undefined) return;
+    const entry = this.entries.get(segmentId);
+    if (entry === undefined) return;
+    this.entries.delete(segmentId);
+    this.entries.set(segmentId, entry);
+  }
+
+  /** Returns the given skeletons that may stay loaded or start to load. */
+  private applyNodeLimit(segmentIds: readonly bigint[]): readonly bigint[] {
+    const { nodeLimit } = this.options;
+    const inspectedSegmentId = this.options.inspectedSegmentId.value;
+    const isExempt = (segmentId: bigint) =>
+      segmentId === inspectedSegmentId || this.retainedSegments.has(segmentId);
+    const loadedNodeCounts = this.getLoadedNodeCounts(segmentIds);
+    let loadedNodeCount = 0;
+    for (const nodeCount of loadedNodeCounts.values()) {
+      loadedNodeCount += nodeCount;
+    }
+    for (const [segmentId, nodeCount] of loadedNodeCounts) {
+      // The rest must still reach the limit, or the dropped skeleton would load again.
+      if (isExempt(segmentId) || loadedNodeCount - nodeCount < nodeLimit) {
+        continue;
+      }
+      loadedNodeCounts.delete(segmentId);
+      loadedNodeCount -= nodeCount;
+    }
+    const limitReached = loadedNodeCount >= nodeLimit;
+    const waitingSegmentIds = segmentIds.filter(
+      (segmentId) =>
+        !loadedNodeCounts.has(segmentId) && !this.hasFailedToLoad(segmentId),
+    );
+    // Below the limit, the list only shrinks, so it does not blink while a freed place fills.
+    const previous = new Set(this.segmentsOverNodeLimitValue.value);
+    const overLimit = waitingSegmentIds.filter(
+      (segmentId) =>
+        !isExempt(segmentId) && (limitReached || previous.has(segmentId)),
+    );
+    if (!arraysEqual(overLimit, this.segmentsOverNodeLimitValue.value)) {
+      this.segmentsOverNodeLimitValue.value = overLimit;
+    }
+    if (!limitReached) return segmentIds;
+    const overLimitSet = new Set(overLimit);
+    return segmentIds.filter((segmentId) => !overLimitSet.has(segmentId));
+  }
+
+  /** In the order of `entries`, then the skeletons that are not built yet. */
+  private getLoadedNodeCounts(segmentIds: readonly bigint[]) {
+    const { skeletonStore } = this.options;
+    const nodeCounts = new Map<bigint, number>();
+    const candidates = new Set(segmentIds);
+    for (const segmentId of [...this.entries.keys(), ...segmentIds]) {
+      if (!candidates.has(segmentId) || nodeCounts.has(segmentId)) continue;
+      const nodes =
+        skeletonStore.getSegmentNodes(segmentId) ??
+        this.entries.get(segmentId)?.nodes;
+      if (nodes !== undefined) nodeCounts.set(segmentId, nodes.length);
+    }
+    return nodeCounts;
   }
 
   updateBrowseExcludedSegments(): void {
@@ -339,6 +425,13 @@ export class SkeletonOverlaySegments extends RefCounted {
     return this.renderSegmentIds;
   }
 
+  private hasFailedToLoad(segmentId: bigint) {
+    return (
+      this.failedLoads.get(segmentId) ===
+      this.options.skeletonStore.getSegmentGeneration(segmentId)
+    );
+  }
+
   private requestLoad(
     skeletonLayer: SpatiallyIndexedSkeletonLayer,
     segmentId: bigint,
@@ -346,7 +439,7 @@ export class SkeletonOverlaySegments extends RefCounted {
     if (this.pendingLoads.has(segmentId)) return;
     const { skeletonStore } = this.options;
     const generation = skeletonStore.getSegmentGeneration(segmentId);
-    if (this.failedLoads.get(segmentId) === generation) return;
+    if (this.hasFailedToLoad(segmentId)) return;
     this.pendingLoads.add(segmentId);
     void skeletonStore
       .fetchSegmentNodes(skeletonLayer, segmentId)

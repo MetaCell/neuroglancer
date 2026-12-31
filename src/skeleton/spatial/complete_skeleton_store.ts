@@ -153,7 +153,7 @@ interface SpatialSkeletonCachedSegmentReplacement {
 }
 
 // Complete skeleton downloads bypass the chunk queue, so this caps them alongside its download limit.
-const MAX_CONCURRENT_FULL_SEGMENT_NODE_FETCHES = 8;
+export const MAX_CONCURRENT_FULL_SEGMENT_NODE_FETCHES = 8;
 
 // Without the chunk queue's timeout, a lost response would hold a download slot forever.
 const FULL_SEGMENT_NODE_FETCH_TIMEOUT_MS = 120_000;

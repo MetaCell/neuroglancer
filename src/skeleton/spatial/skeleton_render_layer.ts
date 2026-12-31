@@ -379,6 +379,11 @@ export class SpatiallyIndexedSkeletonLayer
     this.registerDisposer(
       overlaySegments.changed.add(this.redrawNeeded.dispatch),
     );
+    this.registerDisposer(
+      overlaySegments.segmentsOverNodeLimit.changed.add(
+        this.redrawNeeded.dispatch,
+      ),
+    );
     this.browsePassLayerView = {
       vertexAttributes: this.source.vertexAttributes,
       gl: this.gl,
@@ -704,8 +709,12 @@ function makeSpatialSkeletonRenderLayerBackend(
     browseChunksNeeded: share(
       renderLayer.registerDisposer(
         makeCachedDerivedWatchableValue(
-          (alpha) => alpha > 0,
-          [displayState.hiddenObjectAlpha],
+          (alpha, segmentsOverNodeLimit) =>
+            alpha > 0 || segmentsOverNodeLimit.length > 0,
+          [
+            displayState.hiddenObjectAlpha,
+            base.overlaySegments.segmentsOverNodeLimit,
+          ],
         ),
       ),
     ),

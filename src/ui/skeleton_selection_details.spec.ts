@@ -133,6 +133,7 @@ function makeDetailsLayer(
       segmentationGroupState: new WatchableValue({} as any),
       inspectedSegmentId: skeletonNodeSelection.inspectedSegmentId,
       skeletonStore,
+      nodeLimit: 100,
     }),
     skeletonNodeAccess,
     getSkeletonSourceCount: () => 1,

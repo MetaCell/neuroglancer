@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { VisibleSegmentsState } from "#src/segmentation_display_state/base.js";
+import { SkeletonEdgeDirection } from "#src/skeleton/api.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import {
   buildSpatiallyIndexedSkeletonOverlayGeometry,
@@ -75,26 +76,35 @@ function makeOverlaySegments(
     visible?: readonly bigint[];
     inspected?: bigint;
     skeletonLayer?: SpatiallyIndexedSkeletonLayer;
+    nodeLimit?: number;
   } = {},
 ) {
   const state = new CompleteSkeletonStore();
   const visibleSegments = new Uint64Set();
   visibleSegments.add([...(options.visible ?? [])]);
+  const inspectedSegmentId = new WatchableValue(options.inspected);
   const overlaySegments = new SkeletonOverlaySegments({
     segmentationGroupState: new WatchableValue({
       visibleSegments,
       temporaryVisibleSegments: new Uint64Set(),
       useTemporaryVisibleSegments: new WatchableValue(false),
     } as unknown as VisibleSegmentsState),
-    inspectedSegmentId: new WatchableValue(options.inspected),
+    inspectedSegmentId,
     skeletonStore: state,
+    nodeLimit: options.nodeLimit ?? 100,
   });
   const skeletonLayer =
     options.skeletonLayer ?? ({} as SpatiallyIndexedSkeletonLayer);
   let frameNumber = 0;
   const drawFrame = () =>
     overlaySegments.updateGeometries(skeletonLayer, ++frameNumber);
-  return { overlaySegments, state, visibleSegments, drawFrame };
+  return {
+    overlaySegments,
+    state,
+    visibleSegments,
+    inspectedSegmentId,
+    drawFrame,
+  };
 }
 
 function makeLoadingSkeletonLayer() {
@@ -111,6 +121,30 @@ function makeLoadingSkeletonLayer() {
     },
   } as unknown as SpatiallyIndexedSkeletonLayer;
   return { skeletonLayer, requestedSegmentIds };
+}
+
+function makeSkeletonLayerWithNodes(nodesPerSkeleton: number) {
+  return {
+    fragmentSource: {
+      edgeDirection: SkeletonEdgeDirection.CHILD_TO_PARENT,
+      async getSkeletonManifest() {
+        return { fragmentKeys: ["skeleton"] };
+      },
+      async getSkeletonFragment(segmentId: bigint) {
+        const nodes = Array.from({ length: nodesPerSkeleton }, (_, index) =>
+          makeNode(segmentId * 1000n + BigInt(index + 1), segmentId),
+        );
+        return { nodes, edges: [] };
+      },
+    },
+  } as unknown as SpatiallyIndexedSkeletonLayer;
+}
+
+async function drawUntilLoaded(drawFrame: () => unknown) {
+  for (let frame = 0; frame < 10; ++frame) {
+    drawFrame();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
 }
 
 function getExcludedSegmentIds(overlaySegments: SkeletonOverlaySegments) {
@@ -258,5 +292,93 @@ describe("SkeletonOverlaySegments", () => {
 
     expect(state.getSegmentNodes(11n)).toBeUndefined();
     expect(state.getSegmentNodes(17n)).toHaveLength(1);
+  });
+
+  it("stops at the node limit, names the skeletons left out, and loads one when another is hidden", async () => {
+    const { overlaySegments, visibleSegments, drawFrame } = makeOverlaySegments(
+      {
+        visible: Array.from({ length: 20 }, (_, index) => BigInt(index + 1)),
+        skeletonLayer: makeSkeletonLayerWithNodes(10),
+        nodeLimit: 100,
+      },
+    );
+
+    await drawUntilLoaded(drawFrame);
+    const loaded = [...drawFrame().keys()];
+    expect(loaded).toHaveLength(10);
+    const leftOut = overlaySegments.segmentsOverNodeLimit.value;
+    expect(leftOut).toHaveLength(10);
+    expect(getExcludedSegmentIds(overlaySegments)).toEqual(
+      loaded.sort(bigintCompare),
+    );
+
+    visibleSegments.delete(loaded[0]);
+    await drawUntilLoaded(drawFrame);
+
+    expect(drawFrame().size).toBe(10);
+    expect(overlaySegments.segmentsOverNodeLimit.value).toHaveLength(9);
+  });
+
+  it("cancels a download that is still running when the node limit is reached", async () => {
+    const requestedSegmentIds: bigint[] = [];
+    const loading = makeSkeletonLayerWithNodes(10).fragmentSource;
+    const skeletonLayer = {
+      fragmentSource: {
+        ...loading,
+        getSkeletonManifest(segmentId: bigint, signal: AbortSignal) {
+          requestedSegmentIds.push(segmentId);
+          return segmentId === 1n
+            ? loading.getSkeletonManifest(segmentId, signal)
+            : new Promise(() => {});
+        },
+      },
+    } as unknown as SpatiallyIndexedSkeletonLayer;
+    const { overlaySegments, drawFrame } = makeOverlaySegments({
+      visible: [1n, 2n],
+      skeletonLayer,
+      nodeLimit: 10,
+    });
+
+    await drawUntilLoaded(drawFrame);
+
+    expect([...drawFrame().keys()]).toEqual([1n]);
+    expect(overlaySegments.segmentsOverNodeLimit.value).toEqual([2n]);
+    expect(requestedSegmentIds).toEqual([1n, 2n]);
+  });
+
+  it("loads an inspected skeleton at the node limit in place of the least recently used one", async () => {
+    const { overlaySegments, inspectedSegmentId, drawFrame } =
+      makeOverlaySegments({
+        visible: [1n, 2n, 3n, 4n],
+        skeletonLayer: makeSkeletonLayerWithNodes(10),
+        nodeLimit: 20,
+      });
+    await drawUntilLoaded(drawFrame);
+    const [leastRecent, mostRecent] = [...drawFrame().keys()];
+    const [inspected, other] = overlaySegments.segmentsOverNodeLimit.value;
+
+    inspectedSegmentId.value = inspected;
+    await drawUntilLoaded(drawFrame);
+
+    expect(new Set(drawFrame().keys())).toEqual(
+      new Set([mostRecent, inspected]),
+    );
+    expect(new Set(overlaySegments.segmentsOverNodeLimit.value)).toEqual(
+      new Set([leastRecent, other]),
+    );
+  });
+
+  it("loads an inspected skeleton that is larger than the node limit", async () => {
+    const { overlaySegments, drawFrame } = makeOverlaySegments({
+      visible: [1n],
+      inspected: 1n,
+      skeletonLayer: makeSkeletonLayerWithNodes(30),
+      nodeLimit: 20,
+    });
+
+    await drawUntilLoaded(drawFrame);
+
+    expect(drawFrame().has(1n)).toBe(true);
+    expect(overlaySegments.segmentsOverNodeLimit.value).toEqual([]);
   });
 });

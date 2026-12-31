@@ -44,6 +44,7 @@ import {
   registerNestedSync,
   makeCachedDerivedWatchableValue,
 } from "#src/trackable_value.js";
+import { SkeletonNodeLimitList } from "#src/ui/skeleton_node_limit_list.js";
 import { getSkeletonNodeTypeIcon } from "#src/ui/skeleton_node_icons.js";
 import {
   buildSkeletonSegmentRows,
@@ -272,7 +273,13 @@ export class SkeletonTab extends Tab {
       listElement,
     );
     this.element.classList.add("neuroglancer-skeleton-tab");
-    this.element.appendChild(nodesSection);
+    const nodeLimitList = this.registerDisposer(
+      new SkeletonNodeLimitList(
+        this.layer.displayState,
+        this.layer.skeletonOverlaySegments.segmentsOverNodeLimit,
+      ),
+    );
+    this.element.append(nodeLimitList.element, nodesSection);
   }
 
   private bindQueryInput() {

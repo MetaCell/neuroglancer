@@ -102,7 +102,10 @@ import type { SkeletonNodeAccess } from "#src/skeleton/navigation.js";
 import { SkeletonBrowseState } from "#src/skeleton/node_attributes.js";
 import { CompleteSkeletonStore } from "#src/skeleton/spatial/complete_skeleton_store.js";
 import type { MultiscaleSpatiallyIndexedSkeletonSource } from "#src/skeleton/spatial/frontend.js";
-import { SkeletonOverlaySegments } from "#src/skeleton/spatial/overlay_segments.js";
+import {
+  COMPLETE_SKELETON_NODE_LIMIT,
+  SkeletonOverlaySegments,
+} from "#src/skeleton/spatial/overlay_segments.js";
 import {
   PerspectiveViewSpatiallyIndexedSkeletonLayer,
   SliceViewPanelSpatiallyIndexedSkeletonLayer,
@@ -463,8 +466,7 @@ export class SegmentationUserLayerColorGroupState
 
 class LinkedSegmentationGroupState<
   State extends
-    | SegmentationUserLayerGroupState
-    | SegmentationUserLayerColorGroupState,
+    SegmentationUserLayerGroupState | SegmentationUserLayerColorGroupState,
 >
   extends RefCounted
   implements WatchableValueInterface<State>
@@ -1141,7 +1143,14 @@ export class SegmentationUserLayer extends Base {
         segmentationGroupState: this.displayState.segmentationGroupState,
         inspectedSegmentId: this.skeletonNodeSelection.inspectedSegmentId,
         skeletonStore: this.skeletonStore,
+        nodeLimit: COMPLETE_SKELETON_NODE_LIMIT,
       }),
+    );
+    this.skeletonOverlaySegments.segmentsOverNodeLimit.changed.addOnce(() =>
+      StatusMessage.showTemporaryMessage(
+        "Some skeletons show less detail. See the Skeleton tab.",
+        5000,
+      ),
     );
     this.skeletonSourceConnection = this.registerDisposer(
       new SkeletonSourceConnection({
