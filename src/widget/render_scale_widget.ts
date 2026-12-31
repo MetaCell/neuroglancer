@@ -215,20 +215,18 @@ export class RenderScaleWidget extends RefCounted {
     ctx.clearRect(0, 0, width, height);
 
     const { histogram } = this;
-    // histogram.begin(this.frameNumberCounter.frameNumber);
     const { value: histogramData, spatialScales } = histogram;
-
-    if (!histogram.visibility.visible) {
-      histogramData.fill(0);
-    }
-
-    const sortedSpatialScales = Array.from(spatialScales.keys());
+    // Other views share the bins, so an inactive view hides them rather than clearing them.
+    const histogramVisible = histogram.visibility.visible;
+    const sortedSpatialScales = histogramVisible
+      ? Array.from(spatialScales.keys())
+      : [];
     sortedSpatialScales.sort();
 
     const tempColor = vec3.create();
 
     let maxCount = 1;
-    const numRows = spatialScales.size;
+    const numRows = sortedSpatialScales.length;
     let totalPresent = 0;
     let totalNotPresent = 0;
     for (let bin = 0; bin < numBins; ++bin) {
@@ -243,7 +241,7 @@ export class RenderScaleWidget extends RefCounted {
       }
       maxCount = Math.max(count, maxCount);
     }
-    totalNotPresent -= histogram.fakeChunkCount;
+    if (histogramVisible) totalNotPresent -= histogram.fakeChunkCount;
 
     const maxBarHeight = height;
 
@@ -315,7 +313,7 @@ export class RenderScaleWidget extends RefCounted {
     const spatialScaleColors = sortedSpatialScales.map((spatialScale) => {
       const saturation = spatialScale === hoverSpatialScale ? 0.5 : 1;
       let hue;
-      if (Number.isFinite(spatialScale)) {
+      if (Number.isFinite(spatialScale) && spatialScale > 0) {
         hue = (((Math.log2(spatialScale) * 0.1) % 1) + 1) % 1;
       } else {
         hue = 0;
