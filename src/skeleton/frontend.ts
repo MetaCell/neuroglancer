@@ -164,7 +164,6 @@ void emitDefault() {
 const glsl_lineEmitter = `
 void emitRGBA(vec4 color) {
   color.a *= getSegmentAlpha() * getLineAlpha() * getCrossSectionFade();
-  if (color.a <= 0.0) discard;
   emit(premultiplyAlpha(color), vPickID);
 }
 `;
@@ -172,7 +171,6 @@ void emitRGBA(vec4 color) {
 const glsl_circleEmitter = `
 void emitRGBA(vec4 color) {
   color.a *= getSegmentAlpha();
-  if (color.a <= 0.0) discard;
   // Keep the circle color in a local to avoid an ANGLE D3D11 compiler error.
   vec4 nodeColor = getCircleColor(color, color);
   emit(premultiplyAlpha(nodeColor), vPickID);
@@ -183,7 +181,6 @@ void emitRGBA(vec4 color) {
 const glsl_raycastEmitter = `
 void emitRGBA(vec4 color) {
   color.a *= getSegmentAlpha();
-  if (color.a <= 0.0) discard;
   emit(premultiplyAlpha(vec4(color.rgb * raycastLightingFactor, color.a)),
        raycastSurfaceDepth, vPickID);
 }
@@ -194,6 +191,19 @@ highp uint pickOffset = uint(gl_InstanceID) * uPickInstanceStride;
 vPickID = uPickID + pickOffset;
 highp vec3 vertexA = readAttribute0(aVertexIndex.x);
 highp vec3 vertexB = readAttribute0(aVertexIndex.y);
+`;
+
+const glsl_isOutsideChunk = `
+bool isOutsideChunk(highp vec3 modelPosition) {
+  return any(lessThan(modelPosition, uChunkOrigin)) ||
+      any(greaterThanEqual(modelPosition, uChunkBound));
+}
+`;
+
+const glsl_moveShapeOffScreen = `{
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  return;
+}
 `;
 
 const glsl_nodeVertexSetup = `
@@ -419,18 +429,13 @@ highp float getSegmentAlpha() {
     if (this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK) {
       builder.addUniform("highp vec3", "uChunkOrigin");
       builder.addUniform("highp vec3", "uChunkBound");
-      builder.addFragmentCode(`
-void spatialChunkCull(highp vec3 cullPos) {
-  if (any(lessThan(cullPos, uChunkOrigin)) ||
-      any(greaterThanEqual(cullPos, uChunkBound))) discard;
-}
-`);
     }
   }
 
   private definePerVertexSegments(builder: ShaderBuilder) {
-    this.visibleSegmentsShaderManager.defineShader(builder);
-    this.segmentStatesShaderManager.defineShader(builder);
+    const fragment = false;
+    this.visibleSegmentsShaderManager.defineShader(builder, fragment);
+    this.segmentStatesShaderManager.defineShader(builder, fragment);
     builder.addUniform("highp float", "uHiddenAlpha");
     builder.addTextureSampler(
       "usampler2D",
@@ -446,28 +451,24 @@ void spatialChunkCull(highp vec3 cullPos) {
       ),
     );
     builder.addVarying("highp uvec2", "vSegmentId", "flat");
-    const excludedAlphaFragment =
-      this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK
-        ? `
-  if ((states & ${SkeletonSegmentState.EXCLUDED_FROM_CHUNKS}u) != 0u) {
-    return 0.0;
-  }`
-        : "";
-    builder.addFragmentCode(`
-uint getSegmentStates(uint64_t segmentId) {
+    builder.addVarying("highp float", "vSegmentAlpha", "flat");
+    const excludedFromChunksGlsl = this.hasSpatialChunkCull
+      ? `
   uint64_t states;
-  return ${this.segmentStatesShaderManager.getFunctionName}(segmentId, states) ? states.value[0] : 0u;
+  if (${this.segmentStatesShaderManager.getFunctionName}(segmentId, states) &&
+      (states.value[0] & ${SkeletonSegmentState.EXCLUDED_FROM_CHUNKS}u) != 0u) return 0.0;`
+      : "";
+    builder.addVertexCode(`
+highp float lookUpSegmentAlpha(uint64_t segmentId) {${excludedFromChunksGlsl}
+  return ${this.visibleSegmentsShaderManager.hasFunctionName}(segmentId) ? uAlpha : uHiddenAlpha;
 }
+`);
+    builder.addFragmentCode(`
 vec4 segmentColor() {
-  uint64_t segmentId = uint64_t(vSegmentId);
-  return segmentColorUserShader(segmentId);
+  return segmentColorUserShader(uint64_t(vSegmentId));
 }
 highp float getSegmentAlpha() {
-  uint64_t segmentId = uint64_t(vSegmentId);
-  uint states = getSegmentStates(segmentId);
-${excludedAlphaFragment}
-  bool isVisible = ${this.visibleSegmentsShaderManager.hasFunctionName}(segmentId);
-  return isVisible ? uAlpha : uHiddenAlpha;
+  return vSegmentAlpha;
 }
 `);
   }
@@ -637,9 +638,19 @@ ${excludedAlphaFragment}
     return this.base.geometryKind === SkeletonGeometryKind.SPATIAL_INDEX_CHUNK;
   }
 
-  private readSegmentIdGlsl(indexExpression: string): string {
+  // Hidden segments leave the vertex shader early, so they cost no pixels.
+  private segmentVertexSetupGlsl(indexExpression: string): string {
     if (!this.hasSegmentIdPerVertex) return "";
-    return `vSegmentId = readSegmentId(${indexExpression}).value;\n`;
+    return `
+vSegmentId = readSegmentId(${indexExpression}).value;
+vSegmentAlpha = lookUpSegmentAlpha(uint64_t(vSegmentId));
+if (vSegmentAlpha <= 0.0) ${glsl_moveShapeOffScreen}`;
+  }
+
+  private nodeChunkCullGlsl(builder: ShaderBuilder): string {
+    if (!this.hasSpatialChunkCull) return "";
+    builder.addVertexCode(glsl_isOutsideChunk);
+    return `if (isOutsideChunk(vertexPosition)) ${glsl_moveShapeOffScreen}`;
   }
 
   private defineEdgeLineGeometry(builder: ShaderBuilder): SkeletonGeometry {
@@ -648,6 +659,7 @@ ${excludedAlphaFragment}
     builder.addFragmentCode(glsl_lineEmitter);
     let vertexMain =
       glsl_edgeVertexSetup +
+      this.segmentVertexSetupGlsl("aVertexIndex.x") +
       `
 emitLine(uProjection, vertexA, vertexB, uLineWidth,
          uNodeClipPixelRadius, uNodeClipPixelRadius);
@@ -656,11 +668,11 @@ highp uint vertexIndex = aVertexIndex.x * (1u - lineEndpointIndex) + aVertexInde
 `;
     let fragmentSetup = "";
     if (this.hasSpatialChunkCull) {
+      builder.addFragmentCode(glsl_isOutsideChunk);
       builder.addVarying("highp vec3", "vCullPos");
       vertexMain += `vCullPos = mix(vertexA, vertexB, float(lineEndpointIndex));\n`;
-      fragmentSetup = `spatialChunkCull(vCullPos);\n`;
+      fragmentSetup = `if (isOutsideChunk(vCullPos)) discard;\n`;
     }
-    vertexMain += this.readSegmentIdGlsl("aVertexIndex.x");
     return {
       vertexMain,
       fragmentSetup,
@@ -675,6 +687,7 @@ highp uint vertexIndex = aVertexIndex.x * (1u - lineEndpointIndex) + aVertexInde
     builder.addFragmentCode(glsl_raycastEmitter);
     let vertexMain =
       glsl_edgeVertexSetup +
+      this.segmentVertexSetupGlsl("aVertexIndex.x") +
       `
 highp vec3 canonicalVertexA = (uModelToCanonicalVoxel * vec4(vertexA, 1.0)).xyz;
 highp vec3 canonicalVertexB = (uModelToCanonicalVoxel * vec4(vertexB, 1.0)).xyz;
@@ -686,12 +699,12 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
 `;
     let fragmentSetup = glsl_raycastFragmentSetup;
     if (this.hasSpatialChunkCull) {
+      builder.addFragmentCode(glsl_isOutsideChunk);
       builder.addVarying("highp vec3", "vCullPosA", "flat");
       builder.addVarying("highp vec3", "vCullPosB", "flat");
       vertexMain += `vCullPosA = vertexA;\nvCullPosB = vertexB;\n`;
-      fragmentSetup += `spatialChunkCull(mix(vCullPosA, vCullPosB, raycastConeAxialFraction));\n`;
+      fragmentSetup += `if (isOutsideChunk(mix(vCullPosA, vCullPosB, raycastConeAxialFraction))) discard;\n`;
     }
-    vertexMain += this.readSegmentIdGlsl("aVertexIndex.x");
     return {
       vertexMain,
       fragmentSetup,
@@ -718,19 +731,14 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
     defineCircleShader(builder, /*crossSectionFade=*/ this.targetIsSliceView);
     builder.addUniform("highp float", "uNodeDiameter");
     builder.addFragmentCode(glsl_circleEmitter);
-    let vertexMain =
+    const vertexMain =
       glsl_nodeVertexSetup +
+      this.nodeChunkCullGlsl(builder) +
+      this.segmentVertexSetupGlsl("vertexIndex") +
       `emitCircle(uProjection * vec4(vertexPosition, 1.0), uNodeDiameter, 0.0);\n`;
-    let fragmentSetup = "";
-    if (this.hasSpatialChunkCull) {
-      builder.addVarying("highp vec3", "vCullPos");
-      vertexMain += `vCullPos = vertexPosition;\n`;
-      fragmentSetup = `spatialChunkCull(vCullPos);\n`;
-    }
-    vertexMain += this.readSegmentIdGlsl("vertexIndex");
     return {
       vertexMain,
-      fragmentSetup,
+      fragmentSetup: "",
       attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
     };
   }
@@ -740,24 +748,19 @@ emitRaycastCone(canonicalVertexA, canonicalVertexB, edgeRadii.x, edgeRadii.y,
     builder.addUniform("highp float", "uNodePixelRadius");
     builder.addUniform("highp mat4", "uModelToCanonicalVoxel");
     builder.addFragmentCode(glsl_raycastEmitter);
-    let vertexMain =
+    const vertexMain =
       glsl_nodeVertexSetup +
+      this.nodeChunkCullGlsl(builder) +
+      this.segmentVertexSetupGlsl("vertexIndex") +
       `
 highp vec3 canonicalPosition = (uModelToCanonicalVoxel * vec4(vertexPosition, 1.0)).xyz;
 emitRaycastSphere(
     canonicalPosition,
     getRaycastRadiusForPixels(canonicalPosition, uNodePixelRadius));
 `;
-    let fragmentSetup = glsl_raycastFragmentSetup;
-    if (this.hasSpatialChunkCull) {
-      builder.addVarying("highp vec3", "vCullPos", "flat");
-      vertexMain += `vCullPos = vertexPosition;\n`;
-      fragmentSetup += `spatialChunkCull(vCullPos);\n`;
-    }
-    vertexMain += this.readSegmentIdGlsl("vertexIndex");
     return {
       vertexMain,
-      fragmentSetup,
+      fragmentSetup: glsl_raycastFragmentSetup,
       attributeAccess: SkeletonAttributeAccess.VERTEX_INDEX,
     };
   }
