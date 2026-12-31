@@ -70,6 +70,19 @@ export function getSkeletonNodeFilterLabel(filterType: SkeletonNodeFilterType) {
   }
 }
 
+export function getSkeletonNodeFilterDescription(
+  filterType: SkeletonNodeFilterType,
+) {
+  switch (filterType) {
+    case SkeletonNodeFilterType.DEFAULT:
+      return "roots, branch points and leaves, or every match of a search";
+    case SkeletonNodeFilterType.NONE:
+      return "every node";
+    case SkeletonNodeFilterType.LEAF:
+      return "only leaves";
+  }
+}
+
 const SKELETON_NODE_TYPE_LABELS: Record<SkeletonDisplayNodeType, string> = {
   [SkeletonDisplayNodeType.ROOT]: "Root",
   [SkeletonDisplayNodeType.BRANCH_START]: "Branch point",

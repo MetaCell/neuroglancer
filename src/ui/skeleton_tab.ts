@@ -33,6 +33,7 @@ import type { SkeletonNode } from "#src/skeleton/api.js";
 import { SkeletonNavigation } from "#src/skeleton/navigation.js";
 import { isSkeletonNodeTrueEnd } from "#src/skeleton/node_attributes.js";
 import {
+  getSkeletonNodeFilterDescription,
   getSkeletonNodeFilterLabel,
   getSkeletonNodeTypeLabel,
   type SkeletonNodeFilterType,
@@ -103,18 +104,22 @@ export class SkeletonTab extends Tab {
       "neuroglancer-layer-control-control",
       "neuroglancer-skeleton-filter-select",
     );
-    nodeFilterTypeWidget.element.title = "Filter loaded nodes by node type";
     nodeFilterTypeWidget.element.setAttribute(
       "aria-label",
-      nodeFilterTypeWidget.element.title,
+      "Filter loaded nodes by node type",
     );
+    const filterTitleLines = ["Filter loaded nodes by node type."];
     for (const option of nodeFilterTypeWidget.element.options) {
-      option.textContent = getSkeletonNodeFilterLabel(
-        nodeFilterTypeModel.enumType[
-          option.value.toUpperCase()
-        ] as SkeletonNodeFilterType,
+      const filterType = nodeFilterTypeModel.enumType[
+        option.value.toUpperCase()
+      ] as SkeletonNodeFilterType;
+      const label = getSkeletonNodeFilterLabel(filterType);
+      option.textContent = label;
+      filterTitleLines.push(
+        `${label}: ${getSkeletonNodeFilterDescription(filterType)}`,
       );
     }
+    nodeFilterTypeWidget.element.title = filterTitleLines.join("\n");
     const nodeFilterTypeRow = document.createElement("label");
     nodeFilterTypeRow.className = "neuroglancer-skeleton-filter-row";
     const nodeFilterTypeLabel = document.createElement("span");
@@ -458,14 +463,14 @@ export class SkeletonTab extends Tab {
     const goBranchStartButton = makeIconButton(
       navTools,
       svg_chevrons_left,
-      "Go to start of branch",
+      "Go up to the nearest branch point, or to the root",
       () =>
         layer.skeletonNodeSelection.navigate(SkeletonNavigation.BRANCH_START),
     );
     const goTreeEndButton = makeIconButton(
       navTools,
       svg_chevrons_right,
-      "Go to end of branch",
+      "Go down to the next branch point or leaf",
       () => layer.skeletonNodeSelection.navigate(SkeletonNavigation.BRANCH_END),
     );
     const cycleBranchesButton = makeIconButton(

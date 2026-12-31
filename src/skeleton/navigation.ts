@@ -55,8 +55,16 @@ interface CollapsedLevelContext {
   nodeIdsByLevel: Map<number, bigint[]>;
 }
 
+// Siblings are listed from the lowest value to the highest.
+enum FlatListPriority {
+  END,
+  BRANCH_POINT,
+  REGULAR,
+  ROOT,
+}
+
 interface NavigationGraphDerivedState {
-  sortPriorityByNodeId: Map<bigint, number>;
+  sortPriorityByNodeId: Map<bigint, FlatListPriority>;
   orderedChildNodeIdsByNodeId: Map<bigint, readonly bigint[]>;
   collapsedPathByNodeId: Map<bigint, readonly bigint[]>;
   collapsedOrderedChildPathsByNodeId: Map<
@@ -73,25 +81,29 @@ const navigationGraphDerivedState = new WeakMap<
   NavigationGraphDerivedState
 >();
 
+function classifyFlatListPriority(
+  graph: SkeletonNavigationGraph,
+  node: SkeletonNode,
+): FlatListPriority {
+  const childCount = graph.childrenByParent.get(node.nodeId)?.length ?? 0;
+  if (childCount === 0 || isSkeletonNodeTrueEnd(node)) {
+    return FlatListPriority.END;
+  }
+  const { parentNodeId } = node;
+  if (parentNodeId === undefined || !graph.nodeById.has(parentNodeId)) {
+    return FlatListPriority.ROOT;
+  }
+  return childCount > 1
+    ? FlatListPriority.BRANCH_POINT
+    : FlatListPriority.REGULAR;
+}
+
 function buildNavigationGraphDerivedState(
   graph: SkeletonNavigationGraph,
 ): NavigationGraphDerivedState {
-  const sortPriorityByNodeId = new Map<bigint, number>();
+  const sortPriorityByNodeId = new Map<bigint, FlatListPriority>();
   for (const [nodeId, node] of graph.nodeById) {
-    const childCount = graph.childrenByParent.get(nodeId)?.length ?? 0;
-    const { parentNodeId } = node;
-    const parentInTree =
-      parentNodeId !== undefined && graph.nodeById.has(parentNodeId);
-    const sortPriority = isSkeletonNodeTrueEnd(node)
-      ? 0
-      : childCount === 0
-        ? 0
-        : !parentInTree
-          ? 3
-          : childCount > 1
-            ? 1
-            : 2;
-    sortPriorityByNodeId.set(nodeId, sortPriority);
+    sortPriorityByNodeId.set(nodeId, classifyFlatListPriority(graph, node));
   }
   return {
     sortPriorityByNodeId,
